@@ -217,10 +217,38 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
    await logAction(env,u,'role_permission_matrix_updated','all_roles',{matrix,updatedUsers:statements.length});
    return json({success:true,matrix,updatedUsers:statements.length});
  }
+ if(action==='updatePendingLesson'){
+  if(!can(u,'review'))return json({error:'د انتظار درسونو د اصلاح اجازه نشته.'},403);
+  const lessonId=String(b.lessonId||'');
+  if(!lessonId||lessonId.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);
+  const p=`pendingLessons/${lessonId}`;
+  const d=await docGet(env,p);
+  if(!d||!['pending','admin_review'].includes(d.status))return json({error:'دا درس نور د کتنې په لېست کې نشته.'},404);
+  const title=String(b.title||'').trim(),section=String(b.section||d.section||'').trim(),folder=String(b.folder||d.folder||'').trim();
+  if(u.role==='sectionAdmin'){
+   const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];
+   if(!(sk.includes(d.section)||fk.includes(`${d.section}::${d.folder}`)))return json({error:'دا درس ستاسې د ټاکل شوې برخې نه دی.'},403);
+   if(!(sk.includes(section)||fk.includes(`${section}::${folder}`)))return json({error:'نوی ټاکل شوی ځای ستاسې د صلاحیت په حدودو کې نه دی.'},403);
+  }
+  if(!title||!section||!folder)return json({error:'د درس نوم، علمي برخه او فولډر اړین دي.'},400);
+  const item={...(d.item||{}),title,scholar:String(b.scholar||'').trim(),description:String(b.description||''),section,folder,folderParent:String(b.folderParent||''),bookTitle:String(b.bookTitle||''),chapterTitle:String(b.chapterTitle||'')};
+  const next={...d,item,section,folder,scopeKey:`${section}::${folder}`,updatedAt:new Date().toISOString(),correctedBy:u.uid,correctedAt:new Date().toISOString()};
+  await docPut(env,p,next);
+  const mediaIds=new Set(Array.isArray(d.mediaIds)?d.mediaIds.map(String):[]);
+  for(const track of (item.audioTracks||[])){if(track?.mediaId)mediaIds.add(String(track.mediaId));if(track?.coverMediaId)mediaIds.add(String(track.coverMediaId));}
+  for(const file of (item.attachments||[])){if(file?.mediaId)mediaIds.add(String(file.mediaId));}
+  if(item.pdfMediaId)mediaIds.add(String(item.pdfMediaId));
+  if(item.pdfCoverMediaId)mediaIds.add(String(item.pdfCoverMediaId));
+  const mediaWrites=[];
+  for(const mediaId of mediaIds){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset&&asset.ownerUid===d.ownerUid)mediaWrites.push(docUpsertStatement(env,`mediaAssets/${mediaId}`,{...asset,section,folder,updatedAt:new Date().toISOString()}));}
+  for(let i=0;i<mediaWrites.length;i+=50)await env.DB.batch(mediaWrites.slice(i,i+50));
+  await logAction(env,u,'pending_lesson_corrected',lessonId,{title,section,folder,folderParent:item.folderParent});
+  return json({success:true,lesson:next});
+ }
  if(action==='listPendingLessons'){const r=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='pendingLessons' ORDER BY updated_at DESC LIMIT 500").all();let lessons=(r.results||[]).map(x=>({id:x.path.split('/').pop(),...JSON.parse(x.data)})).filter(x=>['pending','admin_review'].includes(x.status));if(u.role==='sectionAdmin'){const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];lessons=lessons.filter(x=>x.status==='pending'&&(sk.includes(x.section)||fk.includes(`${x.section}::${x.folder}`)));}else lessons=lessons.filter(x=>x.status==='admin_review'||x.status==='pending');return json({lessons});}
  if(action==='listUserRoles'){const r=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles' ORDER BY updated_at DESC LIMIT 1000").all();return json({users:(r.results||[]).map(x=>({uid:x.path.split('/').pop(),...JSON.parse(x.data)}))});}
  if(action==='setUserRoleStatus'){const p=`userRoles/${b.uid}`;const d=await docGet(env,p);if(!d)return json({error:'کارن ونه موندل شو.'},404);if(d.role==='superadmin'&&b.active===false)return json({error:'د ستر اډمین حساب له دې لارې نه شي بندېدای.'},409);await docPut(env,p,{...d,active:!!b.active,updatedAt:new Date().toISOString()});await logAction(env,u,'user_status_changed',b.uid,{active:!!b.active});return json({success:true});}
- if(action==='setUserRoleByEmail'){const email=String(b.email||'').toLowerCase();const row=await env.DB.prepare('SELECT uid,email FROM users WHERE email=?').bind(email).first();if(!row)return json({error:'دا ایمیل لرونکی حساب تر اوسه نه دی جوړ شوی.'},404);if(!['superadmin','admin','sectionAdmin','uploader','user'].includes(b.role))return json({error:'ناسم رول.'},400);const oldRole=await docGet(env,`userRoles/${row.uid}`);if(oldRole?.role==='superadmin'&&b.role!=='superadmin'){const all=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();const active=(all.results||[]).filter(x=>{const d=JSON.parse(x.data);return d.role==='superadmin'&&d.active!==false;});if(active.length<=1)return json({error:'وروستی ستر اډمین نه شي عادي کارن ته بدل کېدای.'},409);}const allowedPermissions=['upload','manageAudio','createContent','editContent','deleteContent','publish','manageFolders','renameFolders','deleteFolders','reorderFolders','manageLibrary','editSettings','editHomeDesign','review','viewAudit'];const roleMatrix=await docGet(env,'appConfig/rolePermissions')||{};const permissions={};for(const key of allowedPermissions)permissions[key]=b.role==='superadmin'?true:(b.permissions&&Object.prototype.hasOwnProperty.call(b.permissions,key)?b.permissions[key]===true:roleMatrix[b.role]?.[key]===true);await docPut(env,`userRoles/${row.uid}`,{uid:row.uid,email,role:b.role,active:true,permissions,folderKeys:Array.isArray(b.folderKeys)?b.folderKeys:[],sectionKeys:Array.isArray(b.sectionKeys)?b.sectionKeys:[],updatedAt:new Date().toISOString()});await logAction(env,u,'role_assigned',row.uid,{email,role:b.role,folderKeys:b.folderKeys||[],sectionKeys:b.sectionKeys||[],permissions});return json({success:true,uid:row.uid});}
+ if(action==='setUserRoleByEmail'){const email=String(b.email||'').toLowerCase();const row=await env.DB.prepare('SELECT uid,email FROM users WHERE email=? AND email_verified=1').bind(email).first();if(!row)return json({error:'دا Gmail تر تایید وروسته هم په اپ کې ثبت شوی حساب نه لري.'},404);if(!['superadmin','admin','sectionAdmin','uploader','user'].includes(b.role))return json({error:'ناسم رول.'},400);const oldRole=await docGet(env,`userRoles/${row.uid}`);if(oldRole?.role==='superadmin'&&b.role!=='superadmin'){const all=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();const active=(all.results||[]).filter(x=>{const d=JSON.parse(x.data);return d.role==='superadmin'&&d.active!==false;});if(active.length<=1)return json({error:'وروستی ستر اډمین نه شي عادي کارن ته بدل کېدای.'},409);}const allowedPermissions=['upload','manageAudio','createContent','editContent','deleteContent','publish','manageFolders','renameFolders','deleteFolders','reorderFolders','manageLibrary','editSettings','editHomeDesign','review','viewAudit'];const roleMatrix=await docGet(env,'appConfig/rolePermissions')||{};const permissions={};for(const key of allowedPermissions)permissions[key]=b.role==='superadmin'?true:(b.permissions&&Object.prototype.hasOwnProperty.call(b.permissions,key)?b.permissions[key]===true:roleMatrix[b.role]?.[key]===true);await docPut(env,`userRoles/${row.uid}`,{uid:row.uid,email,role:b.role,active:true,emailVerified:true,permissions,folderKeys:Array.isArray(b.folderKeys)?b.folderKeys:[],sectionKeys:Array.isArray(b.sectionKeys)?b.sectionKeys:[],updatedAt:new Date().toISOString()});await logAction(env,u,'role_assigned',row.uid,{email,role:b.role,folderKeys:b.folderKeys||[],sectionKeys:b.sectionKeys||[],permissions});return json({success:true,uid:row.uid});}
 
  if(action==='reviewPendingLesson'){
   const p=`pendingLessons/${b.lessonId}`;
@@ -373,6 +401,21 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  const authResponse=await authRoute(req,url,env);if(authResponse)return authResponse;
  if(url.pathname==='/v1/query'&&req.method==='POST')return queryDocs(req,env,await userFor(req,env));
  if(url.pathname.startsWith('/v1/docs/')){const path=cleanPath(url.pathname.slice('/v1/docs/'.length));const u=await userFor(req,env);if(req.method==='GET'){if(!await authorizeDocRead(u,path))return json({error:'اجازه نشته.'},403);const data=await docGet(env,path);return json({data:publicDocument(path,data)??null,exists:!!data});}if(req.method==='PUT'){const b=await body(req);if(!await authorizeDocWrite(u,path,b.data,'PUT'))return json({error:'د دې معلوماتو د ثبت اجازه نشته.'},403);await docPut(env,path,b.data||{},b.merge);return json({success:true});}if(req.method==='DELETE'){const existing=await docGet(env,path);if(!existing||!await authorizeDocWrite(u,path,existing,'DELETE'))return json({error:'اجازه نشته.'},403);if(!admin(u)&&existing.ownerUid!==u.uid&&existing.uid!==u.uid)return json({error:'اجازه نشته.'},403);await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();return json({success:true});}}
+ const reviewPreviewMatch=url.pathname.match(/^\/admin\/media-preview\/([^/]+)$/);
+ if(reviewPreviewMatch&&req.method==='GET'){
+  const u=await userFor(req,env);
+  if(!u||!can(u,'review'))return json({error:'د انتظار فایلونو د کتنې اجازه نشته.'},403);
+  const id=decodeURIComponent(reviewPreviewMatch[1]);
+  const asset=await docGet(env,`mediaAssets/${id}`);
+  if(!asset||!['pending','uploading','approved'].includes(asset.status))return json({error:'د کتنې فایل ونه موندل شو.'},404);
+  if(u.role==='sectionAdmin'){
+   const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];
+   if(!(sk.includes(asset.section)||fk.includes(`${asset.section}::${asset.folder}`)))return json({error:'دا فایل ستاسې د کتنې په صلاحیت کې نه دی.'},403);
+  }
+  const obj=await env.MY_BUCKET.get(`media/${id}`);
+  if(!obj)return json({error:'اصلي فایل په Cloudflare R2 کې نشته.'},404);
+  return new Response(obj.body,{headers:{...cors,'Content-Type':obj.httpMetadata?.contentType||asset.mimeType||'application/octet-stream','Cache-Control':'no-store','Content-Disposition':'inline'}});
+ }
  if(url.pathname.startsWith('/admin/'))return adminRoute(req,url,env,await userFor(req,env));
  if(url.pathname.startsWith('/v1/call/'))return formalCall(req,url,env,await userFor(req,env));
  if(url.pathname==='/bootstrap/superadmin'&&req.method==='POST'){if(!env.BOOTSTRAP_ADMIN_EMAIL)return json({error:'په Cloudflare کې BOOTSTRAP_ADMIN_EMAIL Secret نه دی برابر شوی.'},503);const u=await userFor(req,env);if(!u||u.email.toLowerCase()!==String(env.BOOTSTRAP_ADMIN_EMAIL).trim().toLowerCase())return json({error:'دا حساب د BOOTSTRAP_ADMIN_EMAIL له ټاکل شوي Gmail سره برابر نه دی؛ هماغه تایید شوی Gmail وکاروئ.'},403);const verified=await env.DB.prepare('SELECT email_verified FROM users WHERE uid=?').bind(u.uid).first();if(!verified||Number(verified.email_verified)!==1)return json({error:'لومړی Gmail تایید کړئ.'},403);const roles=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles'").all();const existing=(roles.results||[]).map(x=>({path:x.path,...JSON.parse(x.data)})).filter(x=>x.role==='superadmin'&&x.active!==false);if(existing.some(x=>x.path!==`userRoles/${u.uid}`))return json({error:'ستر اډمین له مخکې ټاکل شوی؛ د دویم لومړني ستر اډمین جوړول بند دي.'},409);const already=existing.some(x=>x.path===`userRoles/${u.uid}`);await docPut(env,`userRoles/${u.uid}`,{uid:u.uid,email:u.email,role:'superadmin',active:true,emailVerified:true,permissions:{},updatedAt:new Date().toISOString()});if(!already)await logAction(env,u,'superadmin_bootstrap',u.uid,{});return json({success:true,alreadyConfigured:already});}
