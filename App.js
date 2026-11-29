@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef } from 'react';
 
 import {
   View,
+  Image,
   Text,
   ScrollView,
   TouchableOpacity,
@@ -515,6 +516,8 @@ export default function App() {
   const [pendingLessons, setPendingLessons] = useState([]);
   const [auditLogs, setAuditLogs] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
+  const [rolePermissionMatrix, setRolePermissionMatrix] = useState({ admin:{}, sectionAdmin:{}, uploader:{}, user:{} });
+  const [permissionEditorRole, setPermissionEditorRole] = useState('user');
   const [newRoleEmail, setNewRoleEmail] = useState('');
   const [newRoleType, setNewRoleType] = useState('uploader');
   const [newRoleFolders, setNewRoleFolders] = useState('');
@@ -854,17 +857,28 @@ export default function App() {
     return () => { unsubscribe(); if (roleUnsubscribe) roleUnsubscribe(); };
   }, []);
 
-  const DEFAULT_ROLE_PERMISSIONS = {
-    superadmin: ['upload','createContent','editContent','deleteContent','publish','manageUsers','manageLibrary','editSettings','viewAudit','review'],
-    admin: ['upload','createContent','editContent','deleteContent','publish','manageLibrary','editSettings','viewAudit','review'],
-    sectionAdmin: ['upload','createContent','editContent','review'],
-    uploader: ['upload','createContent'], user: []
-  };
+  // ټول رولونه د ستر اډمین له صریح اجازې پرته مدیریتي صلاحیت نه لري.
+  // یوازې ستر اډمین تل بشپړ واک لري؛ د نورو رولونو لپاره تش/ناټاکل شوی واک بند دی.
+  const ROLE_PERMISSION_OPTIONS = [
+    ['upload','آډیو فایلونه اپلوډول'],
+    ['manageAudio','آډیو درسونه اداره کول'],
+    ['createContent','نوي درسونه ثبتول'],
+    ['editContent','موجود درسونه او معلومات اصلاح کول'],
+    ['deleteContent','درسونه او فایلونه حذفول'],
+    ['publish','درسونه تایید او خپرول'],
+    ['manageFolders','نوي فولډرونه جوړول او د فولډر جوړښت اداره کول'],
+    ['renameFolders','د فولډرونو نوم بدلول'],
+    ['deleteFolders','فولډرونه حذفول'],
+    ['reorderFolders','د فولډرونو ترتیب بدلول'],
+    ['manageLibrary','عمومي کتابتون آنلاین کول او بېرته راوستل'],
+    ['editSettings','د اپلیکیشن عمومي تنظیمات بدلول'],
+    ['editHomeDesign','د کورپاڼې ډیزاین او بڼه بدلول'],
+    ['review','د درسونو کتنه او ارزونه'],
+    ['viewAudit','د فعالیتونو تاریخچه لیدل']
+  ];
   function hasPermission(permission) {
     if (cloudflareRole === 'superadmin') return true;
-    const assigned = cloudflareRoleData?.permissions;
-    if (assigned && Object.prototype.hasOwnProperty.call(assigned, permission)) return assigned[permission] === true;
-    return (DEFAULT_ROLE_PERMISSIONS[cloudflareRole] || []).includes(permission);
+    return cloudflareRoleData?.permissions?.[permission] === true;
   }
   const isGlobalAdmin = ['superadmin', 'admin'].includes(cloudflareRole);
   const isReviewer = hasPermission('review');
@@ -914,6 +928,35 @@ export default function App() {
     } catch (error) {
       console.error('Managed users load error:', error);
       Alert.alert('د حسابونو ستونزه', error?.message || 'د کارنانو لېست ونه لوستل شو.');
+    } finally { setCloudflareBusy(false); }
+  }
+
+  useEffect(() => {
+    if (cloudflareRole === 'superadmin') loadRolePermissionMatrix();
+  }, [cloudflareRole]);
+
+  async function loadRolePermissionMatrix() {
+    if (!auth.currentUser || cloudflareRole !== 'superadmin') return;
+    try {
+      const result = await workerAdminCall('getRolePermissionMatrix');
+      setRolePermissionMatrix(result.matrix || { admin:{}, sectionAdmin:{}, uploader:{}, user:{} });
+    } catch (error) {
+      console.error('Role permission matrix load error:', error);
+      Alert.alert('د صلاحیتونو ستونزه', error?.message || 'د رولونو عمومي صلاحیتونه ونه لوستل شول.');
+    }
+  }
+
+  async function saveRolePermissionMatrix() {
+    if (cloudflareRole !== 'superadmin') return;
+    try {
+      setCloudflareBusy(true);
+      await workerAdminCall('setRolePermissionMatrix', { matrix: rolePermissionMatrix });
+      await loadRolePermissionMatrix();
+      await loadManagedUsers();
+      Alert.alert('بریالی شو', 'د ټاکل شوو رولونو عمومي صلاحیتونه ثبت شول او د هماغه رول کاروونکو ته تطبیق شول.');
+    } catch (error) {
+      console.error('Role permission matrix save error:', error);
+      Alert.alert('ثبت ونه شو', error?.message || 'د رولونو صلاحیتونه ثبت نه شول.');
     } finally { setCloudflareBusy(false); }
   }
 
@@ -1653,8 +1696,8 @@ export default function App() {
   }
 
   async function updateHomeDesign(patch, folderKey = null) {
-    if (cloudflareUser && !hasPermission('editSettings')) {
-      Alert.alert('اجازه نشته', 'ستاسو حساب د عمومي ډیزاین د بدلولو اجازه نه لري.');
+    if (cloudflareUser && !hasPermission('editHomeDesign')) {
+      Alert.alert('اجازه نشته', 'ستاسو حساب د کورپاڼې ډیزاین د بدلولو اجازه نه لري.');
       return;
     }
     const current = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) };
@@ -1671,7 +1714,7 @@ export default function App() {
       next = { ...current, ...patch };
     }
     await updateSettings({ homeDesign: next });
-    if (cloudflareUser && hasPermission('editSettings')) {
+    if (cloudflareUser && hasPermission('editHomeDesign')) {
       try {
         await setDoc(doc(db, 'appConfig', 'public'), {
           homeDesign: next,
@@ -2004,6 +2047,25 @@ export default function App() {
       });
     } catch (error) {
       Alert.alert('ستونزه', 'شریکول ترسره نه شول.');
+    }
+  }
+
+  async function shareLessonLink(item = selectedItem) {
+    if (!item?.id) { Alert.alert('خبرتیا', 'درس ونه موندل شو.'); return; }
+    if (item.cloudReviewStatus === 'pending' || item.reviewStatus === 'pending') {
+      Alert.alert('لا خپور شوی نه دی', 'د درس لینک یوازې د ستر اډمین له تایید او خپرېدو وروسته کار کوي.');
+      return;
+    }
+    const link = `${MEDIA_WORKER_URL}/lesson/${encodeURIComponent(String(item.id))}`;
+    try {
+      const response = await fetch(link, { method: 'GET' });
+      if (!response.ok) {
+        Alert.alert('لینک چمتو نه شو', 'دا درس په عامه کتابتون کې تایید شوی نه دی. لومړی یې خپور کړئ، بیا لینک شریک کړئ.');
+        return;
+      }
+      await Share.share({ title: item.title || 'میراث اسلام', message: `${item.title || 'درس'}\n${link}\n\nد اورېدو لپاره لینک پرانیزئ؛ د فایل ډاونلوډ ته اړتیا نشته.` });
+    } catch (error) {
+      Alert.alert('ستونزه', 'د درس لینک شریک نه شو. انټرنیټ وګورئ.');
     }
   }
 
@@ -2971,12 +3033,19 @@ export default function App() {
         audio: track.uri,
         audioTracks: [{ ...track, id: `batch-track-${Date.now()}-${index}` }],
         description: formDescription,
+        section: track.batchSection || newItem.section,
+        folderParent: track.batchFolderParent || newItem.folderParent,
+        folder: track.batchFolder || newItem.folder,
+        scholar: track.batchScholar || newItem.scholar,
+        scholarTaxonomyPath: getScholarTaxonomyPath(track.batchScholar || newItem.scholar, track.batchSection || newItem.section, track.batchFolderParent || newItem.folderParent, track.batchFolder || newItem.folder),
+        bookId: track.batchBookId || '',
+        chapterName: track.batchBabName || '',
         createdAt: new Date().toISOString()
       }));
       if (auth.currentUser && hasPermission('createContent')) {
         try {
           const uploadedLessons = [];
-          for (const lesson of separateLessons) uploadedLessons.push(await uploadLessonMedia(lesson));
+          for (let lessonIndex = 0; lessonIndex < separateLessons.length; lessonIndex++) { setCloudflareStatus(`د ${lessonIndex + 1} / ${separateLessons.length} درسونو فایل پورته کېږي: ${separateLessons[lessonIndex].title}`); try { uploadedLessons.push(await uploadLessonMedia(separateLessons[lessonIndex])); } catch (uploadError) { throw new Error(`${uploadedLessons.length} درسونه په بریالیتوب د تایید کتار ته ولېږل شول؛ د بل درس اپلوډ ناکام شو. ${uploadError?.message || ''}`); } }
           separateLessons = uploadedLessons;
         } catch (error) {
           Alert.alert('اپلوډ ناکام شو', error.message || 'د درسونو فایلونه پورته نه شول.');
@@ -5499,12 +5568,19 @@ export default function App() {
     ]);
   }
 
-  async function saveSectionFolderRows(section, rows) {
+  function requireCloudflarePermission(permission, message = 'ستاسو حساب ته د دې بدلون اجازه نه ده ورکړل شوې.') {
+    if (!cloudflareUser || hasPermission(permission)) return true;
+    Alert.alert('اجازه نشته', message);
+    return false;
+  }
+
+  async function saveSectionFolderRows(section, rows, permission = 'manageFolders') {
     const next = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows } };
-    await saveFolderAdmin(next);
+    await saveFolderAdmin(next, permission);
   }
 
   async function addSectionFolder() {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const name = newSectionFolderName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
     const rows = getSectionFolders(selectedSection);
@@ -5514,6 +5590,7 @@ export default function App() {
   }
 
   async function addSubFolder() {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const name = newSubFolderName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د فرعي فولډر نوم ولیکئ.'); return; }
     const rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
@@ -5536,6 +5613,7 @@ export default function App() {
   }
 
   async function copyManagedFolder(level, name) {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const section = canonicalSection(selectedSection);
     const rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
     const targetRoot = rows.find(row => row.name === (level === 'child' ? (selectedFolderParent || selectedFolder) : name));
@@ -5611,6 +5689,7 @@ export default function App() {
   }
 
   async function renameManagedFolder(level, oldName) {
+    if (!requireCloudflarePermission('renameFolders')) return;
     if (level === 'root' && oldName === 'نور پخواني مواد') { Alert.alert('خبرتیا', 'دا د زړو موادو د ساتنې ځانګړی فولډر دی؛ نوم یې نه بدلېږي.'); return; }
     const name = editingFolderName.trim();
     if (!name) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
@@ -5618,7 +5697,7 @@ export default function App() {
     if (level === 'allah') {
       const current = folderAdmin.allahNames || ALLAH_NAMES;
       if (current.includes(name)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
-      await saveFolderAdmin({ ...folderAdmin, allahNames: current.map(x => x === oldName ? name : x) });
+      await saveFolderAdmin({ ...folderAdmin, allahNames: current.map(x => x === oldName ? name : x) }, 'renameFolders');
       const updatedItems = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === oldName ? { ...item, folder: name } : item);
       if (updatedItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updatedItems);
     } else {
@@ -5647,7 +5726,7 @@ export default function App() {
           generalMaterialAssignments[nextKey] = generalMaterialAssignments[key]; delete generalMaterialAssignments[key];
         }
       });
-      await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments });
+      await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'renameFolders');
       const updatedItems = globalItems.map(item => {
         if (canonicalSection(item.section) !== selectedSection) return item;
         if (level === 'root' && item.folder === oldName && !item.folderParent) return { ...item, folder: name };
@@ -5664,6 +5743,7 @@ export default function App() {
   }
 
   async function deleteManagedFolder(level, name) {
+    if (!requireCloudflarePermission('deleteFolders')) return;
     if (level === 'root' && name === 'نور پخواني مواد') { Alert.alert('خبرتیا', 'دا د زړو موادو د ساتنې ځانګړی فولډر دی؛ د معلوماتو د خوندي پاتې کېدو لپاره نه حذف کېږي.'); return; }
     const title = level === 'allah' ? 'د نوم حذف' : 'د فولډر حذف';
     Alert.alert(title, 'ایا دا نوم/فولډر لرې کول غواړئ؟ اړوند درسونه به نه حذف کېږي؛ د فولډر مواد به «نور پخواني مواد» ته ولېږدول شي.', [
@@ -5671,9 +5751,9 @@ export default function App() {
       { text: 'هو، حذف یې کړه', style: 'destructive', onPress: async () => {
         if (level === 'allah') {
           const current = folderAdmin.allahNames || ALLAH_NAMES;
-          await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name) });
+          await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name) }, 'deleteFolders');
           const rows = getSectionFolders(selectedSection);
-          if (!rows.some(row => row.name === 'نور پخواني مواد')) await saveSectionFolderRows(selectedSection, [...rows, { name: 'نور پخواني مواد' }]);
+          if (!rows.some(row => row.name === 'نور پخواني مواد')) await saveSectionFolderRows(selectedSection, [...rows, { name: 'نور پخواني مواد' }], 'deleteFolders');
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name ? { ...item, folder: 'نور پخواني مواد' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
           return;
@@ -5687,7 +5767,7 @@ export default function App() {
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: remaining };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           Object.keys(generalMaterialAssignments).forEach(key => { if (key.startsWith(`${canonicalSection(selectedSection)}::${name}::`)) delete generalMaterialAssignments[key]; });
-          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments });
+          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders');
           const moved = globalItems.map(item => {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
@@ -5705,7 +5785,7 @@ export default function App() {
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           delete generalMaterialAssignments[`${canonicalSection(selectedSection)}::${parentFolderName}::${name}`];
-          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments });
+          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders');
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
         }
@@ -5730,20 +5810,22 @@ export default function App() {
     ).length;
   }
 
-  async function saveFolderAdmin(next) {
-    if (cloudflareUser && !hasPermission('editContent')) {
-      Alert.alert('اجازه نشته', 'ستاسو حساب د فولډرونو او کټګوریو د بدلون اجازه نه لري.');
+  async function saveFolderAdmin(next, permission = 'manageFolders') {
+    if (cloudflareUser && !hasPermission(permission)) {
+      Alert.alert('اجازه نشته', 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.');
       return false;
     }
     setFolderAdmin(next);
     await saveData(STORAGE.folderAdmin, next);
-    if (cloudflareUser && hasPermission('editContent')) {
-      try { await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true }); }
+    if (cloudflareUser && hasPermission(permission)) {
+      try { await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true }); }
       catch (error) { Alert.alert('د فولډرونو د همغږۍ ستونزه', 'فولډرونه په دې موبایل کې خوندي شول، خو نړیوال تنظیم ته ونه لېږل شول.'); }
     }
+    return true;
   }
 
   async function addQuranExtraFolder() {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const name = newAdminFolderName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د فولډر نوم ولیکئ.'); return; }
     const key = selectedAcademicType || 'تفسیر';
@@ -5754,6 +5836,7 @@ export default function App() {
   }
 
   async function copyQuranExtraFolder(oldName) {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const typeKey = selectedAcademicType || 'تفسیر';
     const current = folderAdmin.quranExtra?.[typeKey] || [];
     const newName = makeCopyName(oldName, current);
@@ -5807,23 +5890,25 @@ export default function App() {
   }
 
   async function renameQuranExtraFolder(oldName) {
+    if (!requireCloudflarePermission('renameFolders')) return;
     const name = editingFolderName.trim();
     if (!name) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
     const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
     if (current.some(x => x === name && x !== oldName)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
     const nextList = current.map(x => x === oldName ? name : x);
-    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList } });
+    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList } }, 'renameFolders');
     const updated = globalItems.map(item => item.folder === oldName && canonicalSection(item.section) === selectedSection ? { ...item, folder: name } : item);
     if (updated.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updated);
     setEditingFolderKey(''); setEditingFolderName('');
   }
 
   async function deleteQuranExtraFolder(name) {
+    if (!requireCloudflarePermission('deleteFolders')) return;
     Alert.alert('فولډر حذف', 'دا فولډر لرې شي؟ اړوند مواد به نه حذف کېږي.', [
       { text: 'نه', style: 'cancel' },
       { text: 'هو', style: 'destructive', onPress: async () => {
         const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
-        await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) } });
+        await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) } }, 'deleteFolders');
         const updated = globalItems.map(item => item.folder === name && canonicalSection(item.section) === selectedSection ? { ...item, folder: 'نور پخواني مواد' } : item);
         if (updated.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updated);
       }}
@@ -5831,6 +5916,7 @@ export default function App() {
   }
 
   async function addAllahNameFolder() {
+    if (!requireCloudflarePermission('manageFolders')) return;
     const name = newAllahName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د الله تعالی د نوم نوم ولیکئ.'); return; }
     const current = folderAdmin.allahNames || ALLAH_NAMES;
@@ -5840,6 +5926,7 @@ export default function App() {
   }
 
   async function moveAdminFolder(listKey, index, direction) {
+    if (!requireCloudflarePermission('reorderFolders')) return;
     const isAllah = listKey === 'allahNames';
     const [sectionKey, parentKey] = isAllah ? ['',''] : listKey.split('::');
     const activeRows = getSectionFolders(sectionKey || listKey);
@@ -5853,8 +5940,8 @@ export default function App() {
     if (target < 0 || target >= source.length) return;
     const nextList = [...source];
     [nextList[index], nextList[target]] = [nextList[target], nextList[index]];
-    if (listKey === 'allahNames') await saveFolderAdmin({ ...folderAdmin, allahNames: nextList });
-    else await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: nextList } });
+    if (listKey === 'allahNames') await saveFolderAdmin({ ...folderAdmin, allahNames: nextList }, 'reorderFolders');
+    else await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: nextList } }, 'reorderFolders');
   }
 
   function getOrderedSectionFolders(section) {
@@ -7284,6 +7371,43 @@ export default function App() {
                       <TouchableOpacity onPress={() => moveFormAudioTrack(index, -1)} style={{ padding: 6 }}><Ionicons name="arrow-up" size={18} color={COLORS.gold} /></TouchableOpacity>
                       <TouchableOpacity onPress={() => moveFormAudioTrack(index, 1)} style={{ padding: 6 }}><Ionicons name="arrow-down" size={18} color={COLORS.gold} /></TouchableOpacity>
                       <TouchableOpacity onPress={() => removeFormAudioTrack(track.id)} style={{ padding: 6 }}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>
+                      {batchAudioAsLessons ? (() => {
+                        const trackSection = track.batchSection || selectedSection;
+                        const roots = getSectionFolders(trackSection);
+                        const selectedRoot = roots.find(row => row.name === track.batchFolderParent);
+                        const books = globalItems.filter(row => row.resourceType === 'arabicAcademicBook' && row.section === trackSection);
+                        const scholars = [...new Set([...(scholarNames || []), formScholar].filter(Boolean))];
+                        const patchTrack = patch => setFormAudioTracks(previous => previous.map(row => row.id === track.id ? { ...row, ...patch } : row));
+                        return (
+                          <View style={{ width: '100%', marginTop: 10, padding: 10, borderRadius: 10, backgroundColor: COLORS.background2, borderWidth: 1, borderColor: COLORS.border }}>
+                            <Text style={{ color: COLORS.gold, textAlign: 'right', fontWeight: 'bold' }}>د همدې درس ځانګړي ځای او معلومات</Text>
+                            <Text style={styles.smallMuted}>علمي برخه</Text>
+                            <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                              {SECTIONS.map(sectionName => <TouchableOpacity key={sectionName} onPress={() => patchTrack({ batchSection: sectionName, batchFolderParent: '', batchFolder: '', batchBookId: '' })} style={{ padding: 6, borderRadius: 7, backgroundColor: trackSection === sectionName ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: trackSection === sectionName ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{sectionName}</Text></TouchableOpacity>)}
+                            </View>
+                            <Text style={[styles.smallMuted, { marginTop: 8 }]}>اصلي فولډر</Text>
+                            <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                              {roots.map(root => <TouchableOpacity key={root.name} onPress={() => patchTrack({ batchFolderParent: (root.children || []).length ? root.name : '', batchFolder: (root.children || []).length ? '' : root.name, batchBookId: '' })} style={{ padding: 7, borderRadius: 7, backgroundColor: (track.batchFolderParent === root.name || track.batchFolder === root.name) ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: (track.batchFolderParent === root.name || track.batchFolder === root.name) ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{root.name}</Text></TouchableOpacity>)}
+                            </View>
+                            {!!selectedRoot?.children?.length && <>
+                              <Text style={[styles.smallMuted, { marginTop: 8 }]}>فرعي فولډر</Text>
+                              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                                {selectedRoot.children.map(child => <TouchableOpacity key={child} onPress={() => patchTrack({ batchFolder: child })} style={{ padding: 7, borderRadius: 7, backgroundColor: track.batchFolder === child ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: track.batchFolder === child ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{child}</Text></TouchableOpacity>)}
+                              </View>
+                            </>}
+                            <Text style={[styles.smallMuted, { marginTop: 8 }]}>عالم / شیخ</Text>
+                            <TextInput value={track.batchScholar || formScholar || ''} onChangeText={value => patchTrack({ batchScholar: value })} placeholder="د عالم نوم ولیکئ یا لاندې نوم وټاکئ" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { marginBottom: 6, paddingVertical: 6 }]} textAlign="right" />
+                            <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                              {scholars.map(scholar => <TouchableOpacity key={scholar} onPress={() => patchTrack({ batchScholar: scholar })} style={{ padding: 7, borderRadius: 7, backgroundColor: (track.batchScholar || formScholar) === scholar ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: (track.batchScholar || formScholar) === scholar ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{scholar}</Text></TouchableOpacity>)}
+                            </View>
+                            <Text style={[styles.smallMuted, { marginTop: 8 }]}>کتاب (اختیاري)</Text>
+                            <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                              {books.map(book => <TouchableOpacity key={book.id} onPress={() => patchTrack({ batchBookId: book.id })} style={{ padding: 7, borderRadius: 7, backgroundColor: track.batchBookId === book.id ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: track.batchBookId === book.id ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{book.title}</Text></TouchableOpacity>)}
+                            </View>
+                            <TextInput value={track.batchBabName || ''} onChangeText={value => patchTrack({ batchBabName: value })} placeholder="باب / فصل (اختیاري)" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { marginTop: 7, paddingVertical: 6 }]} textAlign="right" />
+                          </View>
+                        );
+                      })() : null}
                     </View>
                   ))}
                   <Text style={styles.smallMuted}>{batchAudioAsLessons ? 'د مستقلو درسونو حالت فعال دی: هر فایل به جلا درس شي.' : 'ټول فایلونه به په همدې یوه درس کې خوندي شي. ترتیب یې د غږیزو کلیپونو د لېست ترتیب دی.'}</Text>
@@ -7291,8 +7415,9 @@ export default function App() {
               ) : formAudio ? <Text style={styles.fileSelected}>{t("آډیو فایل انتخاب شو ✓")}</Text> : null}
 
               {formAudioTracks.length > 1 ? <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, marginTop: 4, borderTopWidth: 1, borderTopColor: COLORS.border }}>
-                <View style={{ flex: 1 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: 'bold' }}>هر آډیو د مستقل درس په توګه ثبتول</Text><Text style={styles.smallMuted}>فعال یې کړئ: هر فایل به خپل نوم، خپل آډیو او مستقل درس ولري؛ عالم او فولډر به ګډ وي.</Text></View>
+                <View style={{ flex: 1 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: 'bold' }}>هر آډیو د مستقل درس په توګه ثبتول</Text><Text style={styles.smallMuted}>فعال یې کړئ: هر فایل به مستقل درس وي؛ د هر فایل علمي برخه، عالم، فولډر، کتاب او باب جلا ټاکلای شئ.</Text></View>
                 <Switch value={batchAudioAsLessons} onValueChange={setBatchAudioAsLessons} trackColor={{ false: COLORS.border, true: COLORS.green }} thumbColor={batchAudioAsLessons ? COLORS.gold : '#EEE'} />
+                {batchAudioAsLessons ? <TouchableOpacity onPress={() => setFormAudioTracks(previous => previous.map(track => ({ ...track, batchSection: selectedSection, batchFolderParent: formFolderParentChoice || '', batchFolder: selectedFolder || '', batchScholar: formScholar || '', batchBookId: '', batchBabName: '' })))} style={{ padding: 8, borderRadius: 8, backgroundColor: COLORS.card2, marginRight: 8 }}><Text style={{ color: COLORS.gold, fontSize: 11 }}>اوسنی ځای ټولو ته کاپي کړه</Text></TouchableOpacity> : null}
               </View> : null}
 
               <GoldButton
@@ -7399,6 +7524,7 @@ export default function App() {
               {!!selectedItem?.source && <Text style={styles.smallMuted}>سرچینه: {selectedItem.source}</Text>}
               {!!selectedItem?.permission && <Text style={styles.smallMuted}>اجازه: {selectedItem.permission}</Text>}
             </View>
+            <GoldButton title="🔗 د درس لینک شریک کړه (بې له ډاونلوډ)" secondary onPress={() => shareLessonLink(selectedItem)} />
 
             {(selectedItem?.linkedAudioMaterialId || selectedItem?.linkedPdfMaterialId || selectedItem?.linkedGeneralMaterialId) ? (() => {
               const audioSourceId = selectedItem.linkedAudioMaterialId || selectedItem.linkedGeneralMaterialId || '';
@@ -8385,7 +8511,7 @@ export default function App() {
               <GoldButton title={backupBusy ? 'مهرباني وکړئ انتظار...' : '⬇ بشپړ ZIP بیک‌اپ بېرته راوستل'} secondary onPress={importManualBackup} />
             </View>}
 
-            {(!settingsSearch || ['cloudflare','آنلاین','کلاوډ','cloud','مدیر','اپلوډر'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
+            {(!settingsSearch || ['cloudflare','آنلاین','کلاوډ','cloud','مدیر','اپلوډر','رول','صلاحیت','کاروونکي','permission','role'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د Cloudflare آنلاین کتابتون او د کارن اجازې</Text>
               <Text style={styles.smallMuted}>Backend: Cloudflare Worker + D1 + R2</Text>
               <Text style={[styles.smallMuted, { marginTop: 6 }]}>{cloudflareStatus || 'د مدیر یا اپلوډر حساب له لارې ننوتل وکړئ.'}</Text>
@@ -8400,25 +8526,39 @@ export default function App() {
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬇ له آنلاین کتابتون څخه بیا راوستل'} secondary onPress={restoreLibraryFromCloudflare} />
                   {cloudflareRole === 'superadmin' ? <>
-                  <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>نوی اډمین یا کارن ټاکل</Text>
+                  <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>د رولونو مرکزي صلاحیتونه</Text>
+                  <Text style={styles.smallMuted}>دا تنظیمات د هر رول ټولو اوسنیو او راتلونکو کاروونکو ته تطبیقېږي. د ستر اډمین صلاحیتونه نه محدودېږي.</Text>
+                  <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, marginTop: 8 }}>
+                    {(['admin','sectionAdmin','uploader','user']).map(role => {
+                      const labels = { admin:'عمومي اډمین', sectionAdmin:'د برخې اډمین', uploader:'اپلوډر', user:'عادي کارن' };
+                      return <GoldButton key={role} title={`${permissionEditorRole === role ? '✓ ' : ''}${labels[role]}`} secondary onPress={() => setPermissionEditorRole(role)} />;
+                    })}
+                  </View>
+                  <View style={{ marginTop: 10, padding: 10, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10 }}>
+                    <Text style={[styles.cardHeading,{color:settings.headingColor}]}>{({admin:'عمومي اډمین',sectionAdmin:'د برخې اډمین',uploader:'اپلوډر',user:'عادي کارن'})[permissionEditorRole]} — عمومي اجازې</Text>
+                    {ROLE_PERMISSION_OPTIONS.map(([key,label]) => <View key={key} style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>{label}</Text><Switch value={rolePermissionMatrix?.[permissionEditorRole]?.[key] === true} onValueChange={value => setRolePermissionMatrix(old => ({...old,[permissionEditorRole]:{...(old[permissionEditorRole]||{}),[key]:value}}))} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>)}
+                    <GoldButton title={cloudflareBusy ? 'ثبت کېږي...' : 'د رول عمومي صلاحیتونه ثبت کړه'} onPress={saveRolePermissionMatrix} />
+                  </View>
+                  <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د کاروونکي رول او ځانګړې اجازې ټاکل</Text>
                   <TextInput value={newRoleEmail} onChangeText={setNewRoleEmail} placeholder="د کارن ایمیل" placeholderTextColor={COLORS.muted} keyboardType="email-address" autoCapitalize="none" style={styles.designColorInput} textAlign="left" />
                   <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, marginTop: 8 }}>
                     {(['superadmin', 'admin', 'sectionAdmin', 'uploader', 'user']).filter(role => cloudflareRole === 'superadmin' || !['superadmin', 'admin'].includes(role)).map(role => {
                       const labels = { superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'اپلوډر', user: 'عادي کارن' };
-                      return <GoldButton key={role} title={`${newRoleType === role ? '✓ ' : ''}${labels[role]}`} secondary onPress={() => setNewRoleType(role)} />;
+                      return <GoldButton key={role} title={`${newRoleType === role ? '✓ ' : ''}${labels[role]}`} secondary onPress={() => { setNewRoleType(role); setNewRolePermissions({}); }} />;
                     })}
                   </View>
                   {!['superadmin','admin'].includes(newRoleType) ? <TextInput value={newRoleSections} onChangeText={setNewRoleSections} placeholder="د اجازې علمي برخې؛ هره برخه په نوې کرښه ولیکئ" placeholderTextColor={COLORS.muted} multiline style={[styles.designColorInput, { minHeight: 75, marginTop: 8 }]} textAlign="right" /> : null}
                   {!['superadmin','admin'].includes(newRoleType) ? <TextInput value={newRoleFolders} onChangeText={setNewRoleFolders} placeholder="اجازه لرونکي فولډرونه: برخه::فولډر (هر یو په نوې کرښه)" placeholderTextColor={COLORS.muted} multiline style={[styles.designColorInput, { minHeight: 68, marginTop: 8 }]} textAlign="right" /> : null}
                   {cloudflareRole === 'superadmin' ? <View style={{ marginTop: 12, padding: 10, borderWidth: 1, borderColor: COLORS.border, borderRadius: 10 }}>
-                    <Text style={[styles.cardHeading,{color:settings.headingColor}]}>د دې حساب ځانګړې اجازې (د رول له عمومي واکونو پرته)</Text>
-                    {[['upload','فایلونه اپلوډول'],['createContent','نوي درسونه ثبتول'],['editContent','موجود درسونه او معلومات اصلاح کول'],['deleteContent','درسونه او معلومات حذفول'],['publish','درسونه تایید او خپرول'],['manageLibrary','عمومي کتابتون اپلوډ/بیا راوستل'],['editSettings','د اپ تنظیمات او ډیزاین بدلول'],['review','د درسونو کتنه'],['viewAudit','د فعالیتونو تاریخچه لیدل']].map(([key,label]) => <View key={key} style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor}]}>{label}</Text><Switch value={newRolePermissions[key] !== undefined ? newRolePermissions[key] : (DEFAULT_ROLE_PERMISSIONS[newRoleType] || []).includes(key)} onValueChange={value => setNewRolePermissions(old => ({...old,[key]:value}))} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>)}
-                    <Text style={styles.smallMuted}>که کومه ځانګړې اجازه نه وي ټاکل شوې، د رول اصلي واکونه کارول کېږي. د Super Admin ټول واکونه تل فعال وي.</Text>
+                    <Text style={[styles.cardHeading,{color:settings.headingColor}]}>د دې حساب ځانګړې استثناوې — د رول عمومي اجازه په بنسټیز ډول کارېږي</Text>
+                    <Text style={styles.smallMuted}>رول وټاکئ، بیا د هماغه رول لپاره یوازې اړین صلاحیتونه فعال کړئ. ټول ناټاکل شوي صلاحیتونه بند پاتې کېږي.</Text>
+                    {ROLE_PERMISSION_OPTIONS.map(([key,label]) => <View key={key} style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>{label}</Text><Switch value={newRoleType === 'superadmin' || (newRolePermissions[key] !== undefined ? newRolePermissions[key] === true : rolePermissionMatrix?.[newRoleType]?.[key] === true)} disabled={newRoleType === 'superadmin'} onValueChange={value => setNewRolePermissions(old => ({...old,[key]:value}))} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>)}
+                    <Text style={styles.smallMuted}>که د دې حساب ځانګړې اجازه ونه ټاکل شي، د رول مرکزي صلاحیتونه تطبیقېږي. د ستر اډمین بشپړ واکونه تل فعال دي.</Text>
                   </View> : null}
                   <GoldButton title={cloudflareBusy ? 'ثبت کېږي...' : 'د رول اجازه ثبت کړه'} onPress={assignCloudflareRole} />
                   </> : null}
                   {cloudflareRole === 'superadmin' ? <>
-                    <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د ټولو ثبت شويو ایمیل حسابونو او اجازو مدیریت</Text>
+                    <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د ټولو رولونو او کاروونکو مدیریت</Text>
                     <Text style={styles.smallMuted}>دا لېست تر ۵۰۰ ثبت شوو اداري حسابونو پورې ښيي. د هر حساب رول، حالت او ټاکل شوې علمي برخې/فولډرونه دلته کتلای شئ.</Text>
                     <GoldButton title="↻ د حسابونو لېست تازه کړه" secondary onPress={loadManagedUsers} />
                     {managedUsers.map(user => <View key={user.uid} style={{ borderTopWidth: 1, borderColor: COLORS.border, paddingVertical: 9 }}>
