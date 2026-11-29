@@ -511,9 +511,22 @@ export default function App() {
   const [cloudflareOtp, setCloudflareOtp] = useState('');
   const [cloudflarePendingEmail, setCloudflarePendingEmail] = useState('');
   const [cloudflareUser, setCloudflareUser] = useState(null);
+  const [adminLoginExpanded, setAdminLoginExpanded] = useState(false);
   const [cloudflareRole, setCloudflareRole] = useState('');
   const [cloudflareRoleData, setCloudflareRoleData] = useState(null);
   const [pendingLessons, setPendingLessons] = useState([]);
+  const [pendingEditId, setPendingEditId] = useState('');
+  const [pendingEditTitle, setPendingEditTitle] = useState('');
+  const [pendingEditScholar, setPendingEditScholar] = useState('');
+  const [pendingEditDescription, setPendingEditDescription] = useState('');
+  const [pendingEditSection, setPendingEditSection] = useState('');
+  const [pendingEditFolder, setPendingEditFolder] = useState('');
+  const [pendingEditParent, setPendingEditParent] = useState('');
+  const [pendingEditBook, setPendingEditBook] = useState('');
+  const [pendingEditBab, setPendingEditBab] = useState('');
+  const [pendingPreviewId, setPendingPreviewId] = useState('');
+  const pendingPreviewPlayerRef = useRef(null);
+  const [pdfPreviewHeaders, setPdfPreviewHeaders] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
   const [rolePermissionMatrix, setRolePermissionMatrix] = useState({ admin:{}, sectionAdmin:{}, uploader:{}, user:{} });
@@ -708,6 +721,7 @@ export default function App() {
   }, []);
 
   useEffect(() => () => { try { formAudioPreviewPlayerRef.current?.remove?.(); } catch (error) {} }, []);
+  useEffect(() => () => { try { pendingPreviewPlayerRef.current?.remove?.(); } catch (error) {} }, []);
   const [formAttachments, setFormAttachments] = useState([]);
   const [formPDF, setFormPDF] = useState('');
   const [formPDFSize, setFormPDFSize] = useState(0);
@@ -843,8 +857,13 @@ export default function App() {
           setCloudflareStatus('حساب وصل دی، خو د اپلېکېشن مدیر/اپلوډر اجازه ورته نه ده ټاکل شوې.');
           return;
         }
-        // د پخواني Super Admin سندونه چې active پکې نه وي، د فعال حساب په توګه عیارېږي.
-        const normalizedRoleData = roleData.role === 'superadmin' && roleData.active == null ? { ...roleData, active: true } : roleData;
+        // بریالی Worker login یوازې هغه وخت ناستې ورکوي چې Gmail تایید شوی وي؛
+        // له همدې امله د پخوانیو رول اسنادو د emailVerified تش/زوړ ارزښت هم دلته سمېږي.
+        const normalizedRoleData = {
+          ...roleData,
+          emailVerified: true,
+          ...(roleData.role === 'superadmin' && roleData.active == null ? { active: true } : {})
+        };
         setCloudflareRole(normalizedRoleData.role || 'user');
         setCloudflareRoleData(normalizedRoleData);
         const roleLabels = { superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'اپلوډر', user: 'عادي کارن' };
@@ -877,11 +896,25 @@ export default function App() {
     ['viewAudit','د فعالیتونو تاریخچه لیدل']
   ];
   function hasPermission(permission) {
+    // UI صلاحیت یوازې د تایید شوي Gmail له فعالې ناستې او فعال رول سره منل کېږي.
+    if (!cloudflareUser || !cloudflareRoleData || cloudflareRoleData.active === false || cloudflareRoleData.emailVerified === false) return false;
     if (cloudflareRole === 'superadmin') return true;
-    return cloudflareRoleData?.permissions?.[permission] === true;
+    return cloudflareRoleData.permissions?.[permission] === true;
   }
-  const isGlobalAdmin = ['superadmin', 'admin'].includes(cloudflareRole);
+  const isVerifiedStaff = !!cloudflareUser && !!cloudflareRoleData && cloudflareRole !== 'user'
+    && cloudflareRoleData.active !== false && cloudflareRoleData.emailVerified !== false;
+  const canManageFoldersUI = isVerifiedStaff && (hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders'));
+  const canCreateLessonsUI = isVerifiedStaff && (hasPermission('createContent') || hasPermission('upload'));
+  const canEditLessonsUI = isVerifiedStaff && hasPermission('editContent');
+  const canDeleteLessonsUI = isVerifiedStaff && hasPermission('deleteContent');
+  const isGlobalAdmin = ['superadmin', 'admin'].includes(cloudflareRole) && isVerifiedStaff;
   const isReviewer = hasPermission('review');
+
+  useEffect(() => {
+    if (!isVerifiedStaff && ['lessonEditor','arabicBookEditor','homeDesign','pendingLessonEditor'].includes(screen)) {
+      setScreen('home');
+    }
+  }, [isVerifiedStaff, screen]);
 
   useEffect(() => {
     if (cloudflareUser && isReviewer) loadPendingLessons();
@@ -1009,6 +1042,103 @@ export default function App() {
       console.error('Role assignment error:', error);
       Alert.alert('رول ونه ټاکل شو', error?.message || 'د رول ټاکلو پر مهال ستونزه رامنځته شوه.');
     } finally { setCloudflareBusy(false); }
+  }
+
+  function openPendingLessonEditor(row) {
+    if (!isReviewer || !row?.item) return;
+    const item = row.item || {};
+    setPendingEditId(row.id);
+    setPendingEditTitle(item.title || '');
+    setPendingEditScholar(item.scholar || '');
+    setPendingEditDescription(item.description || '');
+    setPendingEditSection(row.section || item.section || '');
+    setPendingEditFolder(row.folder || item.folder || '');
+    setPendingEditParent(item.folderParent || '');
+    setPendingEditBook(item.bookTitle || item.bookName || item.book || '');
+    setPendingEditBab(item.chapterTitle || item.babName || item.bab || '');
+    setScreen('pendingLessonEditor');
+  }
+
+  async function savePendingLessonCorrections() {
+    if (!pendingEditId || !isReviewer) return;
+    if (!String(pendingEditTitle || '').trim()) {
+      Alert.alert('د درس نوم اړین دی', 'د درس لپاره سم نوم ولیکئ.');
+      return;
+    }
+    if (!pendingEditSection || !pendingEditFolder) {
+      Alert.alert('ځای وټاکئ', 'علمي برخه او اصلي/فرعي فولډر دواړه وټاکئ.');
+      return;
+    }
+    try {
+      setCloudflareBusy(true);
+      await workerAdminCall('updatePendingLesson', {
+        lessonId: pendingEditId,
+        title: pendingEditTitle.trim(),
+        scholar: pendingEditScholar.trim(),
+        description: pendingEditDescription.trim(),
+        section: pendingEditSection,
+        folder: pendingEditFolder,
+        folderParent: pendingEditParent,
+        bookTitle: pendingEditBook.trim(),
+        chapterTitle: pendingEditBab.trim()
+      });
+      await loadPendingLessons();
+      navigationStackRef.current = [];
+      currentScreenRef.current = 'settings';
+      skipNavigationCaptureRef.current = true;
+      setScreen('settings');
+      setPendingEditId('');
+      Alert.alert('اصلاحات خوندي شوې', 'د درس نوم، عالم او ځای اصلاح شول. اوس یې بیا واورئ/وګورئ او بیا یې تایید یا رد کړئ.');
+    } catch (error) {
+      Alert.alert('اصلاح ونه شوه', error?.message || 'د درس اصلاحات ثبت نه شول.');
+    } finally { setCloudflareBusy(false); }
+  }
+
+  async function previewPendingAudio(row, track) {
+    const mediaId = track?.mediaId;
+    if (!mediaId) {
+      Alert.alert('آډیو ونه موندل شوه', 'د دې فایل لپاره د Cloudflare رسنیز ID نشته.');
+      return;
+    }
+    try {
+      if (pendingPreviewId === mediaId && pendingPreviewPlayerRef.current) {
+        pendingPreviewPlayerRef.current.pause?.();
+        pendingPreviewPlayerRef.current.remove?.();
+        pendingPreviewPlayerRef.current = null;
+        setPendingPreviewId('');
+        return;
+      }
+      try { pendingPreviewPlayerRef.current?.remove?.(); } catch (e) {}
+      const token = await auth.currentUser.getIdToken();
+      const player = createAudioPlayer({ uri: `${MEDIA_WORKER_URL}/admin/media-preview/${encodeURIComponent(mediaId)}`, headers: { Authorization: `Bearer ${token}` } }, { updateInterval: 500, downloadFirst: false });
+      pendingPreviewPlayerRef.current = player;
+      setPendingPreviewId(mediaId);
+      player.play();
+    } catch (error) {
+      setPendingPreviewId('');
+      Alert.alert('اورېدل ممکن نه شول', error?.message || 'د درس آډیو ونه غږېده.');
+    }
+  }
+
+  async function previewPendingPdf(row) {
+    const item = row?.item || {};
+    if (!item.pdfMediaId) {
+      Alert.alert('PDF ونه موندل شو', 'د دې درس لپاره PDF فایل نه دی ثبت شوی.');
+      return;
+    }
+    try {
+      const token = await auth.currentUser.getIdToken();
+      setPdfPreviewHeaders({ Authorization: `Bearer ${token}` });
+      const uri = `${MEDIA_WORKER_URL}/admin/media-preview/${encodeURIComponent(item.pdfMediaId)}`;
+      setPdfSourceUri(uri);
+      setPdfInitialPage(1);
+      setPdfTotalPages(0);
+      setSelectedItem({ ...item, id: `pending-preview-${row.id}`, pdf: uri, title: `${item.title || 'درس'} – د کتنې PDF` });
+      setMediaReturnScreen('settings');
+      setScreen('pdfReader');
+    } catch (error) {
+      Alert.alert('PDF نه پرانیستل کېږي', error?.message || 'د PDF کتنه ممکنه نه شوه.');
+    }
   }
 
   async function reviewPendingLesson(lessonId, decision) {
@@ -1436,6 +1566,7 @@ export default function App() {
   async function cloudflareAdminLogout() {
     try {
       await signOut(auth);
+      setAdminLoginExpanded(false);
       setCloudflareStatus('له Cloudflare څخه وتل وشول.');
     } catch (error) {
       Alert.alert('ستونزه', 'له Cloudflare څخه وتل بریالي نه شول.');
@@ -1696,10 +1827,7 @@ export default function App() {
   }
 
   async function updateHomeDesign(patch, folderKey = null) {
-    if (cloudflareUser && !hasPermission('editHomeDesign')) {
-      Alert.alert('اجازه نشته', 'ستاسو حساب د کورپاڼې ډیزاین د بدلولو اجازه نه لري.');
-      return;
-    }
+    if (!requireCloudflarePermission('editHomeDesign')) return;
     const current = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) };
     let next;
     if (folderKey) {
@@ -1833,6 +1961,7 @@ export default function App() {
   function goBack() {
     if (screen === 'audioPlayer' || screen === 'pdfReader') {
       if (mediaReturnScreen === 'oldBook' && selectedBook) setSelectedItem(selectedBook);
+      if (screen === 'pdfReader' && String(selectedItem?.id || '').startsWith('pending-preview-')) { setPdfPreviewHeaders(null); setPdfSourceUri(''); }
     }
     const previous = navigationStackRef.current.pop();
     if (previous && previous !== screen) {
@@ -1881,7 +2010,8 @@ export default function App() {
       quranEditor: 'quran',
       learningPath: 'home',
       audioPlayer: 'itemDetails',
-      pdfReader: 'itemDetails',
+      pdfReader: mediaReturnScreen || 'itemDetails',
+      pendingLessonEditor: 'settings',
       audioMarks: 'notes',
       pdfMarks: 'notes'
     };
@@ -2290,6 +2420,7 @@ export default function App() {
   }
 
   async function saveRenamedMediaFile() {
+    if (!requireCloudflarePermission('editContent')) return;
     if (!fileNameEdit) return;
     const newName = String(fileNameEdit.value || '').trim();
     if (!newName) { Alert.alert('خبرتیا', 'د فایل نوی نوم ولیکئ.'); return; }
@@ -2784,6 +2915,7 @@ export default function App() {
   }
 
   async function copySittaBook(book) {
+    if (!requireCloudflarePermission('createContent')) return;
     if (!book?.id) return;
     const copyId = `custom-hadith-copy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const siblings = [...SIHAH_SITTA, MISHKAT_BOOK, ...customSittaBooks].filter(row => row.collection === book.collection).map(row => row.name);
@@ -2815,6 +2947,7 @@ export default function App() {
   }
 
   async function saveSittaBookRename(book) {
+    if (!requireCloudflarePermission('editContent')) return;
     const newName = editingSittaBookName.trim();
     if (!newName) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
     if (customSittaBooks.some(row => row.id !== book.id && row.name === newName && row.collection === book.collection)) { Alert.alert('خبرتیا', 'دا نوم په همدې ټولګه کې له مخکې شته.'); return; }
@@ -2830,10 +2963,7 @@ export default function App() {
   }
 
   async function addGlobalItem() {
-    if (cloudflareUser && !hasPermission(editingGlobalItemId ? 'editContent' : 'createContent')) {
-      Alert.alert('اجازه نشته', 'دا حساب د علمي درسونو د ثبت یا اصلاح اجازه نه لري.');
-      return;
-    }
+    if (!requireCloudflarePermission(editingGlobalItemId ? 'editContent' : 'createContent')) return;
     if (cloudflareUser && cloudflareRole === 'sectionAdmin' && !uploaderCanUseFolder(selectedSection, selectedFolder)) {
       Alert.alert('اجازه نشته', 'تاسو یوازې خپلې ټاکل شوې علمي برخې کې درس ثبتولای شئ.');
       return;
@@ -3107,7 +3237,7 @@ export default function App() {
   }
 
   async function deleteGlobalItem(id) {
-    if (cloudflareUser && !hasPermission('deleteContent')) { Alert.alert('اجازه نشته', 'ستاسو حساب د درس د حذف اجازه نه لري.'); return; }
+    if (!requireCloudflarePermission('deleteContent')) return;
     Alert.alert('د درس حذف', 'ایا دا درس حذف کول غواړئ؟', [
       { text: 'نه', style: 'cancel' },
       {
@@ -4329,12 +4459,13 @@ export default function App() {
   // ==================================================
 
   async function saveSittaData(updated) {
-    if (cloudflareUser && !hasPermission('editContent')) { Alert.alert('اجازه نشته', 'ستاسو حساب د حدیثي کتابتون د اصلاح اجازه نه لري.'); return false; }
+    if (!requireCloudflarePermission('editContent')) return false;
     setSittaData(updated);
     await saveData(STORAGE.sitta, updated);
   }
 
   async function addCustomSittaKitab() {
+    if (!requireCloudflarePermission('createContent')) return;
     const name = newSittaKitabName.trim();
     if (!name || !selectedSittaBook?.custom) { Alert.alert('خبرتیا', 'د نوي کتاب نوم ولیکئ.'); return; }
     const updated = customSittaBooks.map(book => book.id === selectedSittaBook.id ? { ...book, kitabs: [...(book.kitabs || []), name] } : book);
@@ -4358,6 +4489,7 @@ export default function App() {
   }
 
   async function pickAndSaveSittaMedia(level, targetId = null, number = null, kind = 'audio', replaceFileId = '') {
+    if (!requireCloudflarePermission('upload')) return;
     try {
       const result = await DocumentPicker.getDocumentAsync({
         type: kind === 'audio' ? ['audio/*'] : 'application/pdf',
@@ -4422,6 +4554,7 @@ export default function App() {
   }
 
   async function removeSittaMediaFile(level, targetId, number, kind, fileId) {
+    if (!requireCloudflarePermission('deleteContent')) return;
     const bookId = selectedSittaBook?.id;
     if (!bookId || !fileId) return;
     const bookRows = { ...(sittaData[bookId] || {}) };
@@ -4474,6 +4607,7 @@ export default function App() {
   }
 
   async function addSittaBab() {
+    if (!requireCloudflarePermission('createContent')) return;
     if (!sittaBabName.trim() || !selectedSittaBook || !selectedSittaKitab) {
       Alert.alert('خبرتیا', 'د باب نوم ولیکئ.');
       return;
@@ -4486,6 +4620,7 @@ export default function App() {
   }
 
   async function addSittaHadithNumber() {
+    if (!requireCloudflarePermission('createContent')) return;
     const number = sittaHadithNumber.trim();
     if (!number || !selectedSittaBook || !selectedSittaKitab || !selectedSittaBab) {
       Alert.alert('خبرتیا', 'د حدیث شمېره ولیکئ.');
@@ -4809,6 +4944,7 @@ export default function App() {
   }
 
   async function addOldBook() {
+    if (!requireCloudflarePermission('createContent')) return;
     if (!formTitle.trim()) {
       Alert.alert('خبرتیا', 'د کتاب نوم ولیکئ.');
       return;
@@ -4840,6 +4976,7 @@ export default function App() {
   }
 
   async function deleteOldBook(bookId) {
+    if (!requireCloudflarePermission('deleteContent')) return;
     Alert.alert('حذف', 'دا کتاب حذف کړئ؟', [
       { text: 'نه', style: 'cancel' },
       {
@@ -4864,6 +5001,7 @@ export default function App() {
   // ==================================================
 
   async function addOldChapter() {
+    if (!requireCloudflarePermission('createContent')) return;
     if (!chapterName.trim() || !selectedItem) {
       Alert.alert(
         'خبرتیا',
@@ -5042,6 +5180,7 @@ export default function App() {
   }
 
   async function deleteOldChapter(chapterId) {
+    if (!requireCloudflarePermission('deleteContent')) return;
     if (!selectedItem) return;
 
     const key = getBookKey();
@@ -5323,6 +5462,7 @@ export default function App() {
   }
 
   function openEditGlobalItem(item) {
+    if (!requireCloudflarePermission('editContent')) return;
     if (!item?.id) return;
     setEditingGlobalItemId(item.id);
     setSelectedItem(item);
@@ -5569,8 +5709,8 @@ export default function App() {
   }
 
   function requireCloudflarePermission(permission, message = 'ستاسو حساب ته د دې بدلون اجازه نه ده ورکړل شوې.') {
-    if (!cloudflareUser || hasPermission(permission)) return true;
-    Alert.alert('اجازه نشته', message);
+    if (isVerifiedStaff && hasPermission(permission)) return true;
+    Alert.alert('اجازه نشته', cloudflareUser ? message : 'د مدیریت لپاره لومړی خپل تایید شوی Gmail حساب ته ننوځئ او د ستر اډمین له خوا ټاکل شوې اجازه ترلاسه کړئ.');
     return false;
   }
 
@@ -5811,10 +5951,7 @@ export default function App() {
   }
 
   async function saveFolderAdmin(next, permission = 'manageFolders') {
-    if (cloudflareUser && !hasPermission(permission)) {
-      Alert.alert('اجازه نشته', 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.');
-      return false;
-    }
+    if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
     setFolderAdmin(next);
     await saveData(STORAGE.folderAdmin, next);
     if (cloudflareUser && hasPermission(permission)) {
@@ -5966,7 +6103,7 @@ export default function App() {
   }
 
   async function addScholarFolder() {
-    if (cloudflareUser && !hasPermission('editContent')) { Alert.alert('اجازه نشته', 'ستاسو حساب د علماوو د لېست د بدلولو اجازه نه لري.'); return; }
+    if (!requireCloudflarePermission('manageFolders')) return;
     const name = newScholarName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د عالم نوم ولیکئ.'); return; }
     const updated = [...new Set([...scholarNames, name])];
@@ -6015,6 +6152,7 @@ export default function App() {
   }
 
   function openAddLesson() {
+    if (!(isVerifiedStaff && (hasPermission('createContent') || hasPermission('upload')))) { Alert.alert('اجازه نشته', 'د درس ثبتولو لپاره د ستر اډمین له خوا د ثبت یا اپلوډ اجازه اړینه ده.'); return; }
     clearForm();
     setEditingGlobalItemId('');
     setGeneralMaterialsScope('');
@@ -6061,6 +6199,7 @@ export default function App() {
   }
 
   function openAddArabicBook() {
+    if (!requireCloudflarePermission('createContent')) return;
     clearForm();
     setEditingGlobalItemId('');
     setGeneralMaterialsScope('');
@@ -6075,6 +6214,7 @@ export default function App() {
   }
 
   function openAddArabicBookLesson() {
+    if (!requireCloudflarePermission('createContent')) return;
     clearForm();
     setEditingGlobalItemId('');
     setGeneralMaterialsScope('');
@@ -6227,6 +6367,35 @@ export default function App() {
     onPress,
     secondary = false
   }) {
+    const actionText = typeof title === 'string' ? title : '';
+    const isMutationLabel = /اضافه|جوړ|حذف|اصلاح|کاپي|خوندي|ثبت|بدل|پاکول|زیات|وټاکئ/.test(actionText);
+    const isDeleteAction = /حذف|پاکول/.test(actionText);
+    const isEditAction = /اصلاح|بدل|خوندي|ثبت/.test(actionText);
+    const isCopyAction = /کاپي/.test(actionText);
+    const isCreateAction = /اضافه|جوړ|زیات|وټاکئ/.test(actionText);
+    const isFolderMutation = /فولډر|عالم فولډر/.test(actionText) && isMutationLabel;
+    const isAcademicMutation = /درس|کتاب|باب|آیت|سورت|مواد|آډیو|PDF|فایل|کتابتون|شمېره/.test(actionText) && isMutationLabel;
+    const isHomeDesignMutation = /کارت|کورپاڼ/.test(actionText) && isMutationLabel;
+    const isFileEditAction = /نوم بدلول|بدلول|نوم خوندي/.test(actionText);
+    const isGenericDelete = actionText.trim() === 'حذف';
+    if (isFolderMutation) {
+      const allowed = isDeleteAction ? hasPermission('deleteFolders')
+        : isEditAction ? hasPermission('renameFolders')
+        : isCopyAction || isCreateAction ? hasPermission('manageFolders')
+        : canManageFoldersUI;
+      if (!allowed) return null;
+    }
+    if (isAcademicMutation) {
+      const allowed = isDeleteAction ? (hasPermission('deleteContent') || hasPermission('manageLibrary'))
+        : isEditAction ? (hasPermission('editContent') || hasPermission('manageAudio') || hasPermission('manageLibrary'))
+        : isCopyAction ? (hasPermission('createContent') || hasPermission('manageLibrary'))
+        : isCreateAction ? (hasPermission('createContent') || hasPermission('upload') || hasPermission('manageAudio'))
+        : false;
+      if (!allowed) return null;
+    }
+    if (isHomeDesignMutation && !hasPermission('editHomeDesign')) return null;
+    if (isFileEditAction && !hasPermission('editContent') && !hasPermission('manageAudio')) return null;
+    if (isGenericDelete && !hasPermission('deleteContent') && !hasPermission('manageLibrary')) return null;
     return (
       <TouchableOpacity
         style={[
@@ -6585,12 +6754,12 @@ export default function App() {
               onBack={goBack}
             />
 
-            <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اډمین له خوا د عالم فولډر جوړول</Text>
+            {canManageFoldersUI && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د عالم فولډر جوړول</Text>
               <Field textColor={settings.textColor} label="د عالم نوم" value={newScholarName} onChangeText={setNewScholarName} placeholder="د عالم بشپړ نوم ولیکئ" />
               <GoldButton title="＋ د عالم فولډر جوړ کړئ" onPress={addScholarFolder} />
-              <Text style={styles.smallMuted}>د نوي درس د اپلوډ پر مهال چې د عالم نوم ولیکل شي، هماغه نوم به دلته هم په اتومات ډول ښکاره شي.</Text>
-            </View>
+              <Text style={styles.smallMuted}>د نوي درس د اپلوډ پر مهال د عالم نوم هم په اتومات ډول دلته ښکاره کېږي.</Text>
+            </View>}
             {[...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])].map((scholar, index) => (
               <TouchableOpacity
                 key={scholar}
@@ -6664,12 +6833,12 @@ export default function App() {
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{section}</Text>
                 {rows.map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center' }]}>
                   <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.folder || 'عمومي'} · {item.audio || item.audioTracks?.length ? 'آډیو ' : ''}{item.pdf ? 'PDF' : ''}</Text></TouchableOpacity>
-                  <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  {canEditLessonsUI ? <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity> : null}
                 </View>)}
                 {rows.length === 0 ? <Text style={styles.smallMuted}>په دې علمي برخه کې د دې عالم مواد نشته.</Text> : null}
               </View>;
             })}
-            <GoldButton title="＋ د همدې عالم نوی درس اضافه کړئ" onPress={() => { clearForm(); setEditingGlobalItemId(''); setFormScholar(selectedScholar); setSelectedSection(selectedHomeGroup.sections[0]); setSelectedFolder(getSectionFolders(selectedHomeGroup.sections[0])[0]?.name || ''); setFormFolderParentChoice(''); setQuranMode(false); setScreen('lessonEditor'); }} />
+            {canCreateLessonsUI ? <GoldButton title="＋ د همدې عالم نوی درس اضافه کړئ" onPress={() => { clearForm(); setEditingGlobalItemId(''); setFormScholar(selectedScholar); setSelectedSection(selectedHomeGroup.sections[0]); setSelectedFolder(getSectionFolders(selectedHomeGroup.sections[0])[0]?.name || ''); setFormFolderParentChoice(''); setQuranMode(false); setScreen('lessonEditor'); }} /> : null}
           </ScrollView>
         )}
 
@@ -6685,26 +6854,23 @@ export default function App() {
               onBack={goBack}
             />
 
-            <Field textColor={settings.textColor}
-              label={t("د نوي کتاب نوم")}
-              value={formTitle}
-              onChangeText={setFormTitle}
-              placeholder={t("د کتاب نوم ولیکئ")}
-            />
-
-            <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د کتاب فایلونه (اختیاري)</Text>
-              <GoldButton title="♫ د کتاب آډیو وټاکئ" secondary onPress={pickAudio} />
-              {formAudio ? <Text style={styles.fileSelected}>د کتاب آډیو انتخاب شوه ✓</Text> : null}
-              <GoldButton title="▤ د کتاب PDF وټاکئ" secondary onPress={pickPDF} />
-              {formPDF ? <Text style={styles.fileSelected}>د کتاب PDF انتخاب شو ✓</Text> : null}
-              <Text style={styles.smallMuted}>که کتاب آډیو یا PDF ونه لري، دا برخې تشې پرېږدئ.</Text>
-            </View>
-
-            <GoldButton
-              title="＋ نوی کتاب اضافه کړئ"
-              onPress={addOldBook}
-            />
+            {hasPermission('createContent') ? <>
+              <Field textColor={settings.textColor}
+                label={t("د نوي کتاب نوم")}
+                value={formTitle}
+                onChangeText={setFormTitle}
+                placeholder={t("د کتاب نوم ولیکئ")}
+              />
+              <View style={styles.formCard}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د کتاب فایلونه (اختیاري)</Text>
+                <GoldButton title="♫ د کتاب آډیو وټاکئ" secondary onPress={pickAudio} />
+                {formAudio ? <Text style={styles.fileSelected}>د کتاب آډیو انتخاب شوه ✓</Text> : null}
+                <GoldButton title="▤ د کتاب PDF وټاکئ" secondary onPress={pickPDF} />
+                {formPDF ? <Text style={styles.fileSelected}>د کتاب PDF انتخاب شو ✓</Text> : null}
+                <Text style={styles.smallMuted}>که کتاب آډیو یا PDF ونه لري، دا برخې تشې پرېږدئ.</Text>
+              </View>
+              <GoldButton title="＋ نوی کتاب اضافه کړئ" onPress={addOldBook} />
+            </> : null}
 
             {getOldBooks().map(book => (
               <View
@@ -6723,11 +6889,7 @@ export default function App() {
                     {(book.chapters || []).length} {t("څپرکي")} {book.audio ? '· آډیو' : ''} {book.pdf ? '· PDF' : ''}</Text>
                 </TouchableOpacity>
 
-                <TouchableOpacity
-                  onPress={() => deleteOldBook(book.id)}
-                >
-                  <Text style={styles.deleteIcon}>{t("حذف")}</Text>
-                </TouchableOpacity>
+                {canDeleteLessonsUI ? <TouchableOpacity onPress={() => deleteOldBook(book.id)}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity> : null}
               </View>
             ))}
 
@@ -6757,7 +6919,7 @@ export default function App() {
               {selectedItem?.pdf ? <GoldButton title="▤ بشپړ PDF کتاب ولوله" secondary onPress={() => openBookPDF(selectedItem, selectedItem)} /> : <Text style={styles.smallMuted}>د کتاب PDF نه دی ثبت شوی.</Text>}
             </View>
 
-            <View style={styles.formCard}>
+            {hasPermission('createContent') ? <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>
                 {t("نوی څپرکی")}</Text>
 
@@ -6780,7 +6942,7 @@ export default function App() {
                 title="＋ څپرکی اضافه کړئ"
                 onPress={addOldChapter}
               />
-            </View>
+            </View> : null}
 
             {(selectedItem?.chapters || []).map((chapter, index) => (
               <View
@@ -6792,11 +6954,7 @@ export default function App() {
                     {index + 1}. {chapter.title}
                   </Text>
 
-                  <TouchableOpacity
-                    onPress={() => deleteOldChapter(chapter.id)}
-                  >
-                    <Text style={styles.deleteIcon}>{t("حذف")}</Text>
-                  </TouchableOpacity>
+                  {canDeleteLessonsUI ? <TouchableOpacity onPress={() => deleteOldChapter(chapter.id)}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity> : null}
                 </View>
 
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
@@ -6822,7 +6980,7 @@ export default function App() {
                   </View>
                 ))}
 
-                <Field textColor={settings.textColor}
+                {hasPermission('createContent') ? <View>                <Field textColor={settings.textColor}
                   label={t("د نوي درس نوم")}
                   value={editorType === chapter.id ? lessonName : ''}
                   onChangeText={value => {
@@ -6847,7 +7005,7 @@ export default function App() {
                     setSelectedFolder(chapter.id);
                     addOldLesson(chapter.id);
                   }}
-                />
+                /></View> : null}
               </View>
             ))}
           </ScrollView>
@@ -6865,12 +7023,12 @@ export default function App() {
               onBack={goBack}
             />
 
-            <View style={styles.formCard}>
+            {hasPermission('manageFolders') && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فولډرونو مدیریت</Text>
               <Field textColor={settings.textColor} label="نوی فولډر جوړ کړئ" value={newSectionFolderName} onChangeText={setNewSectionFolderName} placeholder="د فولډر نوم ولیکئ" />
               <GoldButton title="＋ فولډر اضافه کړئ" onPress={addSectionFolder} />
-              <Text style={styles.smallMuted}>د هر فولډر نوم بدلول، حذفول او پورته/ښکته انتقالولای شئ.</Text>
-            </View>
+              <Text style={styles.smallMuted}>د فولډرونو نوم، ترتیب او فرعي جوړښت یوازې د اړوندې اجازې لرونکي مدیر بدلولای شي.</Text>
+            </View>}
 
             {getOrderedSectionFolders(selectedSection).map((folder, index) => {
               const count = getFolderItemCount(folder);
@@ -6888,18 +7046,17 @@ export default function App() {
                       <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
                     </View>
                   </TouchableOpacity>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 12, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 }}>
+                  {<View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 12, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 }}>
                     <TouchableOpacity onPress={() => { setSelectedFolder(folder.name); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }}><Ionicons name="library-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity>
-                    <TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity>
                     <TouchableOpacity onPress={() => { setSelectedFolderParent(folder.name); setScreen('sectionSubFolders'); }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => { setEditingFolderKey(`root:${folder.name}`); setEditingFolderName(folder.name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>
-                  </View>
+                    {hasPermission('reorderFolders') ? <><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></> : null}
+                    {hasPermission('manageFolders') ? <TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {hasPermission('renameFolders') ? <TouchableOpacity onPress={() => { setEditingFolderKey(`root:${folder.name}`); setEditingFolderName(folder.name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {hasPermission('deleteFolders') ? <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
+                  </View>}
                   <Text style={styles.lessonArrow}>‹</Text>
                 </View>
-                {editingFolderKey === `root:${folder.name}` && (
+                {hasPermission('renameFolders') && editingFolderKey === `root:${folder.name}` && (
                   <View style={styles.formCard}>
                     <Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" />
                     <GoldButton title="نوم خوندي کړئ" onPress={() => renameManagedFolder('root', folder.name)} />
@@ -6917,14 +7074,14 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={selectedFolderParent} subtitle={selectedSection} onBack={goBack} />
             <GoldButton title="▣ د دې اصلي فولډر عمومي کتابونه، PDF او آډیو" secondary onPress={() => { setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }} />
-            {selectedFolderParent !== 'اسماء او صفات' && (
+            {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' && (
               <View style={styles.formCard}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>فرعي فولډرونه اداره کړئ</Text>
                 <Field textColor={settings.textColor} label="نوی فرعي فولډر" value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="نوم ولیکئ" />
                 <GoldButton title="＋ فرعي فولډر اضافه کړئ" onPress={addSubFolder} />
               </View>
             )}
-            {selectedFolderParent === 'اسماء او صفات' && (
+            {hasPermission('manageFolders') && selectedFolderParent === 'اسماء او صفات' && (
               <View style={styles.formCard}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د الله تعالی نوی نوم اضافه کړئ</Text>
                 <Field textColor={settings.textColor} label="نوم" value={newAllahName} onChangeText={setNewAllahName} placeholder="د نوم عربي بڼه ولیکئ" />
@@ -6943,15 +7100,14 @@ export default function App() {
                   <Text style={styles.smallMuted}>{getFolderItemCount({ name: child })} مواد</Text>
                 </TouchableOpacity>
                 <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: 12, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 }}>
-                  <TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity>
-                  <TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity>
-                  {selectedFolderParent !== 'اسماء او صفات' ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
-                  <TouchableOpacity onPress={() => { setEditingFolderKey(`${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>
+                  {hasPermission('reorderFolders') ? <><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></> : null}
+                  {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {hasPermission('renameFolders') ? <TouchableOpacity onPress={() => { setEditingFolderKey(`${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {hasPermission('deleteFolders') ? <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)}><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>
                 </View>
               </View>
-              {editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
+              {hasPermission('renameFolders') && editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
                 <View style={styles.formCard}>
                   <Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" />
                   <GoldButton title="نوم خوندي کړئ" onPress={() => renameManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)} />
@@ -6970,11 +7126,11 @@ export default function App() {
         {screen === 'quranAcademicSurahs' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always">
             <PageHeader title={selectedAcademicType === 'تفسیر' ? 'د تفسیر سورتونه' : 'د ژباړې سورتونه'} subtitle="ټول ۱۱۴ سورتونه؛ هر سورت خپل آیتونه لري" onBack={goBack} />
-            <View style={styles.formCard}>
+            {hasPermission('manageFolders') ? <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>اضافي فولډر جوړول</Text>
               <Field textColor={settings.textColor} label="د نوي فولډر نوم" value={newAdminFolderName} onChangeText={setNewAdminFolderName} placeholder="د بېلګې په توګه: موضوعي تفسیرونه" />
               <GoldButton title="＋ فولډر اضافه کړئ" onPress={addQuranExtraFolder} />
-            </View>
+            </View> : null}
             {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(name => (
               <View key={name}>
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground }]}>
@@ -6982,12 +7138,12 @@ export default function App() {
                     <Ionicons name="folder-open-outline" size={22} color={COLORS.gold} />
                     <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{name}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => copyQuranExtraFolder(name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => { setEditingFolderKey(`quran:${name}`); setEditingFolderName(name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => deleteQuranExtraFolder(name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>
+                  {hasPermission('manageFolders') ? <TouchableOpacity onPress={() => copyQuranExtraFolder(name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {hasPermission('renameFolders') ? <TouchableOpacity onPress={() => { setEditingFolderKey(`quran:${name}`); setEditingFolderName(name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {hasPermission('deleteFolders') ? <TouchableOpacity onPress={() => deleteQuranExtraFolder(name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
                   <Text style={styles.lessonArrow}>‹</Text>
                 </View>
-                {editingFolderKey === `quran:${name}` && <View style={styles.formCard}><Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړئ" onPress={() => renameQuranExtraFolder(name)} /><GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} /></View>}
+                {hasPermission('renameFolders') && editingFolderKey === `quran:${name}` && <View style={styles.formCard}><Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړئ" onPress={() => renameQuranExtraFolder(name)} /><GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} /></View>}
               </View>
             ))}
             {QURAN_SURAHS.map(surah => {
@@ -7058,7 +7214,7 @@ export default function App() {
           </ScrollView>
         )}
 
-        {screen === 'arabicBookEditor' && (
+        {screen === 'arabicBookEditor' && (editingGlobalItemId ? canEditLessonsUI : canCreateLessonsUI) && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always">
             <PageHeader title={editingGlobalItemId ? 'عربي کتاب اصلاح کړئ' : 'نوی عربي کتاب جوړول'} subtitle={`${selectedSection} · ${selectedFolder}`} onBack={goBack} />
             <Field textColor={settings.textColor} label="د کتاب نوم" value={formTitle} onChangeText={setFormTitle} placeholder="د کتاب نوم ولیکئ" />
@@ -7074,11 +7230,11 @@ export default function App() {
         {screen === 'arabicBookDetails' && selectedAcademicBook && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always">
             <PageHeader title={selectedAcademicBook.title} subtitle={selectedAcademicBook.scholar || selectedFolder} onBack={goBack} />
-            <GoldButton title="✎ د کتاب معلومات اصلاح کړئ" secondary onPress={() => openEditGlobalItem(selectedAcademicBook)} />
-            <GoldButton title="▣ د دې کتاب او ټولو درسونو کاپي جوړول" secondary onPress={() => copyAcademicBook(selectedAcademicBook)} />
+            {canEditLessonsUI ? <GoldButton title="✎ د کتاب معلومات اصلاح کړئ" secondary onPress={() => openEditGlobalItem(selectedAcademicBook)} /> : null}
+            {hasPermission('createContent') ? <GoldButton title="▣ د دې کتاب او ټولو درسونو کاپي جوړول" secondary onPress={() => copyAcademicBook(selectedAcademicBook)} /> : null}
             {!!selectedAcademicBook.description && <Text style={styles.smallMuted}>{selectedAcademicBook.description}</Text>}
             {!!selectedAcademicBook.pdf && <GoldButton title="▤ د کتاب PDF ولولئ" secondary onPress={() => openPdf(selectedAcademicBook, 1)} />}
-            <GoldButton title="＋ د دې کتاب نوی درس اضافه کړئ" onPress={openAddArabicBookLesson} />
+            {canCreateLessonsUI ? <GoldButton title="＋ د دې کتاب نوی درس اضافه کړئ" onPress={openAddArabicBookLesson} /> : null}
             {globalItems.filter(item => item.bookId === selectedAcademicBook.id).map(item => <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}><View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || 'درس'} {item.pdf ? '· PDF' : ''} {item.audio ? '· آډیو' : ''}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
             {globalItems.filter(item => item.bookId === selectedAcademicBook.id).length === 0 && <Text style={styles.emptyText}>په دې کتاب کې تر اوسه درس نه دی اضافه شوی.</Text>}
           </ScrollView>
@@ -7094,7 +7250,7 @@ export default function App() {
 
             <GoldButton title={selectedFolderParent ? '▣ د دې فرعي فولډر عمومي مواد' : '▣ د دې اصلي فولډر عمومي مواد'} secondary onPress={openGeneralMaterials} />
 
-            {!selectedFolderParent && (
+            {canManageFoldersUI && !selectedFolderParent && (
               <View style={styles.formCard}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې اصلي فولډر فرعي فولډرونه</Text>
                 <Field textColor={settings.textColor} label="نوی فرعي فولډر" value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="د فرعي فولډر نوم" />
@@ -7105,14 +7261,13 @@ export default function App() {
                       <Ionicons name="folder-outline" size={20} color={COLORS.gold} />
                       <Text style={[styles.lessonTitle, { flex: 1, marginRight: 8 }]}>{child}</Text>
                     </TouchableOpacity>
-                    <TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity>
-                    <TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity>
-                    <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => { setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>
+                    {hasPermission('reorderFolders') ? <><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></> : null}
+                    {hasPermission('manageFolders') ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {hasPermission('renameFolders') ? <TouchableOpacity onPress={() => { setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {hasPermission('deleteFolders') ? <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
                   </View>
                 ))}
-                {editingFolderKey.startsWith('child:') && (
+                {hasPermission('renameFolders') && editingFolderKey.startsWith('child:') && (
                   <View style={styles.formCard}>
                     <Field textColor={settings.textColor} label="د فرعي فولډر نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" />
                     <GoldButton title="نوم خوندي کړئ" onPress={() => renameManagedFolder('child', editingFolderKey.slice(6))} />
@@ -7126,7 +7281,7 @@ export default function App() {
 
             {selectedSection === 'عربي ژبه او ادبیات' && selectedFolder !== 'نور پخواني مواد' ? (
               <>
-                <GoldButton title="＋ نوی کتاب جوړ کړئ" onPress={openAddArabicBook} />
+                {canCreateLessonsUI ? <GoldButton title="＋ نوی کتاب جوړ کړئ" onPress={openAddArabicBook} /> : null}
                 {globalItems.filter(item => item.resourceType === 'arabicAcademicBook' && item.section === selectedSection && item.folder === selectedFolder).map(book => (
                   <TouchableOpacity key={book.id} style={styles.lessonCard} onPress={() => openArabicBook(book)}>
                     <View style={styles.flexText}><Text style={styles.lessonTitle}>{book.title}</Text><Text style={styles.smallMuted}>{book.scholar || 'لیکوال نه دی ټاکل شوی'} · {globalItems.filter(row => row.bookId === book.id).length} درسونه</Text></View><Text style={styles.lessonArrow}>‹</Text>
@@ -7138,7 +7293,7 @@ export default function App() {
               </>
             ) : (
               <>
-                <GoldButton title="＋ نوی درس اضافه کړئ" onPress={openAddLesson} />
+                {canCreateLessonsUI ? <GoldButton title="＋ نوی درس اضافه کړئ" onPress={openAddLesson} /> : null}
                 {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook').map(item => (
               <View
                 key={item.id}
@@ -7163,12 +7318,10 @@ export default function App() {
                   </Text>
                 </TouchableOpacity>
 
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <TouchableOpacity onPress={() => openEditGlobalItem(item)}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => deleteGlobalItem(item.id)}>
-                    <Text style={styles.deleteIcon}>{t("حذف")}</Text>
-                  </TouchableOpacity>
-                </View>
+                {(canEditLessonsUI || canDeleteLessonsUI) ? <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {canEditLessonsUI ? <TouchableOpacity onPress={() => openEditGlobalItem(item)}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {canDeleteLessonsUI ? <TouchableOpacity onPress={() => deleteGlobalItem(item.id)}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity> : null}
+                </View> : null}
               </View>
                 ))}
               </>
@@ -7219,7 +7372,7 @@ export default function App() {
           </ScrollView>
         )}
 
-        {screen === 'lessonEditor' && (
+        {screen === 'lessonEditor' && (editingGlobalItemId ? canEditLessonsUI : canCreateLessonsUI) && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader
               title={editingGlobalItemId ? 'مواد اصلاح کړئ' : (generalMaterialsScope ? 'نوی عمومي مواد' : t("نوی درس"))}
@@ -7832,7 +7985,7 @@ export default function App() {
               {selectedItem?.pdf ? (
                 <Pdf
                   key={`${selectedItem.id}-${pdfSourceUri || selectedItem.pdf}-${pdfInitialPage}`}
-                  source={{ uri: pdfSourceUri || selectedItem.pdf, cache: true }}
+                  source={{ uri: pdfSourceUri || selectedItem.pdf, cache: true, ...(pdfPreviewHeaders ? { headers: pdfPreviewHeaders } : {}) }}
                   page={pdfInitialPage}
                   onLoadComplete={(numberOfPages) => {
                     setPdfTotalPages(numberOfPages);
@@ -8114,15 +8267,15 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={sittaCollection === 'mishkat' ? 'مشكاة المصابيح' : 'کتب تسعه'} subtitle={sittaCollection === 'mishkat' ? 'د مشکاة المصابيح کتابونه' : 'نه مشهور حدیثي ټولګې'} onBack={goBack} />
             <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>نوی حدیثي کتاب جوړ کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaBookName} onChangeText={setNewSittaBookName} placeholder="لکه: مسند أبي يعلى" /><Field textColor={settings.textColor} label="مؤلف" value={newSittaBookAuthor} onChangeText={setNewSittaBookAuthor} placeholder="د مؤلف نوم" /><Field textColor={settings.textColor} label="د کتابونو / Kitab نومونه (هر نوم په نوې کرښه)" value={newSittaBookKitabs} onChangeText={setNewSittaBookKitabs} placeholder="كتاب الإيمان\nكتاب العلم\nكتاب الصلاة" multiline /><GoldButton title="＋ نوی حدیثي کتاب جوړ کړه" onPress={addCustomSittaBook} /></View>
-            {fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
-            {(sittaCollection === 'mishkat' ? [MISHKAT_BOOK, ...customSittaBooks.filter(book => book.collection === 'mishkat')] : [...SIHAH_SITTA, ...customSittaBooks.filter(book => book.collection !== 'mishkat')]).map(book => <React.Fragment key={book.id}><View style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{book.name}</Text><Text style={styles.smallMuted}>{book.author} · {getSittaKitabTitles(book).length} کتابونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity><TouchableOpacity style={{ padding: 8 }} onPress={() => copySittaBook(book)}><Ionicons name="copy-outline" color={COLORS.gold} size={19} /></TouchableOpacity>{book.custom ? <TouchableOpacity style={{ padding: 8 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null}{book.custom ? <TouchableOpacity onPress={() => Alert.alert('کتاب حذف', `«${book.name}» له لېسته لرې شي؟ په دې کتاب کې ثبت شوي فایلونه به هم ورسره لرې شي.`, [{text:'نه',style:'cancel'},{text:'هو، حذف',style:'destructive',onPress:async()=>{const next=customSittaBooks.filter(row=>row.id!==book.id);setCustomSittaBooks(next);await saveData(STORAGE.customSittaBooks,next);}}])} style={{ padding: 8 }}><Ionicons name="trash-outline" color={COLORS.muted} size={19} /></TouchableOpacity> : null}</View>{editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}</React.Fragment>)}
+            {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
+            {(sittaCollection === 'mishkat' ? [MISHKAT_BOOK, ...customSittaBooks.filter(book => book.collection === 'mishkat')] : [...SIHAH_SITTA, ...customSittaBooks.filter(book => book.collection !== 'mishkat')]).map(book => <React.Fragment key={book.id}><View style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{book.name}</Text><Text style={styles.smallMuted}>{book.author} · {getSittaKitabTitles(book).length} کتابونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{hasPermission('createContent') ? <TouchableOpacity style={{ padding: 8 }} onPress={() => copySittaBook(book)}><Ionicons name="copy-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null}{book.custom && hasPermission('editContent') ? <TouchableOpacity style={{ padding: 8 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null}{book.custom && hasPermission('deleteContent') ? <TouchableOpacity onPress={() => Alert.alert('کتاب حذف', `«${book.name}» له لېسته لرې شي؟ په دې کتاب کې ثبت شوي فایلونه به هم ورسره لرې شي.`, [{text:'نه',style:'cancel'},{text:'هو، حذف',style:'destructive',onPress:async()=>{const next=customSittaBooks.filter(row=>row.id!==book.id);setCustomSittaBooks(next);await saveData(STORAGE.customSittaBooks,next);}}])} style={{ padding: 8 }}><Ionicons name="trash-outline" color={COLORS.muted} size={19} /></TouchableOpacity> : null}</View>{hasPermission('editContent') && editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}</React.Fragment>)}
           </ScrollView>
         )}
 
         {screen === 'sittaKitabs' && selectedSittaBook && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={selectedSittaBook.name} subtitle="د کتاب عمومي زېرمتون او عربي Kitab فولډرونه" onBack={goBack} />
-            {fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
+            {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
             <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې ټولګې عمومي سرچینې</Text>
               <Text style={styles.smallMuted}>دا فایلونه د ټول کتاب لپاره ساتل کېږي؛ په باب یا حدیث کې یې یوازې هغه وخت وټاکئ چې اړوند وي.</Text>
@@ -8138,7 +8291,7 @@ export default function App() {
                 </View>
               </View>))}
             </View>
-            {selectedSittaBook.custom ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>دې کتاب ته نوی Kitab / کتاب اضافه کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaKitabName} onChangeText={setNewSittaKitabName} placeholder="كتاب التوحيد" /><GoldButton title="＋ کتاب اضافه کړئ" onPress={addCustomSittaKitab} /></View> : null}
+            {selectedSittaBook.custom && hasPermission('createContent') ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>دې کتاب ته نوی Kitab / کتاب اضافه کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaKitabName} onChangeText={setNewSittaKitabName} placeholder="كتاب التوحيد" /><GoldButton title="＋ کتاب اضافه کړئ" onPress={addCustomSittaKitab} /></View> : null}
             {getSittaKitabTitles(selectedSittaBook).map((title, index) => <TouchableOpacity key={`${selectedSittaBook.id}-${index}`} style={styles.listCard} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'right' }]}>{title}</Text><Text style={styles.smallMuted}>کتاب {index + 1}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
           </ScrollView>
         )}
@@ -8153,7 +8306,7 @@ export default function App() {
               {getSittaMediaFiles(getSittaKitabMedia(), 'audio').map((file, index) => <View key={file.id || `ka-${index}`} style={{ marginTop: 6 }}><Text style={styles.smallMuted}>{file.name || `آډیو ${index + 1}`} · {formatFileSize(file.size)}{file.durationSeconds ? ` · ${formatDuration(file.durationSeconds * 1000)}` : ''}</Text><GoldButton title={`▶ آډیو ${index + 1} واوره`} onPress={() => openSittaMediaFile(file, 'audio', selectedSittaKitab, `kitab-${selectedSittaKitab}`)} /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="✎ نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'sittaMedia', level: 'kitab', kind: 'audio', fileId: file.id, value: file.name || '' })} /><GoldButton title="بدلول" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'audio', file.id)} /><GoldButton title="حذف" secondary onPress={() => Alert.alert('د فایل حذف', 'دا آډیو له دې کتاب څخه لرې شي؟', [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSittaMediaFile('kitab', null, null, 'audio', file.id) }])} /></View></View>)}
               {getSittaMediaFiles(getSittaKitabMedia(), 'pdf').map((file, index) => <View key={file.id || `kp-${index}`} style={{ marginTop: 6 }}><Text style={styles.smallMuted}>{file.name || `PDF ${index + 1}`} · {formatFileSize(file.size)}</Text><GoldButton title={`▤ PDF ${index + 1} ولوله`} secondary onPress={() => openSittaMediaFile(file, 'pdf', selectedSittaKitab, `kitab-${selectedSittaKitab}`)} /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="✎ نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'sittaMedia', level: 'kitab', kind: 'pdf', fileId: file.id, value: file.name || '' })} /><GoldButton title="بدلول" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'pdf', file.id)} /><GoldButton title="حذف" secondary onPress={() => Alert.alert('د فایل حذف', 'دا PDF له دې کتاب څخه لرې شي؟', [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSittaMediaFile('kitab', null, null, 'pdf', file.id) }])} /></View></View>)}
             </View>
-            <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>خپل باب فولډر جوړ کړئ</Text><Field textColor={settings.textColor} label="د باب نوم" value={sittaBabName} onChangeText={setSittaBabName} placeholder="د باب نوم ولیکئ" /><GoldButton title="＋ باب اضافه کړئ" onPress={addSittaBab} /></View>
+            {canCreateLessonsUI ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>خپل باب فولډر جوړ کړئ</Text><Field textColor={settings.textColor} label="د باب نوم" value={sittaBabName} onChangeText={setSittaBabName} placeholder="د باب نوم ولیکئ" /><GoldButton title="＋ باب اضافه کړئ" onPress={addSittaBab} /></View> : null}
             {(sittaData?.[selectedSittaBook.id]?.[selectedSittaKitab] || []).map(bab => <TouchableOpacity key={bab.id} style={styles.listCard} onPress={() => { setSelectedSittaBab(bab); setSittaHadithNumber(''); setSittaHadithAudioTime(''); setSittaHadithPdfPage(''); setScreen('sittaBabDetails'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{bab.name}</Text><Text style={styles.smallMuted}>د حدیثونو شمېرې: {(bab.hadithNumbers || []).length}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
           </ScrollView>
         )}
@@ -8161,7 +8314,7 @@ export default function App() {
         {screen === 'sittaBabDetails' && selectedSittaBab && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={selectedSittaBab.name} subtitle={`${selectedSittaKitab} · ${selectedSittaBook?.name || ''}`} onBack={goBack} />
-            {fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
+            {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
             <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې باب عمومي آډیو او PDF</Text>
               <GoldButton title="♫ د باب آډیو فایلونه وټاکئ / نور زیات کړئ" secondary onPress={() => pickAndSaveSittaMedia('bab', selectedSittaBab.id, null, 'audio')} />
@@ -8170,7 +8323,7 @@ export default function App() {
               {getSittaMediaFiles(selectedSittaBab, 'pdf').map((file, index) => <View key={file.id || `bp-${index}`} style={{ marginTop: 6 }}><Text style={styles.smallMuted}>{file.name || `PDF ${index + 1}`} · {formatFileSize(file.size)}</Text><GoldButton title={`▤ د باب PDF ${index + 1} ولوله`} secondary onPress={() => openSittaMediaFile(file, 'pdf', selectedSittaBab.name, `bab-${selectedSittaBab.id}`)} /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="✎ نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'sittaMedia', level: 'bab', targetId: selectedSittaBab.id, kind: 'pdf', fileId: file.id, value: file.name || '' })} /><GoldButton title="بدلول" secondary onPress={() => pickAndSaveSittaMedia('bab', selectedSittaBab.id, null, 'pdf', file.id)} /><GoldButton title="حذف" secondary onPress={() => Alert.alert('د فایل حذف', 'دا PDF له دې باب څخه لرې شي؟', [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSittaMediaFile('bab', selectedSittaBab.id, null, 'pdf', file.id) }])} /></View></View>)}
               <Text style={styles.smallMuted}>د آډیو او PDF فایلونو د زیاتولو لپاره پورته ثبت تڼۍ بیا وکاروئ؛ پخواني فایلونه به نه حذف کېږي.</Text>
             </View>
-            <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د حدیث شمېره ثبت کړئ</Text><Field textColor={settings.textColor} label="د حدیث شمېره" value={sittaHadithNumber} onChangeText={setSittaHadithNumber} placeholder="یوازې شمېره" keyboardType="number-pad" /><Field textColor={settings.textColor} label="په عمومي آډیو کې د حدیث د پیل وخت (اختیاري mm:ss)" value={sittaHadithAudioTime} onChangeText={setSittaHadithAudioTime} placeholder="12:35" /><Field textColor={settings.textColor} label="په عمومي PDF کې د حدیث مخ (اختیاري)" value={sittaHadithPdfPage} onChangeText={setSittaHadithPdfPage} placeholder="25" keyboardType="number-pad" /><GoldButton title="＋ شمېره اضافه کړئ" onPress={addSittaHadithNumber} /></View>
+            {hasPermission('createContent') ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د حدیث شمېره ثبت کړئ</Text><Field textColor={settings.textColor} label="د حدیث شمېره" value={sittaHadithNumber} onChangeText={setSittaHadithNumber} placeholder="یوازې شمېره" keyboardType="number-pad" /><Field textColor={settings.textColor} label="په عمومي آډیو کې د حدیث د پیل وخت (اختیاري mm:ss)" value={sittaHadithAudioTime} onChangeText={setSittaHadithAudioTime} placeholder="12:35" /><Field textColor={settings.textColor} label="په عمومي PDF کې د حدیث مخ (اختیاري)" value={sittaHadithPdfPage} onChangeText={setSittaHadithPdfPage} placeholder="25" keyboardType="number-pad" /><GoldButton title="＋ شمېره اضافه کړئ" onPress={addSittaHadithNumber} /></View> : null}
             {(selectedSittaBab.hadithNumbers || []).map((entry, index) => {
               const number = typeof entry === 'object' ? entry.number : entry;
               const media = typeof entry === 'object' ? entry : {};
@@ -8494,6 +8647,26 @@ export default function App() {
             53 - د اپلیکیشن تنظیمات
         ================================================== */}
 
+        {screen === 'pendingLessonEditor' && (
+          <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 40 }}>
+            <PageHeader title="د انتظار درس اصلاح" subtitle="له تایید یا رد مخکې د درس معلومات سم کړئ" onBack={goBack} />
+            <View style={styles.formCard}>
+              <Field textColor={settings.textColor} label="د درس سم نوم" value={pendingEditTitle} onChangeText={setPendingEditTitle} placeholder="د درس نوم" />
+              <Field textColor={settings.textColor} label="عالم / شیخ" value={pendingEditScholar} onChangeText={setPendingEditScholar} placeholder="د عالم نوم" />
+              <Field textColor={settings.textColor} label="لنډ معلومات" value={pendingEditDescription} onChangeText={setPendingEditDescription} placeholder="د درس لنډ معلومات" multiline />
+              <Text style={[styles.cardHeading,{color:settings.headingColor,marginTop:10}]}>علمي برخه</Text>
+              <View style={{flexDirection:'row-reverse',flexWrap:'wrap',gap:7}}>{SECTIONS.filter(section => cloudflareRole !== 'sectionAdmin' || (cloudflareRoleData?.sectionKeys || []).includes(section) || (cloudflareRoleData?.folderKeys || []).some(key => key.startsWith(`${section}::`))).map(section => <TouchableOpacity key={section} onPress={() => {setPendingEditSection(section);setPendingEditFolder(getSectionFolders(section)[0]?.name || '');setPendingEditParent('');}} style={{padding:8,borderRadius:9,borderWidth:1,borderColor:pendingEditSection===section?COLORS.gold:COLORS.border,backgroundColor:pendingEditSection===section?COLORS.card2:COLORS.card}}><Text style={{color:COLORS.white}}>{section}</Text></TouchableOpacity>)}</View>
+              <Text style={[styles.cardHeading,{color:settings.headingColor,marginTop:12}]}>اصلي فولډر</Text>
+              <View style={{flexDirection:'row-reverse',flexWrap:'wrap',gap:7}}>{getSectionFolders(pendingEditSection).filter(folder => cloudflareRole !== 'sectionAdmin' || (cloudflareRoleData?.sectionKeys || []).includes(pendingEditSection) || (cloudflareRoleData?.folderKeys || []).includes(`${pendingEditSection}::${folder.name}`) || (folder.children || []).some(child => (cloudflareRoleData?.folderKeys || []).includes(`${pendingEditSection}::${child}`))).map(folder => <TouchableOpacity key={folder.name} onPress={() => {setPendingEditFolder(folder.name);setPendingEditParent('');}} style={{padding:8,borderRadius:9,borderWidth:1,borderColor:pendingEditFolder===folder.name&&!pendingEditParent?COLORS.gold:COLORS.border,backgroundColor:pendingEditFolder===folder.name&&!pendingEditParent?COLORS.card2:COLORS.card}}><Text style={{color:COLORS.white}}>{folder.name}</Text></TouchableOpacity>)}</View>
+              {getSectionFolders(pendingEditSection).filter(folder => (folder.children||[]).length>0).map(folder => <View key={`sub-${folder.name}`} style={{marginTop:8}}><Text style={styles.smallMuted}>{folder.name} – فرعي فولډرونه</Text><View style={{flexDirection:'row-reverse',flexWrap:'wrap',gap:6}}>{folder.children.filter(child => cloudflareRole !== 'sectionAdmin' || (cloudflareRoleData?.sectionKeys || []).includes(pendingEditSection) || (cloudflareRoleData?.folderKeys || []).includes(`${pendingEditSection}::${child}`)).map(child => <TouchableOpacity key={child} onPress={() => {setPendingEditParent(folder.name);setPendingEditFolder(child);}} style={{padding:7,borderRadius:8,borderWidth:1,borderColor:pendingEditParent===folder.name&&pendingEditFolder===child?COLORS.gold:COLORS.border}}><Text style={{color:COLORS.white}}>↳ {child}</Text></TouchableOpacity>)}</View></View>)}
+              <Field textColor={settings.textColor} label="کتاب (اختیاري)" value={pendingEditBook} onChangeText={setPendingEditBook} placeholder="د کتاب نوم" />
+              <Field textColor={settings.textColor} label="باب / څپرکی (اختیاري)" value={pendingEditBab} onChangeText={setPendingEditBab} placeholder="د باب نوم" />
+              <GoldButton title={cloudflareBusy?'اصلاحات ثبتېږي...':'اصلاحات خوندي کړه'} onPress={savePendingLessonCorrections} />
+              <GoldButton title="بېرته د کتنې لېست ته" secondary onPress={() => setScreen('settings')} />
+            </View>
+          </ScrollView>
+        )}
+
         {screen === 'settings' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader
@@ -8512,16 +8685,11 @@ export default function App() {
             </View>}
 
             {(!settingsSearch || ['cloudflare','آنلاین','کلاوډ','cloud','مدیر','اپلوډر','رول','صلاحیت','کاروونکي','permission','role'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د Cloudflare آنلاین کتابتون او د کارن اجازې</Text>
-              <Text style={styles.smallMuted}>Backend: Cloudflare Worker + D1 + R2</Text>
-              <Text style={[styles.smallMuted, { marginTop: 6 }]}>{cloudflareStatus || 'د مدیر یا اپلوډر حساب له لارې ننوتل وکړئ.'}</Text>
-              {cloudflareUser ? <>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{isVerifiedStaff ? 'د مدیرانو ځانګړی مدیریت' : 'د مدیرانو ننوتل'}</Text>
+              {isVerifiedStaff ? <><Text style={styles.smallMuted}>د تایید شوي Gmail او د ستر اډمین له اجازې سره فعال مدیریت</Text><Text style={[styles.smallMuted, { marginTop: 6 }]}>{cloudflareStatus || 'د مدیریت حساب فعال دی.'}</Text></> : <Text style={styles.smallMuted}>د عام کاروونکي لپاره مدیریتي تڼۍ پټې دي. د مدیریت برخې یوازې د تایید شوي Gmail او ټاکل شوي رول وروسته ښکاري.</Text>}
+              {isVerifiedStaff ? <>
                 <Text style={[styles.fileSelected, { marginTop: 8 }]}>اوسنی رول: {({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر', user: 'عادي کارن' })[cloudflareRole] || 'لا نه دی ټاکل شوی'}</Text>
                 <Text style={styles.smallMuted}>Cloudflare UID: {cloudflareUser.uid} · فعال: {cloudflareRoleData?.active === true ? 'هو' : 'نه'}</Text>
-                {cloudflareRole !== 'superadmin' ? <>
-                  <Text style={[styles.smallMuted, { marginTop: 8 }]}>که دا ایمیل د Cloudflare د BOOTSTRAP_ADMIN_EMAIL په توګه ټاکل شوی وي، دلته د ستر اډمین واک فعالولای شې.</Text>
-                  <GoldButton title={cloudflareBusy ? 'اجازه ثبتېږي...' : '★ زما حساب د ستر اډمین په توګه فعال کړه'} onPress={bootstrapMySuperAdminAccess} />
-                </> : null}
                 {hasPermission('manageLibrary') ? <>
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬇ له آنلاین کتابتون څخه بیا راوستل'} secondary onPress={restoreLibraryFromCloudflare} />
@@ -8580,7 +8748,12 @@ export default function App() {
                   {pendingLessons.length ? pendingLessons.map(row => <View key={row.id} style={{ borderTopWidth: 1, borderColor: COLORS.border, paddingVertical: 9 }}>
                     <Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: 'bold' }}>{row.item?.title || 'بې نومه درس'}</Text>
                     <Text style={styles.smallMuted}>{row.section || ''} / {row.folder || ''} · {row.status === 'admin_review' ? 'د عمومي اډمین وروستۍ کتنه' : 'د برخې لومړنۍ کتنه'}</Text>
+                    {!!row.item?.description ? <Text style={[styles.smallMuted,{textAlign:'right',marginTop:4}]} numberOfLines={3}>{row.item.description}</Text> : null}
+                    {!!(row.item?.bookTitle || row.item?.chapterTitle) ? <Text style={styles.smallMuted}>{[row.item?.bookTitle,row.item?.chapterTitle].filter(Boolean).join(' · ')}</Text> : null}
                     <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, marginTop: 6 }}>
+                      <GoldButton title="✎ اصلاح کول" secondary onPress={() => openPendingLessonEditor(row)} />
+                      {(row.item?.audioTracks?.length ? row.item.audioTracks : (row.item?.audio ? [{id:'main',mediaId:row.item.audioMediaId,name:row.item.title}] : [])).filter(track => track?.mediaId).map(track => <GoldButton key={`${row.id}-${track.mediaId}`} title={pendingPreviewId===track.mediaId?'■ بندول':'▶ اورېدل'} secondary onPress={() => previewPendingAudio(row,track)} />)}
+                      {row.item?.pdfMediaId ? <GoldButton title="▤ PDF کتل" secondary onPress={() => previewPendingPdf(row)} /> : null}
                       {!hasPermission('publish') ? <GoldButton title="✓ عمومي اډمین ته ولېږه" onPress={() => reviewPendingLesson(row.id, 'forward')} /> : <>
                         <GoldButton title="✓ تایید او خپرول" onPress={() => reviewPendingLesson(row.id, 'approve')} />
                         <GoldButton title="ردول" secondary onPress={() => reviewPendingLesson(row.id, 'reject')} />
@@ -8603,8 +8776,14 @@ export default function App() {
                 {cloudflareRole === 'uploader' ? <Text style={styles.smallMuted}>تاسو یوازې خپلو ته ټاکل شوو فولډرونو ته درسونه او فایلونه پورته کولی شئ. خپرول د اډمین له تایید وروسته کېږي.</Text> : null}
                 {cloudflareRole === 'user' ? <Text style={styles.smallMuted}>دا حساب د مدیریت یا اپلوډ اجازه نه لري؛ یوازې خپاره شوي مواد کارولی شي.</Text> : null}
                 <GoldButton title="له Cloudflare څخه وتل" secondary onPress={cloudflareAdminLogout} />
+              </> : cloudflareUser ? <>
+                <Text style={[styles.smallMuted, { marginTop: 8 }]}>دا Gmail تایید شوی، خو د مدیر رول او صلاحیتونه ورته نه دي ټاکل شوي. د ستر اډمین له خوا تر اجازې مخکې مدیریتي وسایل نه ښکاري.</Text>
+                <GoldButton title={cloudflareBusy ? 'اجازه ثبتېږي...' : '★ که دا لومړنی ستر اډمین حساب وي، واک فعال کړه'} secondary onPress={bootstrapMySuperAdminAccess} />
+                <GoldButton title="له حسابه وتل" secondary onPress={cloudflareAdminLogout} />
               </> : <>
-                <TextInput value={cloudflareEmail} onChangeText={setCloudflareEmail} placeholder="د حساب Gmail" placeholderTextColor={COLORS.muted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} style={[styles.designColorInput, { marginTop: 10 }]} textAlign="left" />
+                <GoldButton title={adminLoginExpanded ? 'د مدیرانو د ننوتلو فورمه پټه کړه' : 'د مدیرانو ننوتل'} secondary onPress={() => setAdminLoginExpanded(value => !value)} />
+                {adminLoginExpanded ? <>
+                <TextInput value={cloudflareEmail} onChangeText={setCloudflareEmail} placeholder="د مدیر حساب Gmail" placeholderTextColor={COLORS.muted} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} style={[styles.designColorInput, { marginTop: 10 }]} textAlign="left" />
                 <TextInput value={cloudflarePassword} onChangeText={setCloudflarePassword} placeholder="پاسورډ" placeholderTextColor={COLORS.muted} secureTextEntry style={[styles.designColorInput, { marginTop: 8 }]} textAlign="left" />
                 <GoldButton title={cloudflareBusy ? 'نښلول کېږي...' : 'حساب ته ننوتل'} secondary onPress={cloudflareAdminLogin} />
                 <GoldButton title={cloudflareBusy ? 'حساب جوړېږي...' : '＋ نوی Cloudflare حساب جوړول'} onPress={cloudflareCreateAccount} />
@@ -8614,7 +8793,8 @@ export default function App() {
                   <GoldButton title={cloudflareBusy ? 'تایید کېږي...' : 'د Gmail کوډ تاییدول'} onPress={verifyCloudflareEmailCode} />
                   <GoldButton title={cloudflareBusy ? 'لېږل کېږي...' : 'نوی کوډ بیا لېږل'} secondary onPress={resendCloudflareEmailCode} />
                 </> : null}
-                <Text style={styles.smallMuted}>د نوي حساب لپاره معتبر Gmail او لږ تر لږه ۸ توري پاسورډ ولیکئ. شپږ عددي کوډ به Gmail ته ولېږل شي؛ تر تایید مخکې حساب نه فعالېږي.</Text>
+                <Text style={styles.smallMuted}>د نوي حساب لپاره معتبر Gmail او لږ تر لږه ۸ توري پاسورډ ولیکئ. شپږ عددي کوډ به Gmail ته ولېږل شي؛ تر تایید مخکې حساب نه فعالېږي. نوی حساب تر هغه وخته عادي کارن وي چې ستر اډمین ورته رول او صلاحیتونه وټاکي.</Text>
+                </> : null}
               </>}
               {cloudflareBusy ? <View style={{ paddingVertical: 8, alignItems: 'center' }}><ActivityIndicator color={COLORS.gold} /><Text style={styles.smallMuted}>له آنلاین ډیټابېس سره اړیکه روانه ده...</Text></View> : null}
               <Text style={[styles.smallMuted, { marginTop: 8 }]}>د آډیو، PDF او نورو رسنیو فایلونه په Cloudflare R2 کې ساتل کېږي؛ د اپلوډر فایلونه د برخې کتنې او د عمومي اډمین وروستي تایید مخکې نه خپرېږي. افلاین کارونې لپاره فایلونه په موبایل کې ډاونلوډ کېدای شي.</Text>
@@ -8714,7 +8894,7 @@ export default function App() {
             </View>
 
             </>}
-            {(!settingsSearch || ['ډیزاین','کورپاڼه','design','home'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
+            {hasPermission('editHomeDesign') && (!settingsSearch || ['ډیزاین','کورپاڼه','design','home'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>
                 {t("د کورپاڼې ډیزاین او شخصي اختیارونه")}</Text>
               <Text style={styles.mutedText}>{t("د فولډرونو اندازه، رنګونه، لیکدود، چوکاټ او د کورپاڼې عمومي بڼه پخپله تنظیم کړئ.")}</Text>
@@ -8758,7 +8938,7 @@ export default function App() {
           </ScrollView>
         )}
 
-        {screen === 'homeDesign' && (
+        {screen === 'homeDesign' && hasPermission('editHomeDesign') && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={t("د کورپاڼې ډیزاین")} subtitle={t("ټول رنګونه او فولډرونه په خپل اختیار برابر کړئ")} onBack={() => setScreen('settings')} />
 
@@ -9193,9 +9373,9 @@ export default function App() {
                       <Text style={styles.lessonTitle}>{item.title}</Text>
                       <Text style={styles.smallMuted}>{item._resultLabel || item.scholar || item.section || 'درس'}</Text>
                     </TouchableOpacity>
-                    {canInlineEdit ? <TouchableOpacity onPress={() => { setSearchEditingKey(searchEditingKey === editKey ? '' : editKey); setSearchEditValue(item._resultType === 'sitta' && item._sittaLevel === 'hadith' ? String(item._sittaHadithNumber || '') : item.title || ''); }} style={{ padding: 8 }} accessibilityLabel="اصلاح"><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
-                    {item._resultType === 'sittaFile' ? <TouchableOpacity onPress={() => openSittaSearchFileManager(item)} style={{ padding: 8 }} accessibilityLabel="د فایل مدیریت"><Ionicons name="folder-open-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
-                    {(item._resultType !== 'scholar' && !(item._resultType === 'sitta' && item._sittaLevel === 'kitab')) ? <TouchableOpacity onPress={() => deleteSearchResult(item)} style={{ padding: 8 }} accessibilityLabel="حذف"><Ionicons name="trash-outline" size={20} color={COLORS.red} /></TouchableOpacity> : null}
+                    {canInlineEdit && (['note','dhikr'].includes(item._resultType) || canEditLessonsUI) ? <TouchableOpacity onPress={() => { setSearchEditingKey(searchEditingKey === editKey ? '' : editKey); setSearchEditValue(item._resultType === 'sitta' && item._sittaLevel === 'hadith' ? String(item._sittaHadithNumber || '') : item.title || ''); }} style={{ padding: 8 }} accessibilityLabel="اصلاح"><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {item._resultType === 'sittaFile' && hasPermission('manageLibrary') ? <TouchableOpacity onPress={() => openSittaSearchFileManager(item)} style={{ padding: 8 }} accessibilityLabel="د فایل مدیریت"><Ionicons name="folder-open-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                    {(item._resultType === 'note' || item._resultType === 'dhikr' ? true : canDeleteLessonsUI) && item._resultType !== 'scholar' && !(item._resultType === 'sitta' && item._sittaLevel === 'kitab') ? <TouchableOpacity onPress={() => deleteSearchResult(item)} style={{ padding: 8 }} accessibilityLabel="حذف"><Ionicons name="trash-outline" size={20} color={COLORS.red} /></TouchableOpacity> : null}
                     <TouchableOpacity onPress={() => openSearchResult(item)} style={{ padding: 4 }}><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>
                   </View>
                   {searchEditingKey === editKey ? (
