@@ -1,4 +1,4 @@
-const cors = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers':'Content-Type,Authorization,X-File-Size', 'Access-Control-Max-Age':'86400','Access-Control-Expose-Headers':'Accept-Ranges,Content-Length,Content-Range,ETag' };
+const cors = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers':'Content-Type,Authorization,X-File-Size', 'Access-Control-Max-Age':'86400' };
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...cors,'Content-Type':'application/json; charset=utf-8'}});
 const enc=s=>new TextEncoder().encode(s);
 function makeSixDigitCode(){const range=0x100000000,limit=range-(range%1000000);const word=new Uint32Array(1);do{crypto.getRandomValues(word);}while(word[0]>=limit);return String(word[0]%1000000).padStart(6,'0');}
@@ -32,8 +32,138 @@ async function authRoute(req,url,env){const path=url.pathname;if(!['/v1/auth/reg
   if(path==='/v1/auth/login'&&req.method==='POST'){const email=String(b.email||'').trim().toLowerCase();const row=await env.DB.prepare('SELECT uid,email,password_hash,password_salt,display_name,email_verified FROM users WHERE email=?').bind(email).first();if(!row||await hashPassword(String(b.password||''),row.password_salt)!==row.password_hash)return json({error:'ایمیل یا پاسورډ ناسم دی.'},401);if(Number(row.email_verified)!==1)return json({error:'لومړی خپل Gmail د شپږ عددي کوډ له لارې تایید کړئ.'},403);return json(await issueSession(env,row));}
   if(path==='/v1/auth/me'&&req.method==='GET'){const u=await userFor(req,env);if(!u)return json({error:'ناسته پای ته رسېدلې؛ بیا ننوتل وکړئ.'},401);const row=await env.DB.prepare('SELECT uid,email,display_name,email_verified FROM users WHERE uid=?').bind(u.uid).first();return row&&Number(row.email_verified)===1?json({user:{...row,role:await getRole(env,u.uid),emailVerified:true}}):json({error:'حساب تایید شوی نه دی.'},403);}
   return null;}
-async function queryDocs(req,env,u){const b=await body(req);const path=cleanPath(b.path);if(!await authorizeDocRead(u,path))return json({error:'اجازه نشته.'},403);if(['pendingLessons','mediaAssets'].includes(path.split('/')[0])&&!admin(u)||path.split('/')[0]==='auditLogs'&&!can(u,'viewAudit'))return json({error:'اجازه نشته.'},403);const prefix=path+'/';const rows=await env.DB.prepare('SELECT path,data FROM documents WHERE collection_name=? OR path LIKE ? ORDER BY updated_at DESC LIMIT 10000').bind(path,prefix+'%').all();let docs=(rows.results||[]).filter(r=>r.path.split('/').length===path.split('/').length+1).map(r=>({path:r.path,data:publicDocument(r.path,JSON.parse(r.data))}));if(path.split('/')[0]==='courseEnrollments'&&!admin(u))docs=docs.filter(d=>d.data?.uid===u.uid);let maxRows=1000;for(const c of (b.constraints||[])){if(c.type==='where')docs=docs.filter(d=>{const v=c.field==='__name__'?d.path.split('/').pop():d.data?.[c.field];switch(c.op){case '==':return v===c.value;case '!=':return v!==c.value;case '>':return v>c.value;case '>=':return v>=c.value;case '<':return v<c.value;case '<=':return v<=c.value;case 'array-contains':return Array.isArray(v)&&v.includes(c.value);default:return false;}});else if(c.type==='orderBy')docs.sort((a,b)=>{const x=c.field==='__name__'?a.path.split('/').pop():a.data?.[c.field];const y=c.field==='__name__'?b.path.split('/').pop():b.data?.[c.field];return (x>y?1:x<y?-1:0)*(c.direction==='desc'?-1:1);});else if(c.type==='startAfter'){const i=docs.findIndex(d=>d.path.split('/').pop()===c.id);if(i>=0)docs=docs.slice(i+1);}else if(c.type==='limit')maxRows=Math.max(0,Math.min(1000,c.count));}docs=docs.slice(0,maxRows);
- return json({docs});}
+function queryFieldPath(field) {
+  if (field === '__name__') return null;
+  const parts = String(field || '').split('.');
+  if (!parts.length || parts.some(part => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(part))) return null;
+  return '$.' + parts.join('.');
+}
+function sqlValue(value) {
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (value === null || ['string', 'number'].includes(typeof value)) return value;
+  return undefined;
+}
+async function queryDocs(req, env, u) {
+  const b = await body(req);
+  const path = cleanPath(b.path);
+  if (!await authorizeDocRead(u, path)) return json({error:'اجازه نشته.'},403);
+  if (['pendingLessons','mediaAssets'].includes(path.split('/')[0]) && !admin(u) ||
+      path.split('/')[0] === 'auditLogs' && !can(u,'viewAudit')) return json({error:'اجازه نشته.'},403);
+
+  const constraints = Array.isArray(b.constraints) ? b.constraints : [];
+  let maxRows = 1000;
+  for (const c of constraints) {
+    if (c?.type === 'limit') maxRows = Math.max(0, Math.min(1000, Number(c.count) || 0));
+  }
+
+  const predicates = ['collection_name = ?'];
+  const bindings = [path];
+  let allWherePushed = true;
+  for (const c of constraints) {
+    if (c?.type !== 'where') continue;
+    const field = String(c.field || '');
+    const isName = field === '__name__';
+    const jsonPath = queryFieldPath(field);
+    const value = sqlValue(c.value);
+    const column = isName ? 'doc_id' : (jsonPath ? 'JSON_EXTRACT(data, ?)' : null);
+    if (!column || (value === undefined && c.value !== null)) {
+      allWherePushed = false;
+      continue;
+    }
+    const args = isName ? [] : [jsonPath];
+    switch (c.op) {
+      case '==':
+        if (c.value === null && !isName) {
+          predicates.push("JSON_TYPE(data, ?) = 'null'");
+          bindings.push(jsonPath);
+        } else {
+          predicates.push(`${column} = ?`);
+          bindings.push(...args, value);
+        }
+        break;
+      case '!=':
+        if (isName) {
+          predicates.push('doc_id != ?');
+          bindings.push(value);
+        } else if (c.value === null) {
+          predicates.push("(JSON_TYPE(data, ?) IS NULL OR JSON_TYPE(data, ?) <> 'null')");
+          bindings.push(jsonPath, jsonPath);
+        } else {
+          predicates.push("(JSON_TYPE(data, ?) IS NULL OR JSON_TYPE(data, ?) = 'null' OR JSON_EXTRACT(data, ?) != ?)");
+          bindings.push(jsonPath, jsonPath, jsonPath, value);
+        }
+        break;
+      case '>': case '>=': case '<': case '<=':
+        if (value === null) { allWherePushed = false; break; }
+        predicates.push(`${column} ${c.op} ?`);
+        bindings.push(...args, value);
+        break;
+      case 'array-contains':
+        if (isName || !jsonPath) { allWherePushed = false; break; }
+        predicates.push('EXISTS (SELECT 1 FROM json_each(documents.data, ?) AS item WHERE item.value = ?)');
+        bindings.push(jsonPath, value);
+        break;
+      default:
+        allWherePushed = false;
+    }
+  }
+
+  const order = constraints.find(c => c?.type === 'orderBy');
+  const cursor = constraints.find(c => c?.type === 'startAfter');
+  const nameOrdered = order?.field === '__name__';
+  let cursorPushed = false;
+  if (cursor && nameOrdered && cursor.id !== undefined && cursor.id !== null) {
+    predicates.push(`doc_id ${order.direction === 'desc' ? '<' : '>'} ?`);
+    bindings.push(String(cursor.id));
+    cursorPushed = true;
+  } else if (cursor) {
+    allWherePushed = false;
+  }
+
+  const sqlOrder = nameOrdered
+    ? ` ORDER BY doc_id ${order.direction === 'desc' ? 'DESC' : 'ASC'}`
+    : ' ORDER BY updated_at DESC';
+  const sqlLimit = allWherePushed ? ' LIMIT ?' : ' LIMIT 10000';
+  if (allWherePushed) bindings.push(maxRows);
+  const sql = `SELECT path, data FROM documents WHERE ${predicates.join(' AND ')}${sqlOrder}${sqlLimit}`;
+  const result = await env.DB.prepare(sql).bind(...bindings).all();
+  let docs = (result.results || []).map(row => ({
+    path: row.path,
+    data: publicDocument(row.path, JSON.parse(row.data))
+  }));
+
+  if (path.split('/')[0] === 'courseEnrollments' && !admin(u)) {
+    docs = docs.filter(doc => doc.data?.uid === u.uid);
+  }
+  for (const c of constraints) {
+    if (c?.type === 'where') {
+      docs = docs.filter(doc => {
+        const value = c.field === '__name__' ? doc.path.split('/').pop() : doc.data?.[c.field];
+        switch (c.op) {
+          case '==': return value === c.value;
+          case '!=': return value !== c.value;
+          case '>': return value > c.value;
+          case '>=': return value >= c.value;
+          case '<': return value < c.value;
+          case '<=': return value <= c.value;
+          case 'array-contains': return Array.isArray(value) && value.includes(c.value);
+          default: return false;
+        }
+      });
+    } else if (c?.type === 'orderBy') {
+      docs.sort((a, b) => {
+        const x = c.field === '__name__' ? a.path.split('/').pop() : a.data?.[c.field];
+        const y = c.field === '__name__' ? b.path.split('/').pop() : b.data?.[c.field];
+        return (x > y ? 1 : x < y ? -1 : 0) * (c.direction === 'desc' ? -1 : 1);
+      });
+    } else if (c?.type === 'startAfter' && !cursorPushed) {
+      const index = docs.findIndex(doc => doc.path.split('/').pop() === c.id);
+      if (index >= 0) docs = docs.slice(index + 1);
+    }
+  }
+  docs = docs.slice(0, maxRows);
+  return json({docs});
+}
 async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pathname.split('/').pop());const b=await body(req);const reviewer=can(u,'review');if(!reviewer)return json({error:'دا کار یوازې د کتونکي/اډمین صلاحیت لري.'},403);if(['listUserRoles','setUserRoleStatus','setUserRoleByEmail'].includes(action)&&u.role!=='superadmin')return json({error:'دا صلاحیت یوازې ستر اډمین لري.'},403);
  if(action==='listPendingLessons'){const r=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='pendingLessons' ORDER BY updated_at DESC LIMIT 500").all();let lessons=(r.results||[]).map(x=>({id:x.path.split('/').pop(),...JSON.parse(x.data)})).filter(x=>['pending','admin_review'].includes(x.status));if(u.role==='sectionAdmin'){const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];lessons=lessons.filter(x=>x.status==='pending'&&(sk.includes(x.section)||fk.includes(`${x.section}::${x.folder}`)));}else lessons=lessons.filter(x=>x.status==='admin_review'||x.status==='pending');return json({lessons});}
  if(action==='listUserRoles'){const r=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles' ORDER BY updated_at DESC LIMIT 1000").all();return json({users:(r.results||[]).map(x=>({uid:x.path.split('/').pop(),...JSON.parse(x.data)}))});}
@@ -63,48 +193,6 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  if(url.pathname.startsWith('/v1/call/'))return formalCall(req,url,env,await userFor(req,env));
  if(url.pathname==='/bootstrap/superadmin'&&req.method==='POST'){if(!env.BOOTSTRAP_ADMIN_EMAIL)return json({error:'په Cloudflare کې BOOTSTRAP_ADMIN_EMAIL Secret نه دی برابر شوی.'},503);const u=await userFor(req,env);if(!u||u.email.toLowerCase()!==String(env.BOOTSTRAP_ADMIN_EMAIL).trim().toLowerCase())return json({error:'دا حساب د BOOTSTRAP_ADMIN_EMAIL له ټاکل شوي Gmail سره برابر نه دی؛ هماغه تایید شوی Gmail وکاروئ.'},403);const verified=await env.DB.prepare('SELECT email_verified FROM users WHERE uid=?').bind(u.uid).first();if(!verified||Number(verified.email_verified)!==1)return json({error:'لومړی Gmail تایید کړئ.'},403);const roles=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles'").all();const existing=(roles.results||[]).map(x=>({path:x.path,...JSON.parse(x.data)})).filter(x=>x.role==='superadmin'&&x.active!==false);if(existing.some(x=>x.path!==`userRoles/${u.uid}`))return json({error:'ستر اډمین له مخکې ټاکل شوی؛ د دویم لومړني ستر اډمین جوړول بند دي.'},409);const already=existing.some(x=>x.path===`userRoles/${u.uid}`);await docPut(env,`userRoles/${u.uid}`,{uid:u.uid,email:u.email,role:'superadmin',active:true,emailVerified:true,permissions:{},updatedAt:new Date().toISOString()});if(!already)await logAction(env,u,'superadmin_bootstrap',u.uid,{});return json({success:true,alreadyConfigured:already});}
  if(url.pathname.startsWith('/upload/')&&req.method==='PUT'){const u=await userFor(req,env);if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);const id=decodeURIComponent(url.pathname.split('/').pop());const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);const contentLength=Number(req.headers.get('Content-Length')||size);if(size<=0||size>100*1024*1024||contentLength>100*1024*1024)return json({error:'فایل له ۱۰۰ MB څخه لوی دی.'},413);await env.MY_BUCKET.put(`media/${id}`,req.body,{httpMetadata:{contentType:req.headers.get('Content-Type')||'application/octet-stream'}});return json({success:true,id});}
- if(url.pathname.startsWith('/media/')){
-    const id=decodeURIComponent(url.pathname.split('/').pop());
-    if(req.method==='DELETE'){
-      const u=await userFor(req,env);
-      if(!u)return json({error:'اجازه نشته.'},403);
-      const asset=await docGet(env,`mediaAssets/${id}`);
-      if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);
-      await env.MY_BUCKET.delete(`media/${id}`);
-      return json({success:true});
-    }
-    if(req.method==='GET'){
-      const asset=await docGet(env,`mediaAssets/${id}`);
-      if(!asset)return json({error:'فایل ونه موندل شو.'},404);
-      // Approved/published lessons are public; pending media stays private to its owner/admin.
-      const isPublicMedia=['published','approved'].includes(asset.status);
-      if(!isPublicMedia){
-        const u=await userFor(req,env);
-        if(!u||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'فایل ونه موندل شو.'},404);
-      }
-      const objectKey=`media/${id}`;
-      const rangeHeader=req.headers.get('Range');
-      const objectHead=await env.MY_BUCKET.head(objectKey);
-      if(!objectHead)return json({error:'فایل په R2 کې نشته.'},404);
-      const totalSize=Number(objectHead.size||0);
-      const commonHeaders={...cors,'Content-Type':objectHead.httpMetadata?.contentType||asset.mimeType||'application/octet-stream','Cache-Control':isPublicMedia?'public, max-age=3600':'private, no-store','Accept-Ranges':'bytes'};
-      if(rangeHeader&&totalSize>0){
-        const match=rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
-        if(!match)return new Response(null,{status:416,headers:{...commonHeaders,'Content-Range':`bytes */${totalSize}`}});
-        let start=match[1]?Number(match[1]):null;
-        let end=match[2]?Number(match[2]):null;
-        if(start===null){const suffixLength=end;start=Math.max(0,totalSize-suffixLength);end=totalSize-1;}
-        else if(end===null)end=totalSize-1;
-        if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||start>=totalSize)return new Response(null,{status:416,headers:{...commonHeaders,'Content-Range':`bytes */${totalSize}`}});
-        end=Math.min(end,totalSize-1);
-        const ranged=await env.MY_BUCKET.get(objectKey,{range:{offset:start,length:end-start+1}});
-        if(!ranged)return json({error:'د فایل ټاکل شوې برخه ونه موندل شوه.'},404);
-        return new Response(ranged.body,{status:206,headers:{...commonHeaders,'Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${totalSize}`}});
-      }
-      const fullObject=await env.MY_BUCKET.get(objectKey);
-      if(!fullObject)return json({error:'فایل په R2 کې نشته.'},404);
-      return new Response(fullObject.body,{headers:{...commonHeaders,'Content-Length':String(totalSize)}});
-    }
-  }
+ if(url.pathname.startsWith('/media/')){const u=await userFor(req,env);const id=decodeURIComponent(url.pathname.split('/').pop());if(req.method==='DELETE'){if(!u)return json({error:'اجازه نشته.'},403);const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);await env.MY_BUCKET.delete(`media/${id}`);return json({success:true});}if(req.method==='GET'){const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&!['published','approved'].includes(asset.status)))return json({error:'فایل ونه موندل شو.'},404);const obj=await env.MY_BUCKET.get(`media/${id}`);if(!obj)return json({error:'فایل په R2 کې نشته.'},404);return new Response(obj.body,{headers:{...cors,'Content-Type':obj.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=3600'}});}}
  return json({error:'Not found'},404);
  }catch(e){console.error('Worker request failed:',e?.message||e);return json({error:'سیستم کې لنډمهاله ستونزه رامنځته شوه. مهرباني وکړئ لږ وروسته بیا هڅه وکړئ.'},500);}}};
