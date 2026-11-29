@@ -20,6 +20,11 @@ function publicDocument(path,data){if(!data)return data;if(path.startsWith('form
 function resolveSentinels(value){if(Array.isArray(value))return value.map(resolveSentinels);if(value&&typeof value==='object'){if(value.__serverTimestamp)return value.value||new Date().toISOString();const out={};for(const [k,v] of Object.entries(value))out[k]=resolveSentinels(v);return out;}return value;}
 async function logAction(env,u,action,target,details={}){const id=`log_${Date.now()}_${crypto.randomUUID().slice(0,8)}`;await docPut(env,`auditLogs/${id}`,{actorUid:u.uid,actorEmail:u.email,action,target,details,createdAt:new Date().toISOString()});}
 async function docPut(env,path,data,merge=false){data=resolveSentinels(data);let next=data;if(merge){const old=await docGet(env,path);next={...(old||{}),...data};}await env.DB.prepare('INSERT INTO documents(path,collection_name,doc_id,data,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind(path,path.split('/').slice(0,-1).join('/'),path.split('/').pop(),JSON.stringify(next),new Date().toISOString()).run();return next;}
+function docUpsertStatement(env,path,data){
+ const next=resolveSentinels(data);
+ return env.DB.prepare('INSERT INTO documents(path,collection_name,doc_id,data,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
+  .bind(path,path.split('/').slice(0,-1).join('/'),path.split('/').pop(),JSON.stringify(next),new Date().toISOString());
+}
 async function authorizeDocRead(u,path){const c=path.split('/')[0];if(['publishedLessons','formalCourses','appConfig','library_sync_v1'].includes(c))return true;if(!u)return false;if(c==='userRoles')return admin(u)||path===`userRoles/${u.uid}`;if(c==='courseEnrollments')return admin(u)||path.split('/').length===1||path.split('/').pop().startsWith(u.uid+'_');if(c==='auditLogs')return can(u,'viewAudit');if(c==='pendingLessons')return can(u,'review');if(c==='mediaAssets'){if(admin(u))return true;const d=await docGetForAuth(path);return d?.ownerUid===u.uid;}return admin(u);}
 let _authEnv; async function docGetForAuth(path){if(!_authEnv)return null;return docGet(_authEnv,path);}
 async function authorizeDocWrite(u,path,data){if(!u)return false;const c=path.split('/')[0];if(u.role==='superadmin')return true;if(admin(u)&&((c==='mediaAssets'&&can(u,'upload'))||(c==='pendingLessons'&&(can(u,'createContent')||can(u,'editContent')))||(c==='appConfig'&&(can(u,'editSettings')||can(u,'editContent')))||(c==='library_sync_v1'&&can(u,'manageLibrary'))||(c==='auditLogs'&&can(u,'viewAudit'))||(c==='publishedLessons'&&can(u,'publish'))||(c==='formalCourses'&&can(u,'createContent'))))return true;if(c==='userRoles'||c==='auditLogs'||c==='publishedLessons'||c==='formalCourses'||c==='appConfig'||c==='library_sync_v1')return false;if(c==='pendingLessons'||c==='mediaAssets'){if(!['uploader','sectionAdmin'].includes(u.role))return false;if(c==='mediaAssets'&&!can(u,'upload'))return false;if(c==='pendingLessons'&&!can(u,'createContent'))return false;if(data?.ownerUid!==u.uid)return false;if(['sectionAdmin','uploader'].includes(u.role)){const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];if(!(sk.includes(data.section)||fk.includes(`${data.section}::${data.folder}`)))return false;}return true;}if(c==='courseEnrollments')return !data?.uid||data.uid===u.uid;return false;}
@@ -169,13 +174,134 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
  if(action==='listUserRoles'){const r=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles' ORDER BY updated_at DESC LIMIT 1000").all();return json({users:(r.results||[]).map(x=>({uid:x.path.split('/').pop(),...JSON.parse(x.data)}))});}
  if(action==='setUserRoleStatus'){const p=`userRoles/${b.uid}`;const d=await docGet(env,p);if(!d)return json({error:'کارن ونه موندل شو.'},404);if(d.role==='superadmin'&&b.active===false)return json({error:'د ستر اډمین حساب له دې لارې نه شي بندېدای.'},409);await docPut(env,p,{...d,active:!!b.active,updatedAt:new Date().toISOString()});await logAction(env,u,'user_status_changed',b.uid,{active:!!b.active});return json({success:true});}
  if(action==='setUserRoleByEmail'){const email=String(b.email||'').toLowerCase();const row=await env.DB.prepare('SELECT uid,email FROM users WHERE email=?').bind(email).first();if(!row)return json({error:'دا ایمیل لرونکی حساب تر اوسه نه دی جوړ شوی.'},404);if(!['superadmin','admin','sectionAdmin','uploader','user'].includes(b.role))return json({error:'ناسم رول.'},400);const oldRole=await docGet(env,`userRoles/${row.uid}`);if(oldRole?.role==='superadmin'&&b.role!=='superadmin'){const all=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();const active=(all.results||[]).filter(x=>{const d=JSON.parse(x.data);return d.role==='superadmin'&&d.active!==false;});if(active.length<=1)return json({error:'وروستی ستر اډمین نه شي عادي کارن ته بدل کېدای.'},409);}await docPut(env,`userRoles/${row.uid}`,{uid:row.uid,email,role:b.role,active:true,permissions:b.permissions||{},folderKeys:b.folderKeys||[],sectionKeys:b.sectionKeys||[],updatedAt:new Date().toISOString()});await logAction(env,u,'role_assigned',row.uid,{email,role:b.role,folderKeys:b.folderKeys||[],sectionKeys:b.sectionKeys||[]});return json({success:true,uid:row.uid});}
- if(action==='reviewPendingLesson'){const p=`pendingLessons/${b.lessonId}`;const d=await docGet(env,p);if(!d)return json({error:'درس ونه موندل شو.'},404);const decision=String(b.decision||'');if(!['forward','approve','reject'].includes(decision))return json({error:'ناسمه پرېکړه.'},400);if(decision==='forward'){if(u.role!=='sectionAdmin')return json({error:'یوازې د برخې اډمین درس عمومي اډمین ته لېږلای شي.'},403);const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];if(!(sk.includes(d.section)||fk.includes(`${d.section}::${d.folder}`)))return json({error:'دا علمي برخه ستاسې په واک کې نه ده.'},403);if(d.status!=='pending')return json({error:'دا درس د لېږلو لپاره په مناسب حالت کې نه دی.'},409);await docPut(env,p,{...d,status:'admin_review',forwardedBy:u.uid,forwardedAt:new Date().toISOString()});await logAction(env,u,'lesson_forwarded_to_admin',b.lessonId,{section:d.section,folder:d.folder});return json({success:true,forwarded:true});}
- if(!admin(u)||!can(u,'publish'))return json({error:'وروستی تایید یوازې د خپرولو واک لرونکی عمومي اډمین لري.'},403);if(!['pending','admin_review'].includes(d.status))return json({error:'دا درس د وروستۍ پرېکړې لپاره په مناسب حالت کې نه دی.'},409);
- if(u.role==='admin'&&d.status==='pending'){const rs=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();const hasSectionAdmin=(rs.results||[]).some(x=>{const r=JSON.parse(x.data);return r.active!==false&&r.role==='sectionAdmin'&&(r.sectionKeys||[]).includes(d.section);});if(hasSectionAdmin)return json({error:'د دې برخې اډمین باید لومړی درس وڅېړي.'},409);}
- const ids=Array.isArray(d.mediaIds)?[...new Set(d.mediaIds.map(String))]:[];if(ids.length>50)return json({error:'د فایلونو شمېر له حد څخه زیات دی.'},400);const mediaRows=await Promise.all(ids.map(id=>docGet(env,`mediaAssets/${id}`)));if(mediaRows.some(m=>!m||m.ownerUid!==d.ownerUid||m.status!=='pending'||m.storageProvider!=='cloudflare-r2'))return json({error:'د درس یو یا څو فایلونه نیمګړي دي.'},409);
- if(decision==='approve'){const urls={};for(let i=0;i<ids.length;i++){const id=ids[i];urls[id]=`${url.origin}/media/${encodeURIComponent(id)}`;await docPut(env,`mediaAssets/${id}`,{...mediaRows[i],status:'approved',downloadUrl:urls[id],reviewedBy:u.uid,reviewedAt:new Date().toISOString()});}
- const item=JSON.parse(JSON.stringify(d.item||{}));const replace=file=>{if(!file)return file;const uri=urls[file.mediaId],cover=urls[file.coverMediaId];return {...file,...(uri?{uri,reviewStatus:'approved'}:{}),...(cover?{coverUri:cover,coverReviewStatus:'approved'}:{})};};item.audioTracks=Array.isArray(item.audioTracks)?item.audioTracks.map(replace):[];item.attachments=Array.isArray(item.attachments)?item.attachments.map(replace):[];if(item.pdfMediaId&&urls[item.pdfMediaId]){item.pdf=urls[item.pdfMediaId];item.pdfReviewStatus='approved';}if(item.pdfCoverMediaId&&urls[item.pdfCoverMediaId]){item.pdfCoverUri=urls[item.pdfCoverMediaId];item.pdfCoverReviewStatus='approved';}if(item.audioTracks.length)item.audio=item.audioTracks[0].uri;item.cloudReviewStatus='approved';const publishedId=String(item.id||b.lessonId);await docPut(env,`publishedLessons/${publishedId}`,{item,ownerUid:d.ownerUid,section:d.section,folder:d.folder,scopeKey:d.scopeKey||`${d.section}::${d.folder}`,status:'approved',mediaIds:ids,approvedBy:u.uid,approvedAt:new Date().toISOString()});await docPut(env,p,{...d,status:'approved',reviewedBy:u.uid,reviewedAt:new Date().toISOString()});await logAction(env,u,'lesson_published',b.lessonId,{section:d.section,folder:d.folder});return json({success:true,status:'approved',cleanupMediaIds:[]});}
- for(let i=0;i<ids.length;i++)await docPut(env,`mediaAssets/${ids[i]}`,{...mediaRows[i],status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()});await docPut(env,p,{...d,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()});await logAction(env,u,'lesson_rejected',b.lessonId,{section:d.section,folder:d.folder});return json({success:true,status:'rejected',cleanupMediaIds:ids});}
+
+ if(action==='reviewPendingLesson'){
+  const p=`pendingLessons/${b.lessonId}`;
+  const d=await docGet(env,p);
+  if(!d)return json({error:'درس ونه موندل شو.'},404);
+  const decision=String(b.decision||'');
+  if(!['forward','approve','reject'].includes(decision))return json({error:'ناسمه پرېکړه.'},400);
+
+  if(decision==='forward'){
+   if(u.role!=='sectionAdmin')return json({error:'یوازې د برخې اډمین درس عمومي اډمین ته لېږلای شي.'},403);
+   const sk=u.roleData?.sectionKeys||[],fk=u.roleData?.folderKeys||[];
+   if(!(sk.includes(d.section)||fk.includes(`${d.section}::${d.folder}`)))return json({error:'دا علمي برخه ستاسې په واک کې نه ده.'},403);
+   if(d.status!=='pending')return json({error:'دا درس د لېږلو لپاره په مناسب حالت کې نه دی.'},409);
+   await docPut(env,p,{...d,status:'admin_review',forwardedBy:u.uid,forwardedAt:new Date().toISOString()});
+   await logAction(env,u,'lesson_forwarded_to_admin',b.lessonId,{section:d.section,folder:d.folder});
+   return json({success:true,forwarded:true});
+  }
+
+  if(!admin(u)||!can(u,'publish'))return json({error:'وروستی تایید یوازې د خپرولو واک لرونکی عمومي اډمین لري.'},403);
+  if(!['pending','admin_review'].includes(d.status))return json({error:'دا درس د وروستۍ پرېکړې لپاره په مناسب حالت کې نه دی.'},409);
+  if(u.role==='admin'&&d.status==='pending'){
+   const rs=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();
+   const hasSectionAdmin=(rs.results||[]).some(x=>{
+    const r=JSON.parse(x.data);
+    return r.active!==false&&r.role==='sectionAdmin'&&(r.sectionKeys||[]).includes(d.section);
+   });
+   if(hasSectionAdmin)return json({error:'د دې برخې اډمین باید لومړی درس وڅېړي.'},409);
+  }
+
+  const item=JSON.parse(JSON.stringify(d.item||{}));
+  const referencedIds=new Set(Array.isArray(d.mediaIds)?d.mediaIds.map(String):[]);
+  const addRef=value=>{if(value)referencedIds.add(String(value));};
+  for(const f of (Array.isArray(item.audioTracks)?item.audioTracks:[])){addRef(f?.mediaId);addRef(f?.coverMediaId);}
+  for(const f of (Array.isArray(item.attachments)?item.attachments:[]))addRef(f?.mediaId);
+  addRef(item.pdfMediaId);addRef(item.pdfCoverMediaId);
+  const ids=[...referencedIds].filter(Boolean);
+  if(ids.length>50)return json({error:'د فایلونو شمېر له حد څخه زیات دی.'},400);
+
+  // ردول باید د ورک یا نیمګړي فایل له امله بند نه شي.
+  if(decision==='reject'){
+   const mediaRows=await Promise.all(ids.map(id=>docGet(env,`mediaAssets/${id}`)));
+   const writes=[],ownedIds=[];
+   for(let i=0;i<ids.length;i++){
+    const m=mediaRows[i];
+    if(m&&m.ownerUid===d.ownerUid&&m.storageProvider==='cloudflare-r2'){
+     ownedIds.push(ids[i]);
+     writes.push(docUpsertStatement(env,`mediaAssets/${ids[i]}`,{
+      ...m,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()
+     }));
+    }
+   }
+   writes.push(docUpsertStatement(env,p,{...d,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()}));
+   await env.DB.batch(writes);
+   // یوازې د همدې درس د مالک تایید شوي فایلونه پاکېږي.
+   const cleanupResults=await Promise.allSettled(ownedIds.map(id=>env.MY_BUCKET.delete(`media/${id}`)));
+   const cleanupFailed=cleanupResults.map((r,i)=>r.status==='rejected'?ownedIds[i]:null).filter(Boolean);
+   try{await logAction(env,u,'lesson_rejected',b.lessonId,{section:d.section,folder:d.folder,cleanupFailed});}
+   catch(e){console.warn('Rejected lesson audit log failed:',e?.message||e);}
+   return json({success:true,status:'rejected',cleanupMediaIds:cleanupFailed,cleanupFailed});
+  }
+
+  // د تایید لپاره باید D1 metadata او اصلي R2 object دواړه موجود او سم وي.
+  const mediaRows=await Promise.all(ids.map(id=>docGet(env,`mediaAssets/${id}`)));
+  const invalid=[];
+  for(let i=0;i<ids.length;i++){
+   const m=mediaRows[i];
+   if(!m){invalid.push({id:ids[i],reason:'د فایل معلومات په ډیټابېس کې نشته'});continue;}
+   if(m.ownerUid!==d.ownerUid||m.storageProvider!=='cloudflare-r2'){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'د فایل مالک یا ذخیره‌کوونکی برابر نه دی'});continue;
+   }
+   // approved حالت هم منل کېږي، څو د پخوانۍ نیمګړې پرېکړې بیا هڅه ممکنه وي.
+   if(!['pending','approved'].includes(m.status)){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:`د فایل حالت ${m.status||'نامعلوم'} دی`});continue;
+   }
+   if(m.itemId&&item.id&&String(m.itemId)!==String(item.id)){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'فایل د بل درس پورې تړلی دی'});continue;
+   }
+  }
+  if(invalid.length){
+   const details=invalid.map(x=>`${x.name||x.id}: ${x.reason}`).join('؛ ');
+   return json({error:`د تایید مخه ونیول شوه. ستونزمن فایلونه: ${details}. درس ردولای شئ یا اصلي فایل بیا پورته کړئ.`,incompleteFiles:invalid},409);
+  }
+
+  const heads=await Promise.all(ids.map(id=>env.MY_BUCKET.head(`media/${id}`)));
+  const missing=[];
+  for(let i=0;i<ids.length;i++){
+   const m=mediaRows[i],h=heads[i];
+   if(!h)missing.push({id:ids[i],name:m.fileName||ids[i],reason:'اصلي فایل په Cloudflare R2 کې نشته'});
+   else if(Number(m.size)>0&&Number(h.size)!==Number(m.size))
+    missing.push({id:ids[i],name:m.fileName||ids[i],reason:`د فایل اندازه نه برابریږي (ثبت: ${m.size}، موجود: ${h.size})`});
+  }
+  if(missing.length){
+   const details=missing.map(x=>`${x.name}: ${x.reason}`).join('؛ ');
+   return json({error:`درس نه شي تاییدېدای. ${details}. اصلي فایل بیا پورته کړئ یا درس رد کړئ.`,incompleteFiles:missing},409);
+  }
+
+  const urls={};
+  for(const id of ids)urls[id]=`${url.origin}/media/${encodeURIComponent(id)}`;
+  const replace=file=>{
+   if(!file)return file;
+   const uri=urls[file.mediaId],cover=urls[file.coverMediaId];
+   return {...file,...(uri?{uri,reviewStatus:'approved'}:{}),...(cover?{coverUri:cover,coverReviewStatus:'approved'}:{})};
+  };
+  item.audioTracks=Array.isArray(item.audioTracks)?item.audioTracks.map(replace):[];
+  item.attachments=Array.isArray(item.attachments)?item.attachments.map(replace):[];
+  if(item.pdfMediaId&&urls[item.pdfMediaId]){item.pdf=urls[item.pdfMediaId];item.pdfReviewStatus='approved';}
+  if(item.pdfCoverMediaId&&urls[item.pdfCoverMediaId]){item.pdfCoverUri=urls[item.pdfCoverMediaId];item.pdfCoverReviewStatus='approved';}
+  if(item.audioTracks.length)item.audio=item.audioTracks[0].uri;
+  item.cloudReviewStatus='approved';
+
+  const now=new Date().toISOString();
+  const writes=[];
+  for(let i=0;i<ids.length;i++){
+   writes.push(docUpsertStatement(env,`mediaAssets/${ids[i]}`,{
+    ...mediaRows[i],status:'approved',uploadComplete:true,downloadUrl:urls[ids[i]],reviewedBy:u.uid,reviewedAt:now
+   }));
+  }
+  const publishedId=String(item.id||b.lessonId);
+  writes.push(docUpsertStatement(env,`publishedLessons/${publishedId}`,{
+   item,ownerUid:d.ownerUid,section:d.section,folder:d.folder,
+   scopeKey:d.scopeKey||`${d.section}::${d.folder}`,status:'approved',mediaIds:ids,approvedBy:u.uid,approvedAt:now
+  }));
+  writes.push(docUpsertStatement(env,p,{...d,status:'approved',reviewedBy:u.uid,reviewedAt:now}));
+  await env.DB.batch(writes);
+  try{await logAction(env,u,'lesson_published',b.lessonId,{section:d.section,folder:d.folder,mediaCount:ids.length});}
+  catch(e){console.warn('Published lesson audit log failed:',e?.message||e);}
+  return json({success:true,status:'approved',cleanupMediaIds:[]});
+ }
  return json({error:'ناپېژندل شوی admin action'},404);}
 async function formalCall(req,url,env,u){const name=decodeURIComponent(url.pathname.split('/').pop());const b=await body(req);if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);
  if(name==='saveFormalCourse'){if(!admin(u)||!can(u,'createContent'))return json({error:'د کورس جوړولو اجازه نشته.'},403);if(!String(b.title||'').trim()||!Array.isArray(b.lessonIds)||!b.lessonIds.length)return json({error:'د کورس نوم او درسونه اړین دي.'},400);const id=crypto.randomUUID();await docPut(env,`formalCourses/${id}`,{...b,createdBy:u.uid,createdAt:new Date().toISOString(),published:true});return json({success:true,id});}
@@ -192,7 +318,28 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  if(url.pathname.startsWith('/admin/'))return adminRoute(req,url,env,await userFor(req,env));
  if(url.pathname.startsWith('/v1/call/'))return formalCall(req,url,env,await userFor(req,env));
  if(url.pathname==='/bootstrap/superadmin'&&req.method==='POST'){if(!env.BOOTSTRAP_ADMIN_EMAIL)return json({error:'په Cloudflare کې BOOTSTRAP_ADMIN_EMAIL Secret نه دی برابر شوی.'},503);const u=await userFor(req,env);if(!u||u.email.toLowerCase()!==String(env.BOOTSTRAP_ADMIN_EMAIL).trim().toLowerCase())return json({error:'دا حساب د BOOTSTRAP_ADMIN_EMAIL له ټاکل شوي Gmail سره برابر نه دی؛ هماغه تایید شوی Gmail وکاروئ.'},403);const verified=await env.DB.prepare('SELECT email_verified FROM users WHERE uid=?').bind(u.uid).first();if(!verified||Number(verified.email_verified)!==1)return json({error:'لومړی Gmail تایید کړئ.'},403);const roles=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles'").all();const existing=(roles.results||[]).map(x=>({path:x.path,...JSON.parse(x.data)})).filter(x=>x.role==='superadmin'&&x.active!==false);if(existing.some(x=>x.path!==`userRoles/${u.uid}`))return json({error:'ستر اډمین له مخکې ټاکل شوی؛ د دویم لومړني ستر اډمین جوړول بند دي.'},409);const already=existing.some(x=>x.path===`userRoles/${u.uid}`);await docPut(env,`userRoles/${u.uid}`,{uid:u.uid,email:u.email,role:'superadmin',active:true,emailVerified:true,permissions:{},updatedAt:new Date().toISOString()});if(!already)await logAction(env,u,'superadmin_bootstrap',u.uid,{});return json({success:true,alreadyConfigured:already});}
- if(url.pathname.startsWith('/upload/')&&req.method==='PUT'){const u=await userFor(req,env);if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);const id=decodeURIComponent(url.pathname.split('/').pop());const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);const contentLength=Number(req.headers.get('Content-Length')||size);if(size<=0||size>100*1024*1024||contentLength>100*1024*1024)return json({error:'فایل له ۱۰۰ MB څخه لوی دی.'},413);await env.MY_BUCKET.put(`media/${id}`,req.body,{httpMetadata:{contentType:req.headers.get('Content-Type')||'application/octet-stream'}});return json({success:true,id});}
- if(url.pathname.startsWith('/media/')){const u=await userFor(req,env);const id=decodeURIComponent(url.pathname.split('/').pop());if(req.method==='DELETE'){if(!u)return json({error:'اجازه نشته.'},403);const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);await env.MY_BUCKET.delete(`media/${id}`);return json({success:true});}if(req.method==='GET'){const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&!['published','approved'].includes(asset.status)))return json({error:'فایل ونه موندل شو.'},404);const obj=await env.MY_BUCKET.get(`media/${id}`);if(!obj)return json({error:'فایل په R2 کې نشته.'},404);return new Response(obj.body,{headers:{...cors,'Content-Type':obj.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=3600'}});}}
+ if(url.pathname.startsWith('/upload/')&&req.method==='PUT'){
+  const u=await userFor(req,env);
+  if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);
+  const id=decodeURIComponent(url.pathname.split('/').pop());
+  const asset=await docGet(env,`mediaAssets/${id}`);
+  if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);
+  if(!['uploading','pending'].includes(asset.status))return json({error:'د دې فایل د اپلوډ حالت اجازه نه لري.'},409);
+  const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);
+  const contentLength=Number(req.headers.get('Content-Length')||size);
+  if(size<=0||size>100*1024*1024||contentLength>100*1024*1024)return json({error:'فایل له ۱۰۰ MB څخه لوی دی.'},413);
+  const key=`media/${id}`;
+  await env.MY_BUCKET.put(key,req.body,{httpMetadata:{contentType:req.headers.get('Content-Type')||asset.mimeType||'application/octet-stream'}});
+  const head=await env.MY_BUCKET.head(key);
+  if(!head||Number(head.size)!==size){
+   try{await env.MY_BUCKET.delete(key);}catch(e){}
+   return json({error:'د فایل بشپړتیا تایید نه شوه؛ فایل بیا پورته کړئ.',expectedSize:size,actualSize:head?.size??null},409);
+  }
+  await docPut(env,`mediaAssets/${id}`,{
+   ...asset,status:'pending',uploadComplete:true,uploadedSize:Number(head.size),uploadedAt:new Date().toISOString()
+  });
+  return json({success:true,id,size:Number(head.size),verified:true});
+ }
+ if(url.pathname.startsWith('/media/')){const u=await userFor(req,env);const id=decodeURIComponent(url.pathname.split('/').pop());if(req.method==='DELETE'){if(!u)return json({error:'اجازه نشته.'},403);const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['uploading','pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);await env.MY_BUCKET.delete(`media/${id}`);return json({success:true});}if(req.method==='GET'){const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&!['published','approved'].includes(asset.status)))return json({error:'فایل ونه موندل شو.'},404);const obj=await env.MY_BUCKET.get(`media/${id}`);if(!obj)return json({error:'فایل په R2 کې نشته.'},404);return new Response(obj.body,{headers:{...cors,'Content-Type':obj.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=3600'}});}}
  return json({error:'Not found'},404);
  }catch(e){console.error('Worker request failed:',e?.message||e);return json({error:'سیستم کې لنډمهاله ستونزه رامنځته شوه. مهرباني وکړئ لږ وروسته بیا هڅه وکړئ.'},500);}}};
