@@ -988,6 +988,7 @@ export default function App() {
       Alert.alert('بشپړ شو', messages[decision] || 'عملیه بشپړه شوه.');
     } catch (error) {
       console.error('Lesson review error:', error);
+      try { await loadPendingLessons(); } catch (refreshError) { console.warn('Pending list refresh after review failure:', refreshError); }
       Alert.alert('ستونزه', error?.message || 'د درس د بیاکتنې پر مهال ستونزه رامنځته شوه.');
     } finally { setCloudflareBusy(false); }
   }
@@ -1030,7 +1031,7 @@ export default function App() {
       uploadStage = 'په Cloudflare D1 کې د فایل معلومات ثبتول';
       await setDoc(mediaRef, {
         mediaId, ownerUid: uid, itemId: String(itemId), section, folder, mediaType,
-        fileName, mimeType, size, storagePath, status: 'pending',
+        fileName, mimeType, size, storagePath, status: 'uploading', uploadComplete: false,
         createdAt: serverTimestamp(), reviewedBy: null, storageProvider: 'cloudflare-r2'
       });
       metadataCreated = true;
