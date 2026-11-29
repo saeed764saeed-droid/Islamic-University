@@ -584,7 +584,6 @@ export default function App() {
   const [selectedAcademicSurah, setSelectedAcademicSurah] = useState(null);
   const [selectedAcademicAyah, setSelectedAcademicAyah] = useState('');
   const [selectedAcademicType, setSelectedAcademicType] = useState('');
-  const [scholarAcademicMode, setScholarAcademicMode] = useState(false);
   const [selectedAcademicBook, setSelectedAcademicBook] = useState(null);
   const [selectedBook, setSelectedBook] = useState(null);
   const [selectedDhikr, setSelectedDhikr] = useState(null);
@@ -1167,13 +1166,28 @@ export default function App() {
       const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id);
       if (incoming.length) {
         const latest = [...globalItems];
+        const indexById = new Map();
+        latest.forEach((row, index) => {
+          if (row?.id !== undefined && row?.id !== null) indexById.set(String(row.id), index);
+        });
+        const additions = [];
         for (const item of incoming) {
-          const index = latest.findIndex(row => String(row.id) === String(item.id));
-          if (index >= 0) latest[index] = { ...latest[index], ...item };
-          else latest.unshift(item);
+          const key = String(item.id);
+          const index = indexById.get(key);
+          if (index !== undefined) {
+            if (index < latest.length) latest[index] = { ...latest[index], ...item };
+            else {
+              const additionIndex = index - latest.length;
+              additions[additionIndex] = { ...additions[additionIndex], ...item };
+            }
+          } else {
+            indexById.set(key, latest.length + additions.length);
+            additions.push(item);
+          }
         }
-        setGlobalItems(latest);
-        await saveData(STORAGE.global, latest);
+        const merged = [...additions.reverse(), ...latest];
+        setGlobalItems(merged);
+        await saveData(STORAGE.global, merged);
       }
       syncMap[scopeKey] = Date.now();
       await AsyncStorage.setItem('published_scope_sync_v1', JSON.stringify(syncMap));
@@ -1190,7 +1204,12 @@ export default function App() {
   async function syncAllPublishedLessons(force = false) {
     try {
       const lastSync = Number(await AsyncStorage.getItem('published_all_sync_v1') || 0);
-      if (!force && Date.now() - lastSync < 3 * 60 * 1000) return;
+      const localRaw = await AsyncStorage.getItem(STORAGE.global);
+      const localItems = localRaw ? JSON.parse(localRaw) : [];
+      const hasLocalLibrary = Array.isArray(localItems) && localItems.length > 0;
+      // بشپړ کتابتون یوازې د لومړي ځل/خالي حافظې پر مهال او بیا تر ۱۲ ساعتونو وروسته تازه کېږي.
+      // د هر فولډر تازه معلومات جلا syncPublishedLessonsForScope راوړي.
+      if (!force && hasLocalLibrary && Date.now() - lastSync < 12 * 60 * 60 * 1000) return;
       // د ټولو تایید شویو درسونو پاڼه په پاڼه لوستل؛ یوازې لومړني ۵۰۰ درسونه مه محدودوه.
       const incoming = [];
       let cursor = null;
@@ -1210,16 +1229,29 @@ export default function App() {
         cursor = snapshot.docs[snapshot.docs.length - 1];
       }
       if (incoming.length) {
-        const localRaw = await AsyncStorage.getItem(STORAGE.global);
-        const localItems = localRaw ? JSON.parse(localRaw) : [];
         const latest = Array.isArray(localItems) ? [...localItems] : [];
+        const indexById = new Map();
+        latest.forEach((row, index) => {
+          if (row?.id !== undefined && row?.id !== null) indexById.set(String(row.id), index);
+        });
+        const additions = [];
         for (const item of incoming) {
-          const index = latest.findIndex(row => String(row.id) === String(item.id));
-          if (index >= 0) latest[index] = { ...latest[index], ...item };
-          else latest.unshift(item);
+          const key = String(item.id);
+          const index = indexById.get(key);
+          if (index !== undefined) {
+            if (index < latest.length) latest[index] = { ...latest[index], ...item };
+            else {
+              const additionIndex = index - latest.length;
+              additions[additionIndex] = { ...additions[additionIndex], ...item };
+            }
+          } else {
+            indexById.set(key, latest.length + additions.length);
+            additions.push(item);
+          }
         }
-        setGlobalItems(latest);
-        await AsyncStorage.setItem(STORAGE.global, JSON.stringify(latest));
+        const merged = [...additions.reverse(), ...latest];
+        setGlobalItems(merged);
+        await AsyncStorage.setItem(STORAGE.global, JSON.stringify(merged));
       }
       await AsyncStorage.setItem('published_all_sync_v1', String(Date.now()));
       console.log(`Public library sync completed: ${incoming.length} approved lessons`);
@@ -1988,30 +2020,13 @@ export default function App() {
         return;
       }
 
-      // Android Share Sheet ته محلي URI ورکړئ؛ آنلاین R2 URL لومړی cache ته ښکته کېږي.
-      let shareUri = uri;
-      if (/^https?:\/\//i.test(String(uri))) {
-        const extension = mimeType === 'application/pdf' ? '.pdf'
-          : mimeType && mimeType.startsWith('audio/') ? '.mp3'
-          : mimeType && mimeType.startsWith('video/') ? '.mp4' : '';
-        const cacheRoot = FileSystem.cacheDirectory || FileSystem.documentDirectory;
-        const shareDirectory = `${cacheRoot}mirath-share/`;
-        const directoryInfo = await FileSystem.getInfoAsync(shareDirectory);
-        if (!directoryInfo.exists) await FileSystem.makeDirectoryAsync(shareDirectory, { intermediates: true });
-        const localTarget = `${shareDirectory}shared_${Date.now()}${extension}`;
-        const downloaded = await FileSystem.downloadAsync(uri, localTarget);
-        if (downloaded.status < 200 || downloaded.status >= 300) throw new Error(`د شریکولو فایل ښکته نه شو (HTTP ${downloaded.status}).`);
-        const localInfo = await FileSystem.getInfoAsync(downloaded.uri);
-        if (!localInfo.exists || !Number(localInfo.size || 0)) throw new Error('د شریکولو لپاره محلي فایل تش یا نیمګړی دی.');
-        shareUri = downloaded.uri;
-      }
-      await Sharing.shareAsync(shareUri, {
+      await Sharing.shareAsync(uri, {
         mimeType: mimeType || undefined,
         dialogTitle: 'د میراث اسلام فایل شریکول'
       });
 
     } catch (error) {
-      Alert.alert('ستونزه', error?.message || 'فایل شریک نه شو.');
+      Alert.alert('ستونزه', 'فایل شریک نه شو.');
     }
   }
 
@@ -3150,15 +3165,7 @@ export default function App() {
       }
       setCloudflareStatus('فایل د افلاین کارونې لپاره ډاونلوډ کېږي...');
       const result = existingOffline ? { uri: existingOffline, status: 200 } : await FileSystem.downloadAsync(remoteUri, destination);
-      if (result.status < 200 || result.status >= 300) {
-        try { if (result.uri) await FileSystem.deleteAsync(result.uri, { idempotent: true }); } catch (cleanupError) {}
-        throw new Error(`سرور د فایل غوښتنه رد کړه (HTTP ${result.status}).`);
-      }
-      const downloadedInfo = await FileSystem.getInfoAsync(result.uri);
-      if (!downloadedInfo.exists || !Number(downloadedInfo.size || 0)) {
-        try { await FileSystem.deleteAsync(result.uri, { idempotent: true }); } catch (cleanupError) {}
-        throw new Error('ډاونلوډ شوی فایل تش یا نیمګړی دی.');
-      }
+      if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
       saved[remoteUri] = result.uri;
@@ -3183,7 +3190,7 @@ export default function App() {
       return result.uri;
     } catch (error) {
       console.error('Offline media download error:', error);
-      Alert.alert('ډاونلوډ ناکام شو', `${error?.message || 'فایل ډاونلوډ نه شو.'} انټرنېټ او د موبایل خالي ځای هم وګورئ.`);
+      Alert.alert('ډاونلوډ ناکام شو', 'فایل ډاونلوډ نه شو. انټرنېټ، د فایل اجازه او د موبایل خالي ځای وګورئ.');
       return null;
     }
   }
@@ -5886,7 +5893,6 @@ export default function App() {
   }
 
   function openSection(section) {
-    setScholarAcademicMode(false);
     const canonical = canonicalSection(section);
     setSelectedSection(canonical);
     setSelectedFolder('');
@@ -5899,7 +5905,6 @@ export default function App() {
   }
 
   function openFolder(folder, parent = '') {
-    setScholarAcademicMode(false);
     setSelectedFolder(folder);
     setSelectedFolderParent(parent);
     // د قرآن کریم اصلي فولډر د اپلېکېشن پخوانی ۱۱۴ سورتونو سیستم پرانیزي.
@@ -5950,7 +5955,6 @@ export default function App() {
       const itemSurah = String(item.surahNumber || item.surah || '').trim();
       const isLegacyQuranItem = item.resourceType === 'quran' && legacyCategories.includes(item.resourceCategory) && (Number(itemSurah) === Number(surahNumber) || itemSurah === surah?.name || String(item.surahName || '').trim() === surah?.name);
       if (!isNewAcademicItem && !isLegacyQuranItem) return false;
-      if (scholarAcademicMode && (item.scholar || '') !== (selectedScholar || '')) return false;
       if (ayahNumber == null) return true;
       const ayahText = String(isNewAcademicItem ? item.academicAyahNumber : item.ayah || '').trim();
       if (!ayahText) return false;
@@ -5965,7 +5969,6 @@ export default function App() {
     setEditingGlobalItemId('');
     setGeneralMaterialsScope('');
     setSelectedAcademicBook(null);
-    if (scholarAcademicMode) setFormScholar(selectedScholar || '');
     setScreen('lessonEditor');
   }
 
@@ -6536,7 +6539,7 @@ export default function App() {
               const sectionKey = `${selectedScholar}::${section}`;
               const isSectionOpen = !!openScholarSections[sectionKey];
               const count = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section)).length;
-              const folders = getOrderedSectionFolders(section);
+              const folders = getSectionFolders(section);
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
                   <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{section}</Text><Text style={styles.smallMuted}>{count} درسونه · {folders.length} اصلي فولډرونه</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
@@ -6551,18 +6554,8 @@ export default function App() {
                       <Text style={{ color: COLORS.goldLight, flex: 1, textAlign: 'right' }}>{folder.name}</Text><Text style={styles.smallMuted}>{subCount + childCount}</Text><Text style={{ color: COLORS.gold, marginRight: 8 }}>{isFolderOpen ? '⌄' : '‹'}</Text>
                     </TouchableOpacity>
                     {isFolderOpen ? <>
-                      <TouchableOpacity onPress={() => {
-                         setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder('');
-                         if (canonicalSection(section) === 'قرآن کریم او علوم القرآن' && ['تفسیر', 'ژباړه او ترجمه'].includes(folder.name)) {
-                           setSelectedAcademicType(folder.name === 'تفسیر' ? 'تفسیر' : 'ژباړه');
-                           setSelectedAcademicSurah(null); setSelectedAcademicAyah('');
-                           setScholarAcademicMode(true); setScreen('quranAcademicSurahs');
-                         } else {
-                           setScholarAcademicMode(false);
-                           setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection');
-                         }
-                       }} style={{ marginRight: 34, paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row-reverse' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right' }}>{canonicalSection(section) === 'قرآن کریم او علوم القرآن' && ['تفسیر', 'ژباړه او ترجمه'].includes(folder.name) ? 'سورتونه او آیتونه پرانیزئ' : 'د همدې فولډر درسونه'}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
-                      {getOrderedSubFolders(section, folder.name).map(child => {
+                      <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 34, paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row-reverse' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right' }}>د همدې فولډر درسونه</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
+                      {(folder.children || []).map(child => {
                         const childRows = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === child && item.folderParent === folder.name);
                         return <TouchableOpacity key={`${folderKey}::${child}`} onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 48, paddingVertical: 7, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: COLORS.border, flexDirection: 'row-reverse' }}><Text style={{ color: COLORS.muted, flex: 1, textAlign: 'right' }}>↳ {child}</Text><Text style={styles.smallMuted}>{childRows.length}</Text></TouchableOpacity>;
                       })}

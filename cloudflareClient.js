@@ -78,8 +78,35 @@ export async function getDocs(ref) { await loadSession(); const r=await api('/v1
 export async function setDoc(ref, data, options={}) { await loadSession(); return api(`/v1/docs/${encodeURIComponent(ref.path)}`,{method:'PUT',body:JSON.stringify({data,merge:!!options.merge})}); }
 export async function deleteDoc(ref) { await loadSession(); return api(`/v1/docs/${encodeURIComponent(ref.path)}`,{method:'DELETE'}); }
 export function onSnapshot(ref, next, error) {
-  let active=true, last=''; const read=async()=>{try { const s=ref.kind==='document'?await getDoc(ref):await getDocs(ref); const signature=ref.kind==='document'?JSON.stringify(s.data()):JSON.stringify(s.docs.map(d=>[d.id,d.data()])); if(signature!==last){last=signature;if(active)next(s);} } catch(e){if(active&&error)error(e);} };
-  read(); const timer=setInterval(read,30000); return ()=>{active=false;clearInterval(timer);};
+  let active = true;
+  let inFlight = false;
+  let last = '';
+  const read = async () => {
+    // د ورو شبکې پر مهال د پخوانۍ غوښتنې تر ختمېدو مخکې بله غوښتنه مه پیلوئ.
+    if (!active || inFlight) return;
+    inFlight = true;
+    try {
+      const snapshot = ref.kind === 'document' ? await getDoc(ref) : await getDocs(ref);
+      const signature = ref.kind === 'document'
+        ? JSON.stringify(snapshot.data())
+        : JSON.stringify(snapshot.docs.map(item => [item.id, item.data()]));
+      if (signature !== last) {
+        last = signature;
+        if (active) next(snapshot);
+      }
+    } catch (err) {
+      if (active && error) error(err);
+    } finally {
+      inFlight = false;
+    }
+  };
+  read();
+  // د پنځو پر ځای هر ۱۵ ثانیې؛ د شبکې او بیټرۍ غیرضروري مصرف کموي.
+  const timer = setInterval(read, 15000);
+  return () => {
+    active = false;
+    clearInterval(timer);
+  };
 }
 export function getFunctions(){ return { __cloudflare:true }; }
 export function httpsCallable(_functions,name){ return async data => ({data:await api(`/v1/call/${encodeURIComponent(name)}`,{method:'POST',body:JSON.stringify(data||{})})}); }
