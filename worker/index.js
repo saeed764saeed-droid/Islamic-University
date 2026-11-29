@@ -1,4 +1,4 @@
-const cors = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers':'Content-Type,Authorization,X-File-Size', 'Access-Control-Max-Age':'86400' };
+const cors = { 'Access-Control-Allow-Origin':'*', 'Access-Control-Allow-Methods':'GET,POST,PUT,DELETE,OPTIONS', 'Access-Control-Allow-Headers':'Content-Type,Authorization,X-File-Size', 'Access-Control-Max-Age':'86400','Access-Control-Expose-Headers':'Accept-Ranges,Content-Length,Content-Range,ETag' };
 const json=(data,status=200)=>new Response(JSON.stringify(data),{status,headers:{...cors,'Content-Type':'application/json; charset=utf-8'}});
 const enc=s=>new TextEncoder().encode(s);
 function makeSixDigitCode(){const range=0x100000000,limit=range-(range%1000000);const word=new Uint32Array(1);do{crypto.getRandomValues(word);}while(word[0]>=limit);return String(word[0]%1000000).padStart(6,'0');}
@@ -63,6 +63,48 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  if(url.pathname.startsWith('/v1/call/'))return formalCall(req,url,env,await userFor(req,env));
  if(url.pathname==='/bootstrap/superadmin'&&req.method==='POST'){if(!env.BOOTSTRAP_ADMIN_EMAIL)return json({error:'په Cloudflare کې BOOTSTRAP_ADMIN_EMAIL Secret نه دی برابر شوی.'},503);const u=await userFor(req,env);if(!u||u.email.toLowerCase()!==String(env.BOOTSTRAP_ADMIN_EMAIL).trim().toLowerCase())return json({error:'دا حساب د BOOTSTRAP_ADMIN_EMAIL له ټاکل شوي Gmail سره برابر نه دی؛ هماغه تایید شوی Gmail وکاروئ.'},403);const verified=await env.DB.prepare('SELECT email_verified FROM users WHERE uid=?').bind(u.uid).first();if(!verified||Number(verified.email_verified)!==1)return json({error:'لومړی Gmail تایید کړئ.'},403);const roles=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='userRoles'").all();const existing=(roles.results||[]).map(x=>({path:x.path,...JSON.parse(x.data)})).filter(x=>x.role==='superadmin'&&x.active!==false);if(existing.some(x=>x.path!==`userRoles/${u.uid}`))return json({error:'ستر اډمین له مخکې ټاکل شوی؛ د دویم لومړني ستر اډمین جوړول بند دي.'},409);const already=existing.some(x=>x.path===`userRoles/${u.uid}`);await docPut(env,`userRoles/${u.uid}`,{uid:u.uid,email:u.email,role:'superadmin',active:true,emailVerified:true,permissions:{},updatedAt:new Date().toISOString()});if(!already)await logAction(env,u,'superadmin_bootstrap',u.uid,{});return json({success:true,alreadyConfigured:already});}
  if(url.pathname.startsWith('/upload/')&&req.method==='PUT'){const u=await userFor(req,env);if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);const id=decodeURIComponent(url.pathname.split('/').pop());const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);const contentLength=Number(req.headers.get('Content-Length')||size);if(size<=0||size>100*1024*1024||contentLength>100*1024*1024)return json({error:'فایل له ۱۰۰ MB څخه لوی دی.'},413);await env.MY_BUCKET.put(`media/${id}`,req.body,{httpMetadata:{contentType:req.headers.get('Content-Type')||'application/octet-stream'}});return json({success:true,id});}
- if(url.pathname.startsWith('/media/')){const u=await userFor(req,env);const id=decodeURIComponent(url.pathname.split('/').pop());if(req.method==='DELETE'){if(!u)return json({error:'اجازه نشته.'},403);const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);await env.MY_BUCKET.delete(`media/${id}`);return json({success:true});}if(req.method==='GET'){const asset=await docGet(env,`mediaAssets/${id}`);if(!asset||(!admin(u)&&!['published','approved'].includes(asset.status)))return json({error:'فایل ونه موندل شو.'},404);const obj=await env.MY_BUCKET.get(`media/${id}`);if(!obj)return json({error:'فایل په R2 کې نشته.'},404);return new Response(obj.body,{headers:{...cors,'Content-Type':obj.httpMetadata?.contentType||'application/octet-stream','Cache-Control':'public, max-age=3600'}});}}
+ if(url.pathname.startsWith('/media/')){
+    const id=decodeURIComponent(url.pathname.split('/').pop());
+    if(req.method==='DELETE'){
+      const u=await userFor(req,env);
+      if(!u)return json({error:'اجازه نشته.'},403);
+      const asset=await docGet(env,`mediaAssets/${id}`);
+      if(!asset||(!admin(u)&&(asset.ownerUid!==u.uid||!['pending','rejected'].includes(asset.status))))return json({error:'اجازه نشته.'},403);
+      await env.MY_BUCKET.delete(`media/${id}`);
+      return json({success:true});
+    }
+    if(req.method==='GET'){
+      const asset=await docGet(env,`mediaAssets/${id}`);
+      if(!asset)return json({error:'فایل ونه موندل شو.'},404);
+      // Approved/published lessons are public; pending media stays private to its owner/admin.
+      const isPublicMedia=['published','approved'].includes(asset.status);
+      if(!isPublicMedia){
+        const u=await userFor(req,env);
+        if(!u||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'فایل ونه موندل شو.'},404);
+      }
+      const objectKey=`media/${id}`;
+      const rangeHeader=req.headers.get('Range');
+      const objectHead=await env.MY_BUCKET.head(objectKey);
+      if(!objectHead)return json({error:'فایل په R2 کې نشته.'},404);
+      const totalSize=Number(objectHead.size||0);
+      const commonHeaders={...cors,'Content-Type':objectHead.httpMetadata?.contentType||asset.mimeType||'application/octet-stream','Cache-Control':isPublicMedia?'public, max-age=3600':'private, no-store','Accept-Ranges':'bytes'};
+      if(rangeHeader&&totalSize>0){
+        const match=rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
+        if(!match)return new Response(null,{status:416,headers:{...commonHeaders,'Content-Range':`bytes */${totalSize}`}});
+        let start=match[1]?Number(match[1]):null;
+        let end=match[2]?Number(match[2]):null;
+        if(start===null){const suffixLength=end;start=Math.max(0,totalSize-suffixLength);end=totalSize-1;}
+        else if(end===null)end=totalSize-1;
+        if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<start||start>=totalSize)return new Response(null,{status:416,headers:{...commonHeaders,'Content-Range':`bytes */${totalSize}`}});
+        end=Math.min(end,totalSize-1);
+        const ranged=await env.MY_BUCKET.get(objectKey,{range:{offset:start,length:end-start+1}});
+        if(!ranged)return json({error:'د فایل ټاکل شوې برخه ونه موندل شوه.'},404);
+        return new Response(ranged.body,{status:206,headers:{...commonHeaders,'Content-Length':String(end-start+1),'Content-Range':`bytes ${start}-${end}/${totalSize}`}});
+      }
+      const fullObject=await env.MY_BUCKET.get(objectKey);
+      if(!fullObject)return json({error:'فایل په R2 کې نشته.'},404);
+      return new Response(fullObject.body,{headers:{...commonHeaders,'Content-Length':String(totalSize)}});
+    }
+  }
  return json({error:'Not found'},404);
  }catch(e){console.error('Worker request failed:',e?.message||e);return json({error:'سیستم کې لنډمهاله ستونزه رامنځته شوه. مهرباني وکړئ لږ وروسته بیا هڅه وکړئ.'},500);}}};
