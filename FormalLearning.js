@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
-import { collection, getDocs, query, where, doc, onSnapshot, getFunctions, httpsCallable, auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from './cloudflareClient';
+import * as DocumentPicker from 'expo-document-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { unzip } from 'react-native-zip-archive';
+import { collection, getDocs, query, where, doc, setDoc, deleteDoc, onSnapshot, getFunctions, httpsCallable, auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from './cloudflareClient';
 
 const GOLD = '#E4C879';
 const BG = '#17231B';
 const CARD = '#20372A';
 const WHITE = '#FFF8E8';
 const MUTED = '#D0C9B5';
+const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
 export default function FormalLearning({ user, role, onBack, onSettings, onOpenLesson }) {
   const [courses, setCourses] = useState([]);
@@ -22,10 +26,20 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [passPercent, setPassPercent] = useState('70');
+  const [isPremium, setIsPremium] = useState(false);
+  const [archiveCourseTitle, setArchiveCourseTitle] = useState('');
+  const [archiveCourseDescription, setArchiveCourseDescription] = useState('');
+  const [accessCourseId, setAccessCourseId] = useState('');
+  const [accessEmail, setAccessEmail] = useState('');
+  const [accessLimit, setAccessLimit] = useState('1');
+  const [accessExpiry, setAccessExpiry] = useState('');
+  const [accessRows, setAccessRows] = useState([]);
+  const [accessHistory, setAccessHistory] = useState([]);
   const [selectedLessonIds, setSelectedLessonIds] = useState([]);
   const [questionsJson, setQuestionsJson] = useState('[\n  {"question":"د ازموینې پوښتنه ولیکئ","options":["لومړی ځواب","دویم ځواب","درېیم ځواب","څلورم ځواب"],"correctIndex":0}\n]');
   const [answers, setAnswers] = useState({});
   const isAdmin = ['superadmin', 'admin'].includes(role);
+  const isSuperAdmin = role === 'superadmin';
   const functions = getFunctions();
   const call = name => httpsCallable(functions, name);
 
@@ -38,7 +52,7 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
           getDocs(collection(db, 'publishedLessons'))
         ]);
         setCourses(courseSnap.docs.map(d => ({ id: d.id, ...d.data() })));
-        setPublishedLessons(lessonSnap.docs.map(d => ({ id: d.id, ...(d.data().item || {}) })));
+        setPublishedLessons(lessonSnap.docs.map(d => ({ ...(d.data().item || {}), id: d.id })));
       } catch (e) { setMessage(`د کورسونو لوستل ناکام شول: ${e.message || e}`); }
       finally { setLoading(false); }
     })();
@@ -104,13 +118,112 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
     try { examQuestions = JSON.parse(questionsJson); } catch (_) { setMessage('د ازموینې پوښتنې سم JSON نه دي.'); return; }
     setBusy(true); setMessage('');
     try {
-      await call('saveFormalCourse')({ title: title.trim(), description: description.trim(), passPercent: Number(passPercent), lessonIds: selectedLessonIds, examQuestions, published: true });
-      setTitle(''); setDescription(''); setSelectedLessonIds([]); await refreshCourses(); setMessage('رسمي کورس جوړ او خپور شو.');
+      const created = await call('saveFormalCourse')({ title: title.trim(), description: description.trim(), passPercent: Number(passPercent), lessonIds: selectedLessonIds, examQuestions, published: true, isPremium });
+      setTitle(''); setDescription(''); setSelectedLessonIds([]); setIsPremium(false); await refreshCourses(); if (isPremium) setAccessCourseId(created.data.id); setMessage(isPremium ? 'خصوصي کورس جوړ شو. اوس د Gmail حسابونو لپاره د اورېدو اجازه وټاکئ.' : 'رسمي کورس جوړ او خپور شو.');
     } catch (e) { setMessage(e.message || 'کورس جوړ نه شو.'); }
     finally { setBusy(false); }
   }
+  async function loadAccessRows(courseId) {
+    if (!courseId) { setAccessRows([]); setAccessHistory([]); return; }
+    try { const result = await call('listPremiumCourseAccess')({ courseId }); setAccessRows(result.data?.items || []); setAccessHistory(result.data?.history || []); }
+    catch (e) { setMessage(e.message || 'د اجازو لېست ونه لوستل شو.'); }
+  }
+  async function grantPremiumAccess() {
+    if (!accessCourseId || !accessEmail.trim()) { setMessage('خصوصي کورس او د کاروونکي Gmail ولیکئ.'); return; }
+    const limitValue = accessLimit.trim().toLowerCase() === 'unlimited' || accessLimit.trim() === '-1' ? -1 : Number(accessLimit);
+    if (!(limitValue === -1 || (Number.isInteger(limitValue) && limitValue >= 1 && limitValue <= 1000))) { setMessage('د اورېدو شمېر ۱ تر ۱۰۰۰ یا unlimited ولیکئ.'); return; }
+    let expiry = null;
+    if (accessExpiry.trim()) { if (!/^\d{4}-\d{2}-\d{2}$/.test(accessExpiry.trim())) { setMessage('د ختمېدو نېټه د YYYY-MM-DD په بڼه ولیکئ.'); return; } expiry = `${accessExpiry.trim()}T23:59:59.000Z`; }
+    setBusy(true); setMessage('');
+    try { await call('setPremiumCourseAccess')({ courseId: accessCourseId, email: accessEmail.trim(), maxPlays: limitValue, expiresAt: expiry }); setAccessEmail(''); await loadAccessRows(accessCourseId); setMessage('د Gmail لپاره خصوصي اجازه فعاله شوه.'); }
+    catch (e) { setMessage(e.message || 'اجازه ورنه کړل شوه.'); } finally { setBusy(false); }
+  }
+  async function revokePremiumAccess(uid) {
+    setBusy(true); try { await call('revokePremiumCourseAccess')({ courseId: accessCourseId, uid }); await loadAccessRows(accessCourseId); setMessage('د کاروونکي اجازه لغوه شوه.'); } catch (e) { setMessage(e.message || 'اجازه لغوه نه شوه.'); } finally { setBusy(false); }
+  }
+  async function extendPremiumAccess(uid) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(accessExpiry.trim())) { setMessage('لومړی د نوې ختمېدو نېټه د YYYY-MM-DD په بڼه ولیکئ.'); return; }
+    setBusy(true); try { await call('extendPremiumCourseAccess')({ courseId: accessCourseId, uid, expiresAt: `${accessExpiry.trim()}T23:59:59.000Z` }); await loadAccessRows(accessCourseId); setMessage('د اجازې موده وغځول شوه؛ د مخکې اورېدلو شمېر ساتل شوی.'); } catch (e) { setMessage(e.message || 'موده ونه غځېده.'); } finally { setBusy(false); }
+  }
+
+  async function collectAudioFiles(folderUri, output = []) {
+    const names = await FileSystem.readDirectoryAsync(folderUri);
+    for (const name of names) {
+      const uri = `${folderUri.replace(/\/$/, '')}/${name}`;
+      const info = await FileSystem.getInfoAsync(uri);
+      if (info.isDirectory) await collectAudioFiles(uri, output);
+      else if (/\.(mp3|m4a|aac|wav|ogg)$/i.test(name)) output.push({ uri, name, size: Number(info.size || 0) });
+    }
+    return output;
+  }
+
+  async function uploadPrivateArchive() {
+    if (!isSuperAdmin) { setMessage('د خصوصي آرشیف اپلوډ یوازې ستر اډمین کولای شي.'); return; }
+    if (!auth.currentUser) { setMessage('لومړی د ستر اډمین تایید شوي حساب ته ننوزئ.'); return; }
+    if (!archiveCourseTitle.trim()) { setMessage('د خصوصي کورس نوم ولیکئ.'); return; }
+    setBusy(true); setMessage('');
+    let extractDir = '';
+    const uploadedIds = [];
+    const createdMediaIds = [];
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
+      if (picked.canceled || !picked.assets?.[0]) { setBusy(false); return; }
+      const archive = picked.assets[0];
+      if (/\.rar$/i.test(archive.name || archive.uri)) throw new Error('د RAR فایل مستقیم خلاصول په دې Android نسخه کې نه دي فعال. په WinRAR کې د ZIP بڼه وټاکئ او بیا ZIP پورته کړئ.');
+      if (!/\.zip$/i.test(archive.name || archive.uri)) throw new Error('یوازې .ZIP آرشیف منل کېږي. د WinRAR له لارې هم فایل د ZIP په بڼه جوړ کړئ.');
+      if (Number(archive.size || 0) > 500 * 1024 * 1024) throw new Error('د ZIP فایل تر ۵۰۰ MB لوی دی؛ په څو کوچنیو ZIP فایلونو یې ووېشئ.');
+      extractDir = `${FileSystem.cacheDirectory}premium-archive-${Date.now()}`;
+      await FileSystem.makeDirectoryAsync(extractDir, { intermediates: true });
+      setMessage('ZIP فایل خلاصیږي...');
+      await unzip(archive.uri, extractDir);
+      const files = await collectAudioFiles(extractDir);
+      if (!files.length) throw new Error('په ZIP کې MP3، M4A، AAC، WAV یا OGG آډیو ونه موندل شوه.');
+      if (files.length > 100) throw new Error('په یوه کورس کې تر ۱۰۰ آډیو فایلونو پورې اجازه ده؛ آرشیفونه جلا کړئ.');
+      const expandedAudioBytes = files.reduce((sum, file) => sum + Number(file.size || 0), 0);
+      if (expandedAudioBytes > 1024 * 1024 * 1024) throw new Error('د ZIP د آډیوګانو ټول حجم له ۱ GB زیات دی؛ آرشیفونه جلا کړئ.');
+      const lessons = [];
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        if (!file.size || file.size > 100 * 1024 * 1024) throw new Error(`${file.name}: هر آډیو فایل باید تر ۱۰۰ MB کم وي.`);
+        setMessage(`آډیو پورته کېږي: ${i + 1}/${files.length} — ${file.name}`);
+        const mediaId = `pm_${Date.now()}_${Math.random().toString(36).slice(2,10)}_${i}`;
+        const lessonId = `pl_${Date.now()}_${i}_${Math.random().toString(36).slice(2,7)}`;
+        const ext = (file.name.match(/\.[^.]+$/) || ['.mp3'])[0].toLowerCase();
+        const mimeType = ({'.mp3':'audio/mpeg','.m4a':'audio/mp4','.aac':'audio/aac','.wav':'audio/wav','.ogg':'audio/ogg'})[ext] || 'application/octet-stream';
+        const storagePath = `pending/${auth.currentUser.uid}/${mediaId}/${file.name.replace(/[\\/]/g,'_').slice(-100)}`;
+        const assetData = { mediaId, ownerUid: auth.currentUser.uid, itemId: lessonId, section: 'خصوصي کورسونه', folder: archiveCourseTitle.trim(), mediaType: 'audio', fileName: file.name, mimeType, size: file.size, storagePath, status: 'uploading', uploadComplete: false, isPrivate: true, isPremium: true, createdAt: new Date().toISOString(), storageProvider: 'cloudflare-r2' };
+        await setDoc(doc(db, 'mediaAssets', mediaId), assetData);
+        createdMediaIds.push(mediaId);
+        const localResponse = await fetch(file.uri);
+        if (!localResponse.ok && localResponse.status !== 0) throw new Error(`${file.name}: د موبایل فایل لوستل ناکام شول.`);
+        const blob = await localResponse.blob();
+        const token = await auth.currentUser.getIdToken();
+        const response = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(file.size) }, body: blob });
+        const result = await response.json().catch(() => ({}));
+        try { blob.close?.(); } catch (_) {}
+        if (!response.ok || result.success !== true) throw new Error(`${file.name}: ${result.error || 'R2 اپلوډ ناکام شو'}`);
+        uploadedIds.push(mediaId);
+        lessons.push({ id: lessonId, title: file.name.replace(/\.[^.]+$/, ''), audio: `${MEDIA_WORKER_URL}/media/${encodeURIComponent(mediaId)}`, audioMediaId: mediaId, mediaId, mediaType: 'audio', isPrivate: true, isPremium: true });
+      }
+      setMessage('آرشیف پورته شو؛ اوس یې خصوصي کورس ته ثبتوم...');
+      const created = await call('savePremiumArchiveCourse')({ title: archiveCourseTitle.trim(), description: archiveCourseDescription.trim(), archiveLessons: lessons, mediaIds: uploadedIds, passPercent: 70, examQuestions: [] });
+      setArchiveCourseTitle(''); setArchiveCourseDescription('');
+      await refreshCourses(); setAccessCourseId(created.data.id);
+      setMessage(`خصوصي کورس جوړ شو. ${lessons.length} آډیو درسونه په خوندي ډول پورته شول. اوس د Gmail اجازه ورکړئ.`);
+    } catch (error) {
+      for (const mediaId of createdMediaIds) {
+        try { const token = await auth.currentUser?.getIdToken?.(); if (token) await fetch(`${MEDIA_WORKER_URL}/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }); } catch (_) {}
+        try { await deleteDoc(doc(db, 'mediaAssets', mediaId)); } catch (_) {}
+      }
+      setMessage(error?.message || 'د ZIP آرشیف اپلوډ ناکام شو.');
+    } finally {
+      if (extractDir) { try { await FileSystem.deleteAsync(extractDir, { idempotent: true }); } catch (_) {} }
+      setBusy(false);
+    }
+  }
+
   const currentEnrollment = selected ? enrollments[selected.id] : null;
-  const selectedLessons = useMemo(() => selected ? (selected.lessonIds || []).map(id => publishedLessons.find(x => x.id === id)).filter(Boolean) : [], [selected, publishedLessons]);
+  const selectedLessons = useMemo(() => selected ? (Array.isArray(selected.archiveLessons) && selected.archiveLessons.length ? selected.archiveLessons : (selected.lessonIds || []).map(id => publishedLessons.find(x => x.id === id)).filter(Boolean)) : [], [selected, publishedLessons]);
   const done = currentEnrollment?.completedLessonIds || [];
   const questions = selected?.examQuestions || [];
 
@@ -134,7 +247,7 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
         <View style={s.card}><Text style={s.title}>{selected.title}</Text><Text style={s.text}>{selected.description || 'رسمي علمي کورس'}</Text><Text style={s.muted}>د بریا حد: {selected.passPercent || 70}% · درسونه: {selectedLessons.length}</Text>
           {!currentEnrollment ? <Action title="په کورس کې ثبت نام" onPress={() => enroll(selected)} disabled={!user || busy}/> : <>
             <Text style={s.progress}>بشپړ شوي درسونه: {done.length}/{selectedLessons.length}</Text>
-            {selectedLessons.map((lesson, i) => <View key={lesson.id} style={s.lesson}><View style={{flex:1}}><Text style={s.text}>{i+1}. {lesson.title || 'بې نومه درس'}</Text><Text style={s.muted}>{lesson.audio ? 'آډیو' : ''}{lesson.audio && lesson.pdf ? ' · ' : ''}{lesson.pdf ? 'PDF' : ''}</Text></View><Action small title={done.includes(lesson.id) ? 'بشپړ شو ✓' : 'درس پرانیزه'} onPress={() => onOpenLesson(lesson)} disabled={done.includes(lesson.id) || busy}/><Action small title="بشپړ مې کړ" onPress={() => completeLesson(selected, lesson.id)} disabled={done.includes(lesson.id) || busy}/></View>)}
+            {selectedLessons.map((lesson, i) => <View key={lesson.id} style={s.lesson}><View style={{flex:1}}><Text style={s.text}>{i+1}. {lesson.title || 'بې نومه درس'}</Text><Text style={s.muted}>{lesson.audio ? 'آډیو' : ''}{lesson.audio && lesson.pdf ? ' · ' : ''}{lesson.pdf ? 'PDF' : ''}</Text></View><Action small title={done.includes(lesson.id) ? 'بشپړ شو ✓' : 'درس پرانیزه'} onPress={() => onOpenLesson({ ...lesson, isPrivate: selected.isPremium === true, isPremium: selected.isPremium === true, premiumCourseId: selected.isPremium === true ? selected.id : undefined, premiumLessonId: lesson.id })} disabled={done.includes(lesson.id) || busy}/><Action small title="بشپړ مې کړ" onPress={() => completeLesson(selected, lesson.id)} disabled={done.includes(lesson.id) || busy}/></View>)}
             {done.length === selectedLessons.length && <>
               <Text style={s.title}>وروستۍ ازموینه</Text>
               {questions.map((q, i) => <View key={q.id || i} style={s.question}><Text style={s.text}>{i+1}. {q.question}</Text>{(q.options || []).map((option, j) => <TouchableOpacity key={j} style={[s.option, answers[i] === j && s.optionSelected]} onPress={() => setAnswers(old => ({...old, [i]:j}))}><Text style={s.text}>{String.fromCharCode(65+j)}. {option}</Text></TouchableOpacity>)}</View>)}
@@ -148,7 +261,9 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
         <Text style={s.section}>خپر شوي رسمي کورسونه</Text>
         {courses.map(course => <TouchableOpacity key={course.id} style={s.card} onPress={() => {setSelected(course);setAnswers({});setCertificate(null);}}><Text style={s.title}>{course.title}</Text><Text style={s.text}>{course.description || 'د کورس تفصیل نشته.'}</Text><Text style={s.muted}>{(course.lessonIds || []).length} درسونه · د بریا حد {course.passPercent || 70}% {enrollments[course.id] ? '· ثبت شوی' : ''}</Text></TouchableOpacity>)}
         {courses.length === 0 && <Text style={s.muted}>اوس مهال رسمي کورس نه دی خپور شوی.</Text>}
-        {isAdmin && <View style={s.card}><Text style={s.title}>د اډمین لپاره: نوی رسمي کورس</Text><TextInput style={s.input} placeholder="د کورس نوم" placeholderTextColor={MUTED} value={title} onChangeText={setTitle}/><TextInput style={[s.input,{minHeight:70}]} multiline placeholder="د کورس لنډ معلومات" placeholderTextColor={MUTED} value={description} onChangeText={setDescription}/><TextInput style={s.input} keyboardType="number-pad" placeholder="د بریا سلنه (لکه 70)" placeholderTextColor={MUTED} value={passPercent} onChangeText={setPassPercent}/><Text style={s.text}>له تایید شویو درسونو څخه انتخاب کړئ:</Text>{publishedLessons.map(lesson => <TouchableOpacity key={lesson.id} style={s.lesson} onPress={() => setSelectedLessonIds(old => old.includes(lesson.id) ? old.filter(x=>x!==lesson.id) : [...old,lesson.id])}><Text style={s.text}>{selectedLessonIds.includes(lesson.id) ? '☑' : '□'} {lesson.title || lesson.id}</Text></TouchableOpacity>)}<Text style={s.text}>د ازموینې پوښتنې (JSON):</Text><TextInput style={[s.input,{minHeight:150,fontFamily:'monospace'}]} multiline value={questionsJson} onChangeText={setQuestionsJson}/><Action title="کورس جوړ او خپور کړه" onPress={createCourse} disabled={busy}/></View>}
+        {isAdmin && <View style={s.card}><Text style={s.title}>د اډمین لپاره: نوی رسمي کورس</Text><TextInput style={s.input} placeholder="د کورس نوم" placeholderTextColor={MUTED} value={title} onChangeText={setTitle}/><TextInput style={[s.input,{minHeight:70}]} multiline placeholder="د کورس لنډ معلومات" placeholderTextColor={MUTED} value={description} onChangeText={setDescription}/><TextInput style={s.input} keyboardType="number-pad" placeholder="د بریا سلنه (لکه 70)" placeholderTextColor={MUTED} value={passPercent} onChangeText={setPassPercent}/>{isSuperAdmin && <TouchableOpacity style={s.lesson} onPress={() => setIsPremium(v => !v)}><Text style={s.text}>{isPremium ? '☑ خصوصي/قیمتي کورس (یوازې د ټاکل شوي Gmail لپاره)' : '□ عام کورس'}</Text></TouchableOpacity>}<Text style={s.text}>له تایید شویو درسونو څخه انتخاب کړئ:</Text>{publishedLessons.map(lesson => <TouchableOpacity key={lesson.id} style={s.lesson} onPress={() => setSelectedLessonIds(old => old.includes(lesson.id) ? old.filter(x=>x!==lesson.id) : [...old,lesson.id])}><Text style={s.text}>{selectedLessonIds.includes(lesson.id) ? '☑' : '□'} {lesson.title || lesson.id}</Text></TouchableOpacity>)}<Text style={s.text}>د ازموینې پوښتنې (JSON):</Text><TextInput style={[s.input,{minHeight:150,fontFamily:'monospace'}]} multiline value={questionsJson} onChangeText={setQuestionsJson}/><Action title="کورس جوړ او خپور کړه" onPress={createCourse} disabled={busy}/></View>}
+        {isSuperAdmin && <View style={s.card}><Text style={s.title}>د ستر اډمین لپاره: د ZIP آرشیف څخه خصوصي کورس</Text><Text style={s.muted}>یو ZIP فایل وټاکئ؛ اپلیکیشن به یې خلاص کړي او دننه MP3، M4A، AAC، WAV او OGG آډیوګانې به په جلا ډول خصوصي R2 ته پورته کړي. هر فایل تر ۱۰۰ MB پورې او په یوه ZIP کې تر ۱۰۰ آډیوګانو پورې.</Text><TextInput style={s.input} placeholder="د خصوصي کورس نوم" placeholderTextColor={MUTED} value={archiveCourseTitle} onChangeText={setArchiveCourseTitle}/><TextInput style={[s.input,{minHeight:65}]} multiline placeholder="د کورس لنډ معلومات (اختیاري)" placeholderTextColor={MUTED} value={archiveCourseDescription} onChangeText={setArchiveCourseDescription}/><Text style={s.muted}>د WinRAR .RAR فایل مستقیم نه خلاصیږي؛ په WinRAR کې یې ZIP ته واړوئ، بیا یې دلته وټاکئ.</Text><Action title="ZIP وټاکئ، خلاص او خصوصي کورس ته یې پورته کړئ" onPress={uploadPrivateArchive} disabled={busy || !archiveCourseTitle.trim()}/></View>}
+        {isSuperAdmin && <View style={s.card}><Text style={s.title}>د ستر اډمین لپاره: د خصوصي کورس د اورېدو اجازې</Text><Text style={s.muted}>یوازې تایید شوي ایمیل حسابونه ټاکل کېدای شي. هر ځل د آډیو له پیل سره یو اورېدنه حسابېږي.</Text>{courses.filter(c => c.isPremium).map(c => <TouchableOpacity key={c.id} style={[s.lesson, accessCourseId === c.id && {backgroundColor:'#35583E'}]} onPress={() => {setAccessCourseId(c.id);loadAccessRows(c.id);}}><Text style={s.text}>{accessCourseId === c.id ? '● ' : '○ '}{c.title}</Text></TouchableOpacity>)}<TextInput style={s.input} autoCapitalize="none" keyboardType="email-address" placeholder="د زده‌کوونکي Gmail" placeholderTextColor={MUTED} value={accessEmail} onChangeText={setAccessEmail}/><Text style={s.text}>د اورېدو اجازه وټاکئ:</Text><View style={{flexDirection:"row-reverse",flexWrap:"wrap",gap:7}}>{["1","2","3","5","10","unlimited"].map(value => <TouchableOpacity key={value} onPress={() => setAccessLimit(value)} style={[s.action,{paddingVertical:8,paddingHorizontal:13,backgroundColor:accessLimit===value?"#8A6A2E":"#3D704D"}]}><Text style={s.actionText}>{value==="unlimited"?"نامحدود":`${value} ځله`}</Text></TouchableOpacity>)}</View><TextInput style={s.input} placeholder="د ختمېدو نېټه اختیاري: 2027-12-31" placeholderTextColor={MUTED} value={accessExpiry} onChangeText={setAccessExpiry}/><Action title="Gmail ته اجازه ورکړه" onPress={grantPremiumAccess} disabled={busy || !accessCourseId}/>{accessRows.map(row => <View key={row.uid} style={s.lesson}><View style={{flex:1}}><Text style={s.text}>{row.email}</Text><Text style={s.muted}>اورېدلي: {row.play_count} · اجازه: {row.max_plays === -1 ? 'نامحدود' : row.max_plays} · {row.active ? 'فعاله' : 'لغوه شوې'}</Text><Text style={s.muted}>پاتې: {row.max_plays === -1 ? 'نامحدود' : Math.max(0,row.max_plays-row.play_count)} · ختمېدل: {row.expires_at ? new Date(row.expires_at).toLocaleDateString() : 'نه لري'}</Text></View><View><Action small title="موده وغځوه" onPress={() => extendPremiumAccess(row.uid)} disabled={busy}/>{row.active ? <Action small title="لغوه" onPress={() => revokePremiumAccess(row.uid)} disabled={busy}/> : null}</View></View>)}{accessHistory.length ? <><Text style={s.title}>د اورېدو وروستۍ تاریخچه</Text>{accessHistory.slice(0,15).map((entry,index) => <Text key={`${entry.played_at}-${index}`} style={s.muted}>{entry.email} · {entry.lesson_id} · {new Date(entry.played_at).toLocaleString()}</Text>)}</> : <Text style={s.muted}>د دې کورس د اورېدو تاریخچه لا نشته.</Text>}</View>}
       </>}
     </ScrollView>
     {busy && <View style={s.busy}><ActivityIndicator color={GOLD}/></View>}

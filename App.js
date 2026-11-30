@@ -16,12 +16,14 @@ import {
   Platform,
   ActivityIndicator,
   BackHandler,
-  KeyboardAvoidingView
+  KeyboardAvoidingView,
+  NativeModules
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
+import ScholarQA from './ScholarQA';
 
 import * as DocumentPicker from 'expo-document-picker';
 import * as Sharing from 'expo-sharing';
@@ -677,6 +679,28 @@ export default function App() {
   const audioSoundRef = useRef(null);
   const audioQueueRef = useRef([]);
   const audioItemRef = useRef(null);
+
+  // د سکرین‌شاټ او عادي سکرین‌ریکارډ مخنیوی یوازې د نښه شویو خصوصي/قیمتي موادو پر مهال.
+  useEffect(() => {
+    const activeItem = screen === 'audioPlayer' ? audioItemRef.current : selectedItem;
+    const isPrivateLesson = !!(
+      activeItem?.isPrivate === true ||
+      activeItem?.isPremium === true ||
+      activeItem?.premiumOnly === true ||
+      activeItem?.accessType === 'private' ||
+      activeItem?.visibility === 'private' ||
+      activeItem?.courseAccess === 'private'
+    );
+    const protectedScreen = ['itemDetails', 'audioPlayer', 'pdfReader'].includes(screen);
+    const shouldProtect = Platform.OS === 'android' && protectedScreen && isPrivateLesson;
+    const security = NativeModules?.PremiumScreenSecurity;
+    if (security?.setSecureMode) {
+      security.setSecureMode(shouldProtect).catch(() => {});
+    }
+    return () => {
+      if (security?.setSecureMode) security.setSecureMode(false).catch(() => {});
+    };
+  }, [screen, selectedItem]);
   const audioStartAtRef = useRef(null);
   const lastProgressSaveRef = useRef(0);
   const pendingAudioSeekRef = useRef(null);
@@ -1277,6 +1301,7 @@ export default function App() {
     const audioTracks = [];
     const attachments = [];
     const coverFiles = [];
+    const linkedSharedResources = [];
     let pdfFile = null;
     let pdfCoverFile = null;
     const pendingId = `${auth.currentUser.uid}_${itemId}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1305,8 +1330,42 @@ export default function App() {
         pdfCoverFile = await uploadLocalMediaFile({ uri: item.pdfCoverUri, name: `${item.pdfName || item.title || 'pdf'}-cover.jpg`, mimeType: 'image/jpeg' }, 'cover', itemId, section, folder);
         coverFiles.push(pdfCoverFile);
       }
+      // د ګډ کتابتون ټاکل شوې سرچینې هم د همدې درس له فایلونو سره R2 ته پورته کېږي؛
+      // یوازې ID نه لېږو، ځکه د نورو کاروونکو موبایلونو کې محلي URI نه وي.
+      for (const resourceId of (item.sharedResourceIds || [])) {
+        const resource = sharedResources.find(row => String(row.id) === String(resourceId));
+        if (!resource) throw new Error(`د ګډ کتابتون سرچینه ونه موندل شوه: ${resourceId}`);
+        const setting = item.sharedResourceSettings?.[resourceId] || {};
+        const displayTitle = String(setting.displayTitle || resource.title || resource.originalName || 'علمي فایل').trim();
+        const mediaType = resource.kind === 'audio' ? 'audio' : (resource.kind === 'pdf' ? 'pdf' : 'attachment');
+        const uploaded = await uploadLocalMediaFile({
+          ...resource,
+          name: displayTitle || resource.name || resource.originalName,
+          originalName: resource.originalName || resource.name,
+          mimeType: resource.mimeType || (resource.kind === 'audio' ? 'audio/mpeg' : (resource.kind === 'pdf' ? 'application/pdf' : 'application/octet-stream'))
+        }, mediaType, itemId, section, folder);
+        linkedSharedResources.push({
+          id: resource.id,
+          title: displayTitle,
+          kind: resource.kind,
+          section: item.section || section,
+          folder: item.folder || folder,
+          subfolder: resource.subfolder || '',
+          uri: uploaded.uri,
+          mediaId: uploaded.mediaId || '',
+          storagePath: uploaded.storagePath || '',
+          reviewStatus: uploaded.reviewStatus || '',
+          audioStartSeconds: setting.audioStartSeconds ?? null,
+          audioEndSeconds: setting.audioEndSeconds ?? null,
+          pdfPage: setting.pdfPage ?? null,
+          pdfEndPage: setting.pdfEndPage ?? null,
+          size: uploaded.size || resource.size || 0,
+          mimeType: uploaded.mimeType || resource.mimeType || ''
+        });
+      }
       // یوازې نوي Pending فایلونه د بیاکتنې له پرېکړې سره تړل کېږي؛ مخکې تایید شوي فایلونه نه حذفېږي.
-      const allFiles = [...audioTracks, ...attachments, ...(pdfFile ? [pdfFile] : []), ...coverFiles];
+      const allFiles = [...audioTracks, ...attachments, ...(pdfFile ? [pdfFile] : []), ...coverFiles,
+        ...linkedSharedResources.filter(file => file.mediaId)];
       const mediaIds = [...new Set(allFiles.filter(file => file?.mediaId && file?.storagePath && file?.reviewStatus === 'pending').map(file => file.mediaId))];
       if (mediaIds.length > 50) throw new Error('په یوه درس کې تر ۵۰ ډېر فایلونه مه پورته کوئ؛ درسونه په څو برخو ووېشئ.');
       if (cloudflareRole === 'uploader' && mediaIds.length === 0) {
@@ -1323,6 +1382,10 @@ export default function App() {
         pdfCoverUri: pdfCoverFile?.storagePath || item.pdfCoverUri || '',
         pdfCoverMediaId: pdfCoverFile?.mediaId || item.pdfCoverMediaId || '',
         mediaIds,
+        linkedSharedResources: linkedSharedResources.map(file => ({
+          ...file,
+          uri: file.reviewStatus === 'pending' && file.storagePath ? file.storagePath : file.uri
+        })),
         cloudReviewStatus: 'pending'
       };
       await setDoc(doc(db, 'pendingLessons', pendingId), {
@@ -1332,10 +1395,11 @@ export default function App() {
       if (isReviewer) await loadPendingLessons();
       setCloudflareStatus(`«${item.title || 'نوی درس'}» د تایید په تمه آنلاین ثبت شو.`);
       // په همدې موبایل کې اصلي محلي فایلونه ساتل کېږي؛ عام URL د تایید وروسته راځي.
-      return { ...item, audioTracks, attachments, mediaIds, pdfCoverMediaId: pdfCoverFile?.mediaId || item.pdfCoverMediaId || '', pdfCoverStoragePath: pdfCoverFile?.storagePath || item.pdfCoverStoragePath || '', cloudReviewStatus: 'pending' };
+      return { ...item, audioTracks, attachments, linkedSharedResources, mediaIds, pdfCoverMediaId: pdfCoverFile?.mediaId || item.pdfCoverMediaId || '', pdfCoverStoragePath: pdfCoverFile?.storagePath || item.pdfCoverStoragePath || '', cloudReviewStatus: 'pending' };
     } catch (error) {
       // که د یوه فایل یا د pending metadata ثبت ناکام شي، د همدې درس نیمګړي اپلوډونه پاکېږي.
-      const uploaded = [...audioTracks, ...attachments, ...(pdfFile ? [pdfFile] : []), ...coverFiles].filter(file => file?.mediaId && file?.storagePath && file?.reviewStatus === 'pending');
+      const uploaded = [...audioTracks, ...attachments, ...(pdfFile ? [pdfFile] : []), ...coverFiles,
+        ...linkedSharedResources].filter(file => file?.mediaId && file?.storagePath && file?.reviewStatus === 'pending');
       for (const file of uploaded) {
         try {
           const token = await auth.currentUser.getIdToken();
@@ -3134,7 +3198,10 @@ export default function App() {
       if (Number.isNaN(audioStartSeconds) || Number.isNaN(audioEndSeconds) || (audioStartSeconds != null && audioEndSeconds != null && audioEndSeconds <= audioStartSeconds)) { Alert.alert('ناسم آډیو وخت', `د «${resource?.title || 'فایل'}» د پیل او پای وختونه سم وټاکئ؛ پای باید له پیل وروسته وي.`); return; }
       if (pdfPageRaw && (!Number.isInteger(pdfPage) || pdfPage < 1)) { Alert.alert('ناسم PDF مخ', `د «${resource?.title || 'فایل'}» د PDF مخ مثبته شمېره ولیکئ.`); return; }
       if (pdfEndPageRaw && (!Number.isInteger(pdfEndPage) || pdfEndPage < 1 || (pdfPage != null && pdfEndPage < pdfPage))) { Alert.alert('ناسم PDF مخ', `د «${resource?.title || 'فایل'}» پای مخ باید د پیل له مخ سره برابر یا ترې وروسته وي.`); return; }
-      parsedSharedResourceSettings[resourceId] = { audioStartSeconds, audioEndSeconds, pdfPage, pdfEndPage };
+      parsedSharedResourceSettings[resourceId] = {
+        audioStartSeconds, audioEndSeconds, pdfPage, pdfEndPage,
+        displayTitle: String(setting.displayTitle || '').trim()
+      };
     }
 
     if (screen === 'arabicBookEditor') {
@@ -3515,6 +3582,7 @@ export default function App() {
     };
     const visit = (item, parentTitle = '') => {
       if (!item || typeof item !== 'object') return;
+      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private') return;
       const title = item.title || item.name || parentTitle || 'درس';
       const tracks = Array.isArray(item.audioTracks) ? item.audioTracks : [];
       if (tracks.length) tracks.forEach((track, index) => add(track.uri || track.downloadUrl || (track.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : ''), track.name || `${title} - آډیو ${index + 1}.mp3`, track.mimeType || 'audio/mpeg'));
@@ -3556,6 +3624,7 @@ export default function App() {
     const seen = new Set();
     const visit = (item, parentTitle = '') => {
       if (!item || typeof item !== 'object') return;
+      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private') return;
       const title = item.title || item.name || parentTitle || 'بې نومه درس';
       const key = item.id || `${title}|${item.section || ''}|${item.folder || ''}|${item.chapterTitle || ''}`;
       if (!seen.has(key) && (item.id || item.title || item.description || item.content || item.audio || item.pdf || item.audioTracks?.length)) {
@@ -3650,6 +3719,15 @@ export default function App() {
       return;
     }
     try {
+      if (item?.isPremium === true && item?.premiumCourseId) {
+        const mediaMatch = String(item.audio).match(/\/media\/([^/?#]+)/);
+        const mediaId = item.audioMediaId || item.mediaId || (mediaMatch ? decodeURIComponent(mediaMatch[1]) : '');
+        const lessonId = item.premiumLessonId || item.lessonId || String(item.id || '').split('::')[0];
+        const access = await startPremiumPlayback({ courseId: item.premiumCourseId, lessonId, mediaId });
+        if (!access?.ticket) throw new Error('د خصوصي آډیو د امنیتي ټکټ جوړول ناکام شول.');
+        const separator = String(item.audio).includes('?') ? '&' : '?';
+        item = { ...item, audio: `${item.audio}${separator}ticket=${encodeURIComponent(access.ticket)}`, premiumSession: true };
+      }
       if (audioSoundRef.current) {
         try { audioSoundRef.current.pause(); audioSoundRef.current.clearLockScreenControls(); audioSoundRef.current.remove(); } catch (error) {}
         audioSoundRef.current = null;
@@ -3675,11 +3753,13 @@ export default function App() {
       });
       if (endAt != null && (!Number.isFinite(endAt) || endAt <= startAt)) { Alert.alert('ناسم وخت', 'د آډیو پای وخت باید د پیل له وخت څخه وروسته وي.'); return; }
       pendingAudioSeekRef.current = startAt;
-      const offlineUri = await getOfflineMediaUri(item.audio);
+      const offlineUri = item?.isPremium === true ? null : await getOfflineMediaUri(item.audio);
       const offlineCoverUri = await getOfflineMediaUri(`${item.audio}::cover`);
       if (offlineCoverUri) item = { ...item, audioCoverUri: offlineCoverUri };
       audioItemRef.current = item;
-      const player = createAudioPlayer(offlineUri || item.audio, { updateInterval: 500, downloadFirst: false });
+      const premiumHeaders = item?.premiumSession ? await getMediaAuthHeaders() : undefined;
+      const audioSource = premiumHeaders ? { uri: item.audio, headers: premiumHeaders } : (offlineUri || item.audio);
+      const player = createAudioPlayer(audioSource, { updateInterval: 500, downloadFirst: false });
       audioSoundRef.current = player;
       player.addListener('playbackStatusUpdate', status => {
         if (!status.isLoaded) return;
@@ -4292,10 +4372,38 @@ export default function App() {
       setPrayerTimes(result);
       setPrayerDate(new Date());
 
+      // د ورځې محاسبه په موبایل کې ساتل کېږي؛ د بیا ښودلو لپاره انټرنېټ ته اړتیا نشته.
+      const now = new Date();
+      const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      AsyncStorage.setItem('mirath_prayer_cache_v1', JSON.stringify({
+        dateKey,
+        latitude,
+        longitude,
+        calculationMethod: settings.calculationMethod || 'Karachi',
+        madhab: settings.madhab || 'Hanafi',
+        times: Object.fromEntries(Object.entries(result).map(([key, value]) => [key, value.toISOString()]))
+      })).catch(() => {});
+
       return result;
 
     } catch (error) {
-      Alert.alert('ستونزه', 'د لمانځه وختونه محاسبه نه شول.');
+      // که د محاسبې پر مهال ستونزه وي، د همدې ورځې خوندي شوي وختونه وکاروه.
+      try {
+        const raw = await AsyncStorage.getItem('mirath_prayer_cache_v1');
+        const cached = raw ? JSON.parse(raw) : null;
+        const now = new Date();
+        const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+        if (cached?.dateKey === dateKey &&
+            cached?.latitude === latitude && cached?.longitude === longitude &&
+            cached?.calculationMethod === (settings.calculationMethod || 'Karachi') &&
+            cached?.madhab === (settings.madhab || 'Hanafi')) {
+          const restored = Object.fromEntries(Object.entries(cached.times || {}).map(([key, value]) => [key, new Date(value)]));
+          setPrayerTimes(restored);
+          setPrayerDate(now);
+          return restored;
+        }
+      } catch (cacheError) {}
+      Alert.alert('ستونزه', 'د لمانځه وختونه محاسبه نه شول. خپل خوندي شوی موقعیت او د محاسبې طریقه وګورئ.');
       return null;
     }
   }
@@ -4327,22 +4435,14 @@ export default function App() {
       const latitude = location.coords.latitude;
       const longitude = location.coords.longitude;
 
-      const address = await Location.reverseGeocodeAsync({
-        latitude,
-        longitude
-      });
+      // د ښار نوم یوازې د ښودلو لپاره دی؛ که انټرنېټ نه وي، هم موقعیت خوندي کېږي.
+      let cityName = settings.city || 'خوندي شوی موقعیت';
+      try {
+        const address = await Location.reverseGeocodeAsync({ latitude, longitude });
+        cityName = address?.[0]?.city || address?.[0]?.district || address?.[0]?.region || cityName;
+      } catch (geocodeError) {}
 
-      const cityName =
-        address?.[0]?.city ||
-        address?.[0]?.district ||
-        address?.[0]?.region ||
-        '';
-
-      await updateSettings({
-        latitude,
-        longitude,
-        city: cityName
-      });
+      await updateSettings({ latitude, longitude, city: cityName });
 
       await calculatePrayerTimes(
         latitude,
@@ -6722,21 +6822,9 @@ export default function App() {
                   <Text style={styles.headerOrnament}>✦ ۞ ✦</Text>
                 </View>
               </View>
-              <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
-                <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ ټول درسونه په یوه ZIP فایل کې ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial), 'Mirath-Islam-All-Lessons')} />
-              </View>
-
-              {/* د لمانځه وختونه او لټون */}
+              {/* د لمانځه وختونه؛ د پلټون او ZIP ډاونلوډ جلا چوکاټونه لري */}
               <View style={[styles.prayerCard, { backgroundColor: homeDesign.prayerBackground }]}>
-                <View style={styles.prayerSearchRow}>
-                  <TouchableOpacity
-                    style={styles.homeSearchButton}
-                    onPress={() => setScreen('search')}
-                    activeOpacity={0.8}
-                  >
-                    <Ionicons name="search-outline" size={19} color={COLORS.gold} />
-                    <Text style={styles.homeSearchPlaceholder}>{t("پلټون...")}</Text>
-                  </TouchableOpacity>
+                <View style={[styles.prayerSearchRow, { justifyContent: 'center' }]}>
                   <TouchableOpacity
                     style={styles.prayerHeadingButton}
                     onPress={() => setScreen('prayer')}
@@ -6772,6 +6860,29 @@ export default function App() {
                     {locationLoading ? <ActivityIndicator color={COLORS.gold} /> : <Text style={[styles.homePrayerRefreshText, { fontSize: 10 }]} numberOfLines={1}>{settings.city || t('خپل موقعیت وټاکئ')} · ⟳ {t('وختونه تازه کړئ')}</Text>}
                   </TouchableOpacity>
                 </View>
+              </View>
+
+              {/* پلټون او د ټولو درسونو ZIP ډاونلوډ؛ په یوه کرښه کې دوه مربع چوکاټونه */}
+              <View style={styles.homeUtilityCardsRow}>
+                <TouchableOpacity
+                  style={styles.homeUtilityCard}
+                  onPress={() => setScreen('search')}
+                  activeOpacity={0.82}
+                >
+                  <Ionicons name="search-outline" size={27} color={COLORS.gold} />
+                  <Text style={styles.homeUtilityCardTitle}>{t("پلټون...")}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.homeUtilityCard, bulkDownloadBusy && { opacity: 0.75 }]}
+                  onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial), 'Mirath-Islam-All-Lessons')}
+                  activeOpacity={0.82}
+                  disabled={bulkDownloadBusy}
+                >
+                  {bulkDownloadBusy ? <ActivityIndicator color={COLORS.gold} /> : <Ionicons name="download-outline" size={27} color={COLORS.gold} />}
+                  <Text style={styles.homeUtilityCardTitle} numberOfLines={2}>
+                    {bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : 'د ټولو درسونو ZIP ډاونلوډ'}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* اته عمومي علمي فولډرونه؛ پخوانۍ ۱۶ برخې دننه مدغم دي */}
@@ -6825,7 +6936,7 @@ export default function App() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={homeFolderCardStyle('shortcut_1', styles.homeShortcutCard)}
-                  onPress={() => openSection('فتاوی او معاصرې مسئلې')}
+                  onPress={() => setScreen('scholarQA')}
                   activeOpacity={0.82}
                 >
                   <Ionicons name={homeDesign.homeIcons?.shortcut_1 || "help-circle-outline"} color={getHomeFolderDesign('shortcut_1').folderIconColor} size={getHomeFolderDesign('shortcut_1').iconSize} />
@@ -7859,6 +7970,7 @@ export default function App() {
                   <View style={{ flex: 1, marginRight: 8 }}><Text style={{ color: COLORS.white, textAlign: 'right' }}>{resource.title}</Text><Text style={styles.smallMuted}>{resource.section}{resource.folder ? ` · ${resource.folder}` : ''}{resource.subfolder ? ` · ${resource.subfolder}` : ''} · {resource.kind === 'audio' ? 'آډیو' : resource.kind === 'pdf' ? 'PDF' : 'فایل'}</Text></View>
                 </TouchableOpacity>
                 {formSharedResourceIds.includes(resource.id) && <View style={{ marginTop: 7, paddingHorizontal: 8 }}>
+                  <Field textColor={settings.textColor} label="په دې درس کې د فایل ښکاره نوم" value={formSharedResourceSettings[resource.id]?.displayTitle ?? resource.title} onChangeText={value => updateSharedResourceSetting(resource.id, 'displayTitle', value)} placeholder={resource.title} />
                   {resource.kind === 'audio' && <><SecondsPicker label="د آډیو پیل" value={formSharedResourceSettings[resource.id]?.audioStartSeconds ?? ''} onChange={value => updateSharedResourceSetting(resource.id, 'audioStartSeconds', value)} maximum={Math.max(0, Number(resource.durationSeconds || 86400))} /><SecondsPicker label="د آډیو پای (اختیاري)" value={formSharedResourceSettings[resource.id]?.audioEndSeconds ?? ''} onChange={value => updateSharedResourceSetting(resource.id, 'audioEndSeconds', value)} maximum={Math.max(0, Number(resource.durationSeconds || 86400))} /><GoldButton title="▶ ټاکل شوې برخه ازمایښتي واوره" secondary onPress={() => previewSharedAudio(resource, formSharedResourceSettings[resource.id] || {}, editingGlobalItemId || 'new-lesson-preview', formScholar)} /></>}
                   {resource.kind === 'pdf' && <><Field textColor={settings.textColor} label="د PDF د پیل مخ" value={formSharedResourceSettings[resource.id]?.pdfPage != null ? String(formSharedResourceSettings[resource.id].pdfPage) : ''} onChangeText={value => updateSharedResourceSetting(resource.id, 'pdfPage', value)} placeholder="لکه 25" keyboardType="number-pad" /><Field textColor={settings.textColor} label="د PDF د پای مخ (اختیاري)" value={formSharedResourceSettings[resource.id]?.pdfEndPage != null ? String(formSharedResourceSettings[resource.id].pdfEndPage) : ''} onChangeText={value => updateSharedResourceSetting(resource.id, 'pdfEndPage', value)} placeholder="لکه 40" keyboardType="number-pad" /></>}
                 </View>}
@@ -7934,13 +8046,30 @@ export default function App() {
               );
             })() : null}
 
-            {(selectedItem?.sharedResourceIds || []).length > 0 ? <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ګډ کتابتون تړلې سرچینې</Text>
-              {(selectedItem.sharedResourceIds || []).map(id => {
-                const resource = sharedResources.find(row => row.id === id);
-                if (!resource) return <Text key={id} style={styles.smallMuted}>یوه تړلې سرچینه په کتابتون کې نه موندل کېږي.</Text>;
-                const setting = selectedItem.sharedResourceSettings?.[id] || {}; return <View key={id} style={{ marginBottom: 9 }}><Text style={{ color: COLORS.white, textAlign: 'right' }}>{resource.title} · {resource.section}{resource.folder ? ` · ${resource.folder}` : ''}{resource.subfolder ? ` · ${resource.subfolder}` : ''}</Text><GoldButton title={resource.kind === 'audio' ? `▶ دا آډیو واوره${setting.audioStartSeconds != null ? ` له ${setting.audioStartSeconds} ثانیو` : ''}` : resource.kind === 'pdf' ? `▤ دا PDF ولوله${setting.pdfPage ? ` – مخ ${setting.pdfPage}${setting.pdfEndPage ? ` تر ${setting.pdfEndPage}` : ''}` : ''}` : 'فایل شریک کړه'} secondary onPress={() => resource.kind === 'audio' ? startAudio({ id: `${selectedItem.id}::${resource.id}`, progressKey: `${selectedItem.id}::${resource.id}`, title: resource.title, audio: resource.uri, section: resource.section, scholar: selectedItem.scholar || '', audioStartSeconds: setting.audioStartSeconds, audioEndSeconds: setting.audioEndSeconds, stopAfterTrack: true }, Number(setting.audioStartSeconds || 0) * 1000) : resource.kind === 'pdf' ? openPdf({ id: `${selectedItem.id}::${resource.id}`, title: resource.title, pdf: resource.uri, pdfPageStart: setting.pdfPage != null && setting.pdfPage !== '' ? Number(setting.pdfPage) : 1, pdfPageEnd: setting.pdfEndPage != null && setting.pdfEndPage !== '' ? Number(setting.pdfEndPage) : null }, setting.pdfPage || 1) : shareFile(resource.uri, '*/*')} /></View>;
-              })}
+            {((selectedItem?.linkedSharedResources || []).length > 0 || (selectedItem?.sharedResourceIds || []).length > 0) ? <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې درس اړوند فایلونه</Text>
+              {(selectedItem.linkedSharedResources || []).length > 0
+                ? selectedItem.linkedSharedResources.map((resource, index) => {
+                    const setting = selectedItem.sharedResourceSettings?.[resource.id] || resource;
+                    const title = resource.title || 'علمي فایل';
+                    return <View key={`${resource.id || index}`} style={{ marginBottom: 9 }}>
+                      <Text style={{ color: COLORS.white, textAlign: 'right' }}>{title}</Text>
+                      <GoldButton title={resource.kind === 'audio' ? `▶ آډیو واوره${setting.audioStartSeconds != null ? ` له ${setting.audioStartSeconds} ثانیو` : ''}` : resource.kind === 'pdf' ? `▤ PDF ولوله${setting.pdfPage ? ` – مخ ${setting.pdfPage}${setting.pdfEndPage ? ` تر ${setting.pdfEndPage}` : ''}` : ''}` : 'فایل شریک کړه'} secondary onPress={() => resource.kind === 'audio'
+                        ? startAudio({ id: `${selectedItem.id}::${resource.id}`, progressKey: `${selectedItem.id}::${resource.id}`, title, audio: resource.uri, section: selectedItem.section, scholar: selectedItem.scholar || '', audioStartSeconds: setting.audioStartSeconds, audioEndSeconds: setting.audioEndSeconds, stopAfterTrack: true }, Number(setting.audioStartSeconds || 0) * 1000)
+                        : resource.kind === 'pdf'
+                          ? openPdf({ id: `${selectedItem.id}::${resource.id}`, title, pdf: resource.uri, pdfPageStart: setting.pdfPage != null && setting.pdfPage !== '' ? Number(setting.pdfPage) : 1, pdfPageEnd: setting.pdfEndPage != null && setting.pdfEndPage !== '' ? Number(setting.pdfEndPage) : null }, setting.pdfPage || 1)
+                          : shareFile(resource.uri, resource.mimeType || '*/*')} />
+                    </View>;
+                  })
+                : (selectedItem.sharedResourceIds || []).map(id => {
+                    const resource = sharedResources.find(row => row.id === id);
+                    if (!resource) return <Text key={id} style={styles.smallMuted}>دا پخوانی تړلی فایل لا د دې موبایل په ګډ کتابتون کې نه موندل کېږي؛ اډمین دې درس بیا ثبت او تایید کړي.</Text>;
+                    const setting = selectedItem.sharedResourceSettings?.[id] || {};
+                    return <View key={id} style={{ marginBottom: 9 }}>
+                      <Text style={{ color: COLORS.white, textAlign: 'right' }}>{setting.displayTitle || resource.title}</Text>
+                      <GoldButton title={resource.kind === 'audio' ? '▶ آډیو واوره' : resource.kind === 'pdf' ? '▤ PDF ولوله' : 'فایل شریک کړه'} secondary onPress={() => resource.kind === 'audio' ? startAudio({ id: resource.id, title: setting.displayTitle || resource.title, audio: resource.uri, section: selectedItem.section, scholar: selectedItem.scholar || '', audioStartSeconds: setting.audioStartSeconds, audioEndSeconds: setting.audioEndSeconds, stopAfterTrack: true }, Number(setting.audioStartSeconds || 0) * 1000) : resource.kind === 'pdf' ? openPdf({ id: resource.id, title: setting.displayTitle || resource.title, pdf: resource.uri }, setting.pdfPage || 1) : shareFile(resource.uri, '*/*')} />
+                    </View>;
+                  })}
             </View> : null}
 
             {selectedItem?.resourceType === 'quran' ? (
@@ -9506,6 +9635,10 @@ export default function App() {
           </ScrollView>
         )}
 
+        {screen === 'scholarQA' && (
+          <ScholarQA user={cloudflareUser} role={cloudflareRole} onBack={goBack} />
+        )}
+
         {screen === 'formalLearning' && (
           <FormalLearning
             user={cloudflareUser}
@@ -10158,6 +10291,39 @@ const styles = StyleSheet.create({
   homeSectionHeadingLine: {
     color: COLORS.border,
     fontSize: 12
+  },
+
+  homeUtilityCardsRow: {
+    flexDirection: 'row-reverse',
+    justifyContent: 'space-between',
+    alignItems: 'stretch',
+    paddingHorizontal: 12,
+    paddingTop: 7,
+    paddingBottom: 5,
+    gap: 10
+  },
+
+  homeUtilityCard: {
+    width: '48%',
+    aspectRatio: 1,
+    minHeight: 76,
+    maxHeight: 112,
+    backgroundColor: '#105239',
+    borderWidth: 1.5,
+    borderColor: COLORS.gold,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 8,
+    gap: 6,
+    elevation: 3
+  },
+
+  homeUtilityCardTitle: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: 'bold',
+    textAlign: 'center'
   },
 
   homeCategoriesGrid: {

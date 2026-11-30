@@ -110,3 +110,7 @@ export function onSnapshot(ref, next, error) {
 }
 export function getFunctions(){ return { __cloudflare:true }; }
 export function httpsCallable(_functions,name){ return async data => ({data:await api(`/v1/call/${encodeURIComponent(name)}`,{method:'POST',body:JSON.stringify(data||{})})}); }
+
+// Starts one server-authorized premium listening session; quota is enforced by Cloudflare D1.
+export async function startPremiumPlayback(data) { await loadSession(); return api('/v1/call/startPremiumPlayback', { method:'POST', body:JSON.stringify(data || {}) }); }
+export async function getMediaAuthHeaders() { await loadSession(); return token ? { Authorization: `Bearer ${token}` } : {}; }
