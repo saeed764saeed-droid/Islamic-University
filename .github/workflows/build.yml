@@ -14,7 +14,7 @@ jobs:
         with:
           node-version: 22
       - name: Install dependencies
-        run: npm install
+        run: npm ci
       - name: Install EAS CLI
         run: npm install --global eas-cli
       - name: Build Android APK
