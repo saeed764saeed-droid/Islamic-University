@@ -633,6 +633,9 @@ export default function App() {
   const [books, setBooks] = useState({});
   const [notes, setNotes] = useState([]);
   const [globalItems, setGlobalItems] = useState([]);
+  const [deletedLessons, setDeletedLessons] = useState([]);
+  const [deletedLessonsBusy, setDeletedLessonsBusy] = useState(false);
+  const [offlineLibraryRows, setOfflineLibraryRows] = useState([]);
   const [reminders, setReminders] = useState([]);
   // د بیانونو، اذکارو او دعاوو د تقسیم اوقات لپاره جلا فورم
   const [scheduleTitle, setScheduleTitle] = useState('');
@@ -1422,11 +1425,13 @@ export default function App() {
       const syncMap = rawSync ? JSON.parse(rawSync) : {};
       const lastSync = Number(syncMap[scopeKey] || 0);
       // د هر فولډر معلومات محلي cache کېږي؛ بې ضرورته د ټول کتابتون لوستل نه کېږي.
-      if (!force && Date.now() - lastSync < 5 * 60 * 1000) return;
-      const snapshot = await getDocs(query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey)));
-      const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id);
-      if (incoming.length) {
-        const latest = [...globalItems];
+      if (!force && Date.now() - lastSync < 30 * 1000) return;
+      const snapshot = await getDocs(query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey), where('status', '==', 'approved')));
+      const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id).sort((a, b) => (Number(a.sortOrder ?? Number.MAX_SAFE_INTEGER) - Number(b.sortOrder ?? Number.MAX_SAFE_INTEGER))).map(item => ({ ...item, cloudReviewStatus: 'approved' }));
+      {
+        const incomingIds = new Set(incoming.map(item => String(item.id)));
+        const removed = [...globalItems].filter(row => row?.cloudReviewStatus === 'approved' && row.section === section && row.folder === folder && String(row.folderParent || '') === String(selectedFolderParent || '') && !incomingIds.has(String(row.id)));
+        const latest = [...globalItems].filter(row => !removed.includes(row));
         const indexById = new Map();
         latest.forEach((row, index) => {
           if (row?.id !== undefined && row?.id !== null) indexById.set(String(row.id), index);
@@ -1449,6 +1454,7 @@ export default function App() {
         const merged = [...additions.reverse(), ...latest];
         setGlobalItems(merged);
         await saveData(STORAGE.global, merged);
+        if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
       syncMap[scopeKey] = Date.now();
       await AsyncStorage.setItem('published_scope_sync_v1', JSON.stringify(syncMap));
@@ -1485,12 +1491,19 @@ export default function App() {
         const snapshot = await getDocs(query(...constraints));
         incoming.push(...snapshot.docs
           .map(row => row.data()?.item)
-          .filter(item => item && item.id !== undefined && item.id !== null));
+          .filter(item => item && item.id !== undefined && item.id !== null).map(item => ({ ...item, cloudReviewStatus: 'approved' })));
         if (snapshot.docs.length < 500) break;
         cursor = snapshot.docs[snapshot.docs.length - 1];
       }
-      if (incoming.length) {
-        const latest = Array.isArray(localItems) ? [...localItems] : [];
+      incoming.sort((a, b) => {
+        const ao = Number.isFinite(Number(a.sortOrder)) ? Number(a.sortOrder) : Number.MAX_SAFE_INTEGER;
+        const bo = Number.isFinite(Number(b.sortOrder)) ? Number(b.sortOrder) : Number.MAX_SAFE_INTEGER;
+        return ao - bo;
+      });
+      {
+        const incomingIds = new Set(incoming.map(item => String(item.id)));
+        const removed = (Array.isArray(localItems) ? [...localItems] : []).filter(row => row?.cloudReviewStatus === 'approved' && !incomingIds.has(String(row.id)));
+        const latest = (Array.isArray(localItems) ? [...localItems] : []).filter(row => !removed.includes(row));
         const indexById = new Map();
         latest.forEach((row, index) => {
           if (row?.id !== undefined && row?.id !== null) indexById.set(String(row.id), index);
@@ -1513,6 +1526,7 @@ export default function App() {
         const merged = [...additions.reverse(), ...latest];
         setGlobalItems(merged);
         await AsyncStorage.setItem(STORAGE.global, JSON.stringify(merged));
+        if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
       await AsyncStorage.setItem('published_all_sync_v1', String(Date.now()));
       console.log(`Public library sync completed: ${incoming.length} approved lessons`);
@@ -1526,6 +1540,10 @@ export default function App() {
   useEffect(() => {
     if (!loading) syncAllPublishedLessons();
   }, [loading]);
+
+  useEffect(() => {
+    if (!loading && screen === 'allLessons') syncAllPublishedLessons(true);
+  }, [loading, screen]);
 
   useEffect(() => {
     if (!loading && ['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) {
@@ -3401,18 +3419,44 @@ export default function App() {
 
   async function deleteGlobalItem(id) {
     if (!requireCloudflarePermission('deleteContent', 'د درسونو او فایلونو د حذف اجازه نه لرئ.')) return;
-    Alert.alert('د درس حذف', 'ایا دا درس حذف کول غواړئ؟', [
+    Alert.alert('د درس حذف', 'دا درس به د کاروونکو له عام لېست څخه لرې او د اډمین د بېرته راګرځولو لپاره په حذف شوو درسونو کې خوندي شي. آډیو فایلونه به لا نه حذف کېږي.', [
       { text: 'نه', style: 'cancel' },
-      {
-        text: 'هو',
-        style: 'destructive',
-        onPress: async () => {
-          await saveGlobalItems(
-            globalItems.filter(item => item.id !== id)
-          );
+      { text: 'هو، حذف یې کړه', style: 'destructive', onPress: async () => {
+        try {
+          await workerAdminCall('softDeletePublishedLesson', { lessonId: String(id) });
+          const remaining = globalItems.filter(item => String(item.id) !== String(id));
+          await saveGlobalItems(remaining);
+          const removed = globalItems.filter(item => String(item.id) === String(id));
+          await removeOfflineFilesForRemovedLessons(removed, remaining);
+          Alert.alert('حذف شو', 'درس د کاروونکو له آنلاین کتابتون څخه لرې شو؛ اډمین یې بېرته راګرځولای شي.');
+        } catch (error) {
+          Alert.alert('حذف ونه شو', error?.message || 'د درس حذف ناکام شو. که دا پخوانی یوازې محلي درس وي، د سرور خپور شوی ریکارډ نه لري.');
         }
-      }
+      }}
     ]);
+  }
+
+  async function loadDeletedLessons() {
+    if (!requireCloudflarePermission('deleteContent', 'د حذف شوو درسونو د کتلو اجازه نه لرئ.')) return;
+    try {
+      setDeletedLessonsBusy(true);
+      const result = await workerAdminCall('listDeletedLessons');
+      setDeletedLessons(Array.isArray(result.items) ? result.items : []);
+      setScreen('deletedLessons');
+    } catch (error) { Alert.alert('ستونزه', error?.message || 'د حذف شوو درسونو لېست ترلاسه نه شو.'); }
+    finally { setDeletedLessonsBusy(false); }
+  }
+
+  async function restoreDeletedLesson(id) {
+    try {
+      setDeletedLessonsBusy(true);
+      await workerAdminCall('restoreDeletedLesson', { lessonId: String(id) });
+      const result = await workerAdminCall('listDeletedLessons');
+      setDeletedLessons(Array.isArray(result.items) ? result.items : []);
+      await syncAllPublishedLessons(true);
+      Alert.alert('بېرته راوګرځېد', 'درس بېرته د کاروونکو په عام کتابتون کې خپور شو.');
+    } catch (error) { Alert.alert('بېرته راوستل ونه شول', error?.message || 'درس بېرته خپور نه شو.'); }
+    finally { setDeletedLessonsBusy(false); }
   }
 
   // ==================================================
@@ -3450,7 +3494,12 @@ export default function App() {
   // ==================================================
 
   function getAudioQueue() {
-    return globalItems.flatMap(item => {
+    const orderedItems = globalItems.map((item, index) => ({ item, index })).sort((a, b) => {
+      const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      return ao - bo || a.index - b.index;
+    }).map(row => row.item);
+    return orderedItems.flatMap(item => {
       const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length
         ? item.audioTracks
         : (item.audio ? [{ id: 'main', name: item.title || 'آډیو', uri: item.audio }] : []);
@@ -3497,6 +3546,31 @@ export default function App() {
       const info = await FileSystem.getInfoAsync(localUri);
       return info.exists ? localUri : null;
     } catch (error) { return null; }
+  }
+
+  async function removeOfflineFilesForRemovedLessons(removedItems, remainingItems = []) {
+    try {
+      const collect = item => {
+        const values = [];
+        if (!item) return values;
+        for (const key of ['audio', 'pdf', 'video', 'remotePdfUri']) if (item[key]) values.push(String(item[key]));
+        for (const group of ['audioTracks', 'attachments', 'audioFiles', 'pdfFiles']) for (const file of (item[group] || [])) if (file?.uri || file?.downloadUrl) values.push(String(file.uri || file.downloadUrl));
+        return values;
+      };
+      const remainingUris = new Set(remainingItems.flatMap(collect));
+      const removedUris = new Set(removedItems.flatMap(collect).filter(uri => !remainingUris.has(uri)));
+      if (!removedUris.size) return;
+      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const saved = raw ? JSON.parse(raw) : {};
+      let changed = false;
+      for (const uri of removedUris) {
+        const local = saved[uri];
+        if (local) { try { await FileSystem.deleteAsync(local, { idempotent: true }); } catch (_) {} delete saved[uri]; changed = true; }
+        const cover = saved[`${uri}::cover`];
+        if (cover) { try { await FileSystem.deleteAsync(cover, { idempotent: true }); } catch (_) {} delete saved[`${uri}::cover`]; changed = true; }
+      }
+      if (changed) await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+    } catch (error) { console.warn('Offline files cleanup skipped:', error?.message || error); }
   }
 
   async function downloadMediaForOffline(remoteUri, displayName, mimeType, companionCoverUri = '') {
@@ -3571,6 +3645,101 @@ export default function App() {
     await downloadMediaForOffline(selectedItem.remotePdfUri || selectedItem.pdf, `${selectedItem.pdfName || selectedItem.pdfDisplayName || selectedItem.title || 'کتاب'}.pdf`, 'application/pdf', selectedItem.pdfCoverUri || '');
   }
 
+  async function downloadLessonAudioOffline(item) {
+    if (!item || item.isPrivate || item.isPremium || item.premiumOnly) {
+      Alert.alert('خصوصي درس', 'دا درس د عام آف‌لاین ډاونلوډ برخه نه ده.');
+      return;
+    }
+    const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length
+      ? item.audioTracks.filter(track => track?.uri || track?.downloadUrl || track?.mediaId).map(track => ({ uri: track.uri || track.downloadUrl || (track.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : ''), name: track.name || item.title || 'آډیو' }))
+      : [{ uri: item.audio || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''), name: item.audioFilename || item.title || 'آډیو' }];
+    const available = tracks.filter(track => track.uri);
+    if (!available.length) { Alert.alert('آډیو نشته', 'د دې درس لپاره د ډاونلوډ وړ آډیو فایل نشته.'); return; }
+    for (let i = 0; i < available.length; i++) await downloadMediaForOffline(available[i].uri, `${String(i + 1).padStart(2, '0')}-${available[i].name}.mp3`, 'audio/mpeg');
+  }
+
+  async function downloadAllPublicAudioOffline() {
+    if (bulkDownloadBusy) return;
+    const candidates = [];
+    const seen = new Set();
+    for (const item of globalItems) {
+      if (!item || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.premiumLessonId || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private' || item.isGeneralMaterial) continue;
+      const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length
+        ? item.audioTracks.map((track, index) => ({ uri: track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : ''), name: track?.name || `${item.title || 'درس'} - آډیو ${index + 1}` }))
+        : [{ uri: item.audio || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''), name: item.audioFilename || item.title || 'آډیو' }];
+      for (const track of tracks) if (track.uri && /^https?:\/\//i.test(track.uri) && !seen.has(track.uri)) { seen.add(track.uri); candidates.push({ ...track, title: item.title || track.name }); }
+    }
+    if (!candidates.length) { Alert.alert('آډیو نشته', 'د عام آف‌لاین ډاونلوډ لپاره آډیو درسونه ونه موندل شول.'); return; }
+    Alert.alert('د ټولو عامو آډیوګانو ډاونلوډ', `په دې موبایل کې به ${candidates.length} آډیو فایلونه خوندي شي. دا کار حافظه او انټرنېټ مصرفوي؛ قیمتي/خصوصي کورسونه نه شاملېږي. دوام ورکړو؟`, [
+      { text: 'لغوه', style: 'cancel' },
+      { text: 'هو، ډاونلوډ یې کړه', onPress: async () => {
+        setBulkDownloadBusy(true);
+        let success = 0, failed = 0;
+        try {
+          const directory = `${FileSystem.documentDirectory}offline-media/`;
+          await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
+          const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+          const saved = raw ? JSON.parse(raw) : {};
+          for (let i = 0; i < candidates.length; i++) {
+            const row = candidates[i];
+            try {
+              const existing = saved[row.uri];
+              if (existing && (await FileSystem.getInfoAsync(existing)).exists) { success++; continue; }
+              const safe = `${String(row.name || row.title).normalize('NFC').replace(/[\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 90) || `audio-${i + 1}`}.mp3`;
+              const destination = `${directory}${Date.now()}-${i}-${safe}`;
+              const result = await FileSystem.downloadAsync(row.uri, destination);
+              if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
+              saved[row.uri] = result.uri;
+              success++;
+              if (success % 5 === 0) await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+            } catch (error) { failed++; console.warn('Offline bulk audio download failed:', row.uri, error?.message || error); }
+            setBulkDownloadStatus(`آف‌لاین خوندي کېږي: ${i + 1}/${candidates.length} · بریالي ${success} · ناکام ${failed}`);
+          }
+          await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+          Alert.alert('ډاونلوډ بشپړ شو', `${success} آډیو فایلونه په موبایل کې خوندي شول.${failed ? ` ${failed} فایلونه د شبکې یا سرور د ستونزې له امله پاتې شول.` : ''}`);
+        } catch (error) { Alert.alert('ډاونلوډ ناکام شو', error?.message || 'آف‌لاین فایلونه خوندي نه شول.'); }
+        finally { setBulkDownloadBusy(false); setBulkDownloadStatus(''); }
+      }}
+    ]);
+  }
+
+  async function loadOfflineLibrary() {
+    try {
+      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const saved = raw ? JSON.parse(raw) : {};
+      const rows = Object.entries(saved || {}).filter(([remote, local]) => !remote.endsWith('::cover') && typeof local === 'string').map(([remoteUri, localUri]) => {
+        const item = globalItems.find(row => row.audio === remoteUri || row.pdf === remoteUri || (row.audioTracks || []).some(track => track.uri === remoteUri || track.downloadUrl === remoteUri || (track.mediaId && remoteUri.includes(`/media/${track.mediaId}`))));
+        return { remoteUri, localUri, title: item?.title || remoteUri.split('/').pop() || 'آف‌لاین فایل', item };
+      }).sort((a, b) => {
+        const ai = a.item ? globalItems.findIndex(row => row.id === a.item.id) : Number.MAX_SAFE_INTEGER;
+        const bi = b.item ? globalItems.findIndex(row => row.id === b.item.id) : Number.MAX_SAFE_INTEGER;
+        return ai - bi;
+      });
+      setOfflineLibraryRows(rows);
+      setScreen('offlineLibrary');
+    } catch (error) { Alert.alert('ستونزه', 'آف‌لاین کتابتون ونه لوستل شو.'); }
+  }
+
+  async function playOfflineQueue(index) {
+    const queue = offlineLibraryRows.filter(row => /\.(mp3|m4a|aac|wav|ogg|opus)(?:$|\?)/i.test(row.localUri) || /audio/i.test(row.remoteUri)).map((row, i) => ({ id: `offline-${row.remoteUri}`, title: row.title, audio: row.localUri, section: row.item?.section || '', folder: row.item?.folder || '' }));
+    if (!queue.length) { Alert.alert('آډیو نشته', 'په آف‌لاین کتابتون کې د اورېدو آډیو فایل نشته.'); return; }
+    audioQueueRef.current = queue;
+    const selected = queue[Math.max(0, Math.min(index, queue.length - 1))];
+    await startAudio(selected, 0);
+  }
+
+  async function removeOfflineLibraryFile(row) {
+    try {
+      await FileSystem.deleteAsync(row.localUri, { idempotent: true });
+      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const saved = raw ? JSON.parse(raw) : {};
+      delete saved[row.remoteUri];
+      delete saved[`${row.remoteUri}::cover`];
+      await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+      setOfflineLibraryRows(current => current.filter(item => item.remoteUri !== row.remoteUri));
+    } catch (error) { Alert.alert('حذف ونه شو', error?.message || 'فایل له موبایل څخه لرې نه شو.'); }
+  }
+
   function collectBulkDownloadFiles(items) {
     const files = [];
     const add = (uri, name, mimeType) => {
@@ -3582,7 +3751,7 @@ export default function App() {
     };
     const visit = (item, parentTitle = '') => {
       if (!item || typeof item !== 'object') return;
-      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private') return;
+      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private' || !!item.premiumCourseId || !!item.premiumLessonId) return;
       const title = item.title || item.name || parentTitle || 'درس';
       const tracks = Array.isArray(item.audioTracks) ? item.audioTracks : [];
       if (tracks.length) tracks.forEach((track, index) => add(track.uri || track.downloadUrl || (track.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : ''), track.name || `${title} - آډیو ${index + 1}.mp3`, track.mimeType || 'audio/mpeg'));
@@ -3624,7 +3793,7 @@ export default function App() {
     const seen = new Set();
     const visit = (item, parentTitle = '') => {
       if (!item || typeof item !== 'object') return;
-      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private') return;
+      if (item.isPrivate === true || item.isPremium === true || item.premiumOnly === true || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private' || !!item.premiumCourseId || !!item.premiumLessonId) return;
       const title = item.title || item.name || parentTitle || 'بې نومه درس';
       const key = item.id || `${title}|${item.section || ''}|${item.folder || ''}|${item.chapterTitle || ''}`;
       if (!seen.has(key) && (item.id || item.title || item.description || item.content || item.audio || item.pdf || item.audioTracks?.length)) {
@@ -3732,7 +3901,7 @@ export default function App() {
         try { audioSoundRef.current.pause(); audioSoundRef.current.clearLockScreenControls(); audioSoundRef.current.remove(); } catch (error) {}
         audioSoundRef.current = null;
       }
-      audioQueueRef.current = getAudioQueue();
+      if (!audioQueueRef.current.some(row => String(row.id) === String(item.id))) audioQueueRef.current = getAudioQueue();
       audioFinishHandledRef.current = false;
       let startAt = Number.isFinite(requestedPosition) ? requestedPosition : Math.max(0, Number(item.audioStartSeconds || 0)) * 1000;
       const endAt = item.audioEndSeconds == null || item.audioEndSeconds === '' ? null : Math.max(0, Number(item.audioEndSeconds)) * 1000;
@@ -6571,6 +6740,17 @@ export default function App() {
     setScreen('lessonEditor');
   }
 
+  function getOrderedPublicLibraryItems() {
+    return globalItems.map((item, index) => ({ item, index })).filter(({ item }) =>
+      item && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && item.courseAccess !== 'private' && !item.isGeneralMaterial &&
+      (item.title || item.id || item.content || item.body)
+    ).sort((a, b) => {
+      const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      return ao - bo || a.index - b.index;
+    }).map(row => row.item);
+  }
+
   function getFolderItems() {
     const aliases = Object.keys(LEGACY_SECTION_MAP).filter(oldName => LEGACY_SECTION_MAP[oldName] === selectedSection);
     const acceptedFolderNames = selectedFolder === 'نور پخواني مواد'
@@ -6582,12 +6762,33 @@ export default function App() {
       'تفسیر': ['تفسیر'],
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
     }[selectedFolder] || []) : [];
-    return globalItems.filter(item =>
+    return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) =>
       !item.isGeneralMaterial &&
       (item.section === selectedSection || aliases.includes(item.section)) &&
       (acceptedFolderNames.includes(item.folder) && (!item.folderParent || item.folderParent === selectedFolderParent) ||
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)))
-    );
+    ).sort((a, b) => {
+      const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
+      return ao - bo || a.originalIndex - b.originalIndex;
+    }).map(row => row.item);
+  }
+
+  async function moveGlobalLesson(item, direction) {
+    if (!requireCloudflarePermission('editContent', 'د درسونو د ترتیب بدلولو اجازه نه لرئ.')) return;
+    const rows = getFolderItems();
+    const index = rows.findIndex(row => String(row.id) === String(item.id));
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= rows.length) return;
+    const next = [...rows];
+    [next[index], next[target]] = [next[target], next[index]];
+    const orderedIds = next.map(row => String(row.id));
+    try {
+      await workerAdminCall('reorderPublishedLessons', { section: selectedSection, folder: item.folder || selectedFolder, folderParent: item.folderParent || '', orderedIds });
+      const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
+      const updated = globalItems.map(row => orderMap.has(String(row.id)) ? { ...row, sortOrder: orderMap.get(String(row.id)) } : row);
+      await saveGlobalItems(updated);
+    } catch (error) { Alert.alert('ترتیب بدل نه شو', error?.message || 'د سرور ترتیب ثبت نه شو.'); }
   }
 
   function openQuranEditor(surah = quranSelectedSurah) {
@@ -7630,7 +7831,7 @@ export default function App() {
             ) : (
               <>
                 {hasPermission('createContent') && <GoldButton title="＋ نوی درس اضافه کړئ" onPress={openAddLesson} />}
-                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook').map(item => (
+                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook').map((item, index) => (
               <View
                 key={item.id}
                 style={styles.lessonCard}
@@ -7640,7 +7841,7 @@ export default function App() {
                   onPress={() => openItem(item)}
                 >
                   <Text style={styles.lessonTitle}>
-                    {item.title}
+                    {index + 1}. {item.title}
                   </Text>
 
                   <Text style={styles.smallMuted}>
@@ -7655,10 +7856,8 @@ export default function App() {
                 </TouchableOpacity>
 
                 {(hasPermission('editContent') || hasPermission('deleteContent')) && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}
-                  {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)}>
-                    <Text style={styles.deleteIcon}>{t("حذف")}</Text>
-                  </TouchableOpacity>}
+                  {hasPermission('editContent') && <><TouchableOpacity onPress={() => moveGlobalLesson(item, -1)} accessibilityLabel="درس پورته کړه"><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveGlobalLesson(item, 1)} accessibilityLabel="درس ښکته کړه"><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity><TouchableOpacity onPress={() => openEditGlobalItem(item)}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity></>}
+                  {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
                 </View>}
               </View>
                 ))}
@@ -9026,6 +9225,33 @@ export default function App() {
           </ScrollView>
         )}
 
+        {screen === 'offlineLibrary' && (
+          <ScrollView contentContainerStyle={styles.pageContent}>
+            <PageHeader title="آف‌لاین کتابتون" subtitle="هغه فایلونه چې په دې موبایل کې خوندي شوي او بې انټرنېټه کار کوي." onBack={() => setScreen('allLessons')} />
+            <GoldButton title="↻ آف‌لاین لېست تازه کړه" secondary onPress={loadOfflineLibrary} />
+            {offlineLibraryRows.map((row, index) => <View key={row.remoteUri} style={styles.lessonCard}>
+              <View style={styles.flexText}><Text style={styles.lessonTitle}>{index + 1}. {row.title}</Text><Text style={styles.smallMuted}>په دې موبایل کې خوندي</Text></View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <TouchableOpacity onPress={() => playOfflineQueue(index)}><Ionicons name="play-circle" size={27} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => removeOfflineLibraryFile(row)}><Ionicons name="trash-outline" size={21} color={COLORS.red} /></TouchableOpacity>
+              </View>
+            </View>)}
+            {!offlineLibraryRows.length ? <Text style={styles.emptyText}>تر اوسه په دې موبایل کې آف‌لاین فایل نشته.</Text> : null}
+          </ScrollView>
+        )}
+
+        {screen === 'deletedLessons' && (
+          <ScrollView contentContainerStyle={styles.pageContent}>
+            <PageHeader title="حذف شوي درسونه" subtitle="دا درسونه له عام کتابتون څخه لرې دي؛ دلته یې بېرته خپرولای شئ." onBack={() => setScreen('settings')} />
+            <GoldButton title={deletedLessonsBusy ? 'مهرباني وکړئ انتظار...' : '↻ لېست تازه کړه'} secondary onPress={loadDeletedLessons} />
+            {deletedLessons.map(row => <View key={row.id} style={styles.lessonCard}>
+              <View style={styles.flexText}><Text style={styles.lessonTitle}>{row.item?.title || row.id}</Text><Text style={styles.smallMuted}>{row.section || ''} · {row.folder || ''}</Text><Text style={styles.smallMuted}>حذف: {row.deletedAt ? new Date(row.deletedAt).toLocaleString() : '—'}</Text></View>
+              <GoldButton title="بېرته خپور کړه" onPress={() => restoreDeletedLesson(row.id)} />
+            </View>)}
+            {!deletedLessons.length && !deletedLessonsBusy ? <Text style={styles.emptyText}>د بېرته راګرځولو لپاره حذف شوی درس نشته.</Text> : null}
+          </ScrollView>
+        )}
+
         {screen === 'settings' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader
@@ -9049,6 +9275,7 @@ export default function App() {
                 <Text style={[styles.smallMuted, { marginTop: 6 }]}>{({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر' })[cloudflareRole] || 'مجاز مدیر'} — {cloudflareStatus || 'حساب فعال دی.'}</Text>
 
                 <Text style={[styles.fileSelected, { marginTop: 8 }]}>اوسنی رول: {({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر', user: 'عادي کارن' })[cloudflareRole] || 'لا نه دی ټاکل شوی'}</Text>
+                {hasPermission('deleteContent') ? <GoldButton title={deletedLessonsBusy ? 'لېست لوستل کېږي...' : '♻ حذف شوي درسونه او بېرته راګرځول'} secondary onPress={loadDeletedLessons} /> : null}
                 {hasPermission('manageLibrary') ? <>
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬇ له آنلاین کتابتون څخه بیا راوستل'} secondary onPress={restoreLibraryFromCloudflare} />
@@ -9700,6 +9927,8 @@ export default function App() {
               placeholder="د درس نوم ولیکئ..."
             />
             <Text style={styles.smallMuted}>د باب شمېره په هر باب کې له ۱ څخه پیلېږي؛ د کتاب شمېره د ټولو بابونو په اوږدو کې مسلسل ده.</Text>
+            <View style={{ flexDirection: 'row-reverse', gap: 8, marginVertical: 8 }}><View style={{ flex: 1 }}><GoldButton title="⬇ ټول عام درسونه ZIP" secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial && !item.isPrivate && !item.isPremium), 'Mirath-Islam-All-Public-Lessons')} /></View><View style={{ flex: 1 }}><GoldButton title="♫ آف‌لاین کتابتون" secondary onPress={loadOfflineLibrary} /></View></View>
+            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'آف‌لاین ډاونلوډ روان دی...') : '⬇ ټول عام آډیو درسونه آف‌لاین خوندي کړه'} secondary onPress={downloadAllPublicAudioOffline} />
             {getAllBookLessons()
               .filter(row => !allLessonsSearch.trim() || `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()))
               .map(row => (
@@ -9713,6 +9942,19 @@ export default function App() {
               ))}
             {getAllBookLessons().length === 0 && <Text style={styles.emptyText}>تر اوسه په کتابونو کې درسونه نه دي ثبت شوي.</Text>}
             {getAllBookLessons().length > 0 && allLessonsSearch.trim() && getAllBookLessons().filter(row => `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).length === 0 && <Text style={styles.emptyText}>د لټون پایله ونه موندل شوه.</Text>}
+            <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د عامو آډیو او درسي فایلونو بشپړ لېست</Text>
+            {getOrderedPublicLibraryItems().map((item, index) => {
+              const firstTrack = item.audioTracks?.find(track => track?.uri || track?.downloadUrl || track?.mediaId);
+              const audioUri = firstTrack?.uri || firstTrack?.downloadUrl || (firstTrack?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(firstTrack.mediaId)}` : '') || item.audio || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
+              return <View key={item.id || `public-${index}`} style={styles.lessonCard}>
+                <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{index + 1}. {item.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{item.section || ''} · {item.folder || ''}</Text><Text style={styles.smallMuted}>{audioUri ? 'آډیو لري' : (item.pdf || item.pdfMediaId ? 'PDF لري' : 'درسي متن / مواد')}</Text></TouchableOpacity>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+                  {audioUri ? <TouchableOpacity onPress={() => startAudio({ ...item, audio: audioUri }, 0)}><Ionicons name="play-circle" size={27} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {audioUri ? <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)}><Ionicons name="download-outline" size={23} color={COLORS.gold} /></TouchableOpacity> : null}
+                </View>
+              </View>;
+            })}
+            {!getOrderedPublicLibraryItems().length ? <Text style={styles.emptyText}>په عمومي کتابتون کې د آډیو/PDF درسونه ونه موندل شول.</Text> : null}
           </ScrollView>
         )}
 
