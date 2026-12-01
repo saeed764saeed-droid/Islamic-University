@@ -1,8 +1,8 @@
 {
   "expo": {
     "name": "اسلامي علمي کتابتون",
-    "slug": "mirath-islam",
-    "owner": "meera99",
+    "slug": "islamic-university",
+    "owner": "cbcfcbcc",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -22,7 +22,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "39639608-736f-406f-9327-3dd2d5479dec"
+        "projectId": "a20fc856-95cc-4462-b2bd-877c699a85ea"
       }
     },
     "description": "اسلامي علمي کتابتون",
