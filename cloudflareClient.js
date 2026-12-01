@@ -4,6 +4,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export const API_BASE_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 const TOKEN_KEY = 'mirath_cf_session_v1';
+const QA_GUEST_TOKEN_KEY = 'mirath_qa_guest_session_v1';
+let guestToken = null;
 let token = null;
 let currentUser = null;
 const listeners = new Set();
@@ -11,16 +13,16 @@ let ready = null;
 
 async function loadSession() {
   if (!ready) ready = (async () => {
-    try { token = await AsyncStorage.getItem(TOKEN_KEY); if (token) { const response = await fetch(`${API_BASE_URL}/v1/auth/me`, {headers:{Authorization:`Bearer ${token}`}}); const r=await response.json(); if(!response.ok) throw new Error(r.error||'Session expired'); currentUser = withToken(r.user); } }
+    try { token = await AsyncStorage.getItem(TOKEN_KEY); guestToken = await AsyncStorage.getItem(QA_GUEST_TOKEN_KEY); if (token) { const response = await fetch(`${API_BASE_URL}/v1/auth/me`, {headers:{Authorization:`Bearer ${token}`}}); const r=await response.json(); if(!response.ok) throw new Error(r.error||'Session expired'); currentUser = withToken(r.user); } }
     catch (_) { token = null; currentUser = null; await AsyncStorage.removeItem(TOKEN_KEY).catch(()=>{}); }
     return currentUser;
   })();
   return ready;
 }
-async function api(path, options = {}) {
+async function api(path, options = {}, useGuestToken = false) {
   await (ready || Promise.resolve());
   const headers = { ...(options.headers || {}) };
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token || (useGuestToken && guestToken)) headers.Authorization = `Bearer ${token || guestToken}`;
   if (options.body && !(typeof Blob !== 'undefined' && options.body instanceof Blob)) headers['Content-Type'] = 'application/json';
   const response = await fetch(`${API_BASE_URL}${path}`, { ...options, headers });
   const data = await response.json().catch(() => ({}));
@@ -108,9 +110,40 @@ export function onSnapshot(ref, next, error) {
     clearInterval(timer);
   };
 }
+export async function ensureScholarGuestSession() {
+  await loadSession();
+  if (token) return;
+  if (guestToken) {
+    // Expired guest tokens are refreshed when the API rejects them.
+    return;
+  }
+  const response = await fetch(`${API_BASE_URL}/v1/qa/guest-session`, { method:'POST', headers:{'Content-Type':'application/json'}, body:'{}' });
+  const result = await response.json().catch(()=>({}));
+  if (!response.ok || !result.token) throw new Error(result.error || 'مېلمه حساب جوړ نه شو.');
+  guestToken = result.token;
+  await AsyncStorage.setItem(QA_GUEST_TOKEN_KEY, guestToken);
+}
 export function getFunctions(){ return { __cloudflare:true }; }
-export function httpsCallable(_functions,name){ return async data => ({data:await api(`/v1/call/${encodeURIComponent(name)}`,{method:'POST',body:JSON.stringify(data||{})})}); }
+export function httpsCallable(_functions,name){
+  return async data => {
+    await loadSession();
+    if (String(name).startsWith('ScholarQA') || ['submitScholarQuestion','listScholarQA','getScholarQASettings','getScholarQAMediaTicket'].includes(name)) {
+      if (!token) await ensureScholarGuestSession();
+    }
+    try {
+      return {data:await api(`/v1/call/${encodeURIComponent(name)}`,{method:'POST',body:JSON.stringify(data||{})},!token && ['submitScholarQuestion','listScholarQA','getScholarQASettings','getScholarQAMediaTicket'].includes(name))};
+    } catch (error) {
+      if (!token && guestToken && /401|ناسته|حساب ته ننوځئ|مېلمه حساب/.test(error.message||'')) {
+        guestToken = null;
+        await AsyncStorage.removeItem(QA_GUEST_TOKEN_KEY).catch(()=>{});
+        await ensureScholarGuestSession();
+        return {data:await api(`/v1/call/${encodeURIComponent(name)}`,{method:'POST',body:JSON.stringify(data||{})},!token && ['submitScholarQuestion','listScholarQA','getScholarQASettings','getScholarQAMediaTicket'].includes(name))};
+      }
+      throw error;
+    }
+  };
+}
 
 // Starts one server-authorized premium listening session; quota is enforced by Cloudflare D1.
 export async function startPremiumPlayback(data) { await loadSession(); return api('/v1/call/startPremiumPlayback', { method:'POST', body:JSON.stringify(data || {}) }); }
-export async function getMediaAuthHeaders() { await loadSession(); return token ? { Authorization: `Bearer ${token}` } : {}; }
+export async function getMediaAuthHeaders() { await loadSession(); if(!token) await ensureScholarGuestSession(); return (token||guestToken) ? { Authorization: `Bearer ${token||guestToken}` } : {}; }

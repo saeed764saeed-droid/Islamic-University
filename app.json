@@ -17,7 +17,7 @@
       ],
       "adaptiveIcon": {
         "foregroundImage": "./assets/app-icon.png",
-        "backgroundColor": "#064027"
+        "backgroundColor": "#001A0A"
       }
     },
     "extra": {
