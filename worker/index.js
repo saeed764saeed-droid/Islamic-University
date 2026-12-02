@@ -201,11 +201,32 @@ async function queryDocs(req, env, u) {
   docs = docs.slice(0, maxRows);
   let visibleDocs=docs;if(path==='publishedLessons'&&!admin(u)){const grants=u?await env.DB.prepare('SELECT course_id,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>g.course_id));visibleDocs=docs.filter(d=>{const privateRow=d.data?.isPrivate||d.data?.item?.isPrivate;if(!privateRow)return true;const courseId=d.data?.premiumCourseId||d.data?.item?.premiumCourseId;return !!courseId&&allowed.has(courseId);});}if(path==='formalCourses'&&!admin(u)){const grants=u?await env.DB.prepare('SELECT course_id,active,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>g.course_id));visibleDocs=docs.filter(d=>!d.data?.isPremium||allowed.has(d.path.split('/').pop()));}return json({docs:visibleDocs});
 }
-async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pathname.split('/').pop());const b=await body(req);const reviewer=can(u,'review');if(!reviewer&&!['listDeletedLessons','softDeletePublishedLesson','restoreDeletedLesson','reorderPublishedLessons'].includes(action))return json({error:'دا کار یوازې د کتونکي/اډمین صلاحیت لري.'},403);if(['listUserRoles','setUserRoleStatus','setUserRoleByEmail','getRolePermissionMatrix','setRolePermissionMatrix'].includes(action)&&u.role!=='superadmin')return json({error:'دا صلاحیت یوازې ستر اډمین لري.'},403);
+async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pathname.split('/').pop());const b=await body(req);const reviewer=can(u,'review');if(!reviewer&&!(action==='reviewPendingLesson'&&admin(u)&&can(u,'publish'))&&!['listDeletedLessons','softDeletePublishedLesson','restoreDeletedLesson','hardDeleteDeletedLesson','reorderPublishedLessons'].includes(action))return json({error:'دا کار یوازې د کتونکي/اډمین صلاحیت لري.'},403);if(['listUserRoles','setUserRoleStatus','setUserRoleByEmail','getRolePermissionMatrix','setRolePermissionMatrix'].includes(action)&&u.role!=='superadmin')return json({error:'دا صلاحیت یوازې ستر اډمین لري.'},403);
  if(action==='listDeletedLessons'){if(!can(u,'deleteContent'))return json({error:'د حذف شوو درسونو د کتنې اجازه نشته.'},403);const rows=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='deletedLessons' ORDER BY updated_at DESC LIMIT 500").all();return json({items:(rows.results||[]).map(r=>({id:r.path.split('/').pop(),...JSON.parse(r.data)}))});}
- if(action==='softDeletePublishedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د حذف اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`publishedLessons/${id}`;const pub=await docGet(env,path);if(!pub)return json({error:'خپور شوی درس ونه موندل شو.'},404);if(pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)return json({error:'خصوصي/قیمتي درسونه له دې عام حذف څخه نه شي حذف کېدای.'},403);const now=new Date().toISOString();await docPut(env,`deletedLessons/${id}`,{...pub,deletedAt:now,deletedBy:u.uid,deletedByEmail:u.email,originalStatus:pub.status||'approved'});await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(pub.mediaIds)?pub.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=pub.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}const allPublished=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='publishedLessons'").all();for(const mediaId of mediaIds){let shared=false;for(const otherRow of (allPublished.results||[])){const other=JSON.parse(otherRow.data),oi=other.item||{};const refs=new Set((other.mediaIds||[]).map(String));for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(oi[field])refs.add(String(oi[field]));const addRef=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)refs.add(decodeURIComponent(m[1]));};addRef(oi.audio);addRef(oi.pdf);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles'])for(const file of (oi[group]||[])){if(file.mediaId)refs.add(String(file.mediaId));addRef(file.uri||file.downloadUrl);}if(refs.has(mediaId)){shared=true;break;}}if(!shared){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset)await docPut(env,`mediaAssets/${mediaId}`,{...asset,preTrashStatus:asset.status,status:'trashed',trashedByLessonId:id,trashedAt:now});}}await logAction(env,u,'published_lesson_soft_deleted',id,{title:pub.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
- if(action==='restoreDeletedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د بېرته راګرځولو اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`deletedLessons/${id}`;const deleted=await docGet(env,path);if(!deleted)return json({error:'حذف شوی درس ونه موندل شو.'},404);const restored={...deleted,status:'approved',restoredAt:new Date().toISOString(),restoredBy:u.uid};delete restored.deletedAt;delete restored.deletedBy;delete restored.deletedByEmail;delete restored.originalStatus;await docPut(env,`publishedLessons/${id}`,restored);await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(restored.mediaIds)?restored.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=restored.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}for(const mediaId of mediaIds){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset?.status==='trashed'&&asset.trashedByLessonId===id){const next={...asset,status:asset.preTrashStatus||'approved'};delete next.preTrashStatus;delete next.trashedByLessonId;delete next.trashedAt;await docPut(env,`mediaAssets/${mediaId}`,next);}}await logAction(env,u,'published_lesson_restored',id,{title:restored.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
- if(action==='reorderPublishedLessons'){if(!can(u,'editContent')&&!can(u,'publish'))return json({error:'د درسونو د ترتیب بدلولو اجازه نشته.'},403);const section=String(b.section||''),folder=String(b.folder||''),folderParent=String(b.folderParent||''),ids=Array.isArray(b.orderedIds)?b.orderedIds.map(String):[];if(!section||!folder||!ids.length||ids.length>1000||new Set(ids).size!==ids.length)return json({error:'د ترتیب معلومات ناسم دي.'},400);const writes=[];for(let i=0;i<ids.length;i++){const id=ids[i];if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const pub=await docGet(env,`publishedLessons/${id}`);if(!pub||pub.status!=='approved'||pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)continue;const item=pub.item||{};if(item.section!==section||item.folder!==folder||(item.folderParent||'')!==folderParent)continue;writes.push(docUpsertStatement(env,`publishedLessons/${id}`,{...pub,sortOrder:i,item:{...item,sortOrder:i},orderUpdatedAt:new Date().toISOString(),orderUpdatedBy:u.uid}));}for(let i=0;i<writes.length;i+=50)await env.DB.batch(writes.slice(i,i+50));await logAction(env,u,'published_lessons_reordered',`${section}::${folder}::${folderParent}`,{count:writes.length});return json({success:true,updated:writes.length});}
+ if(action==='softDeletePublishedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د حذف اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`publishedLessons/${id}`;const pub=await docGet(env,path);if(!pub)return json({error:'خپور شوی درس ونه موندل شو.'},404);if(pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)return json({error:'خصوصي/قیمتي درسونه له دې عام حذف څخه نه شي حذف کېدای.'},403);const now=new Date().toISOString();await docPut(env,`deletedLessons/${id}`,{...pub,deletedAt:now,deletedBy:u.uid,deletedByEmail:u.email,originalStatus:pub.status||'approved'});await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(pub.mediaIds)?pub.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=pub.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}const allPublished=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name IN ('publishedLessons','deletedLessons') AND path<>?").bind(`deletedLessons/${id}`).all();for(const mediaId of mediaIds){let shared=false;for(const otherRow of (allPublished.results||[])){const other=JSON.parse(otherRow.data),oi=other.item||{};const refs=new Set((other.mediaIds||[]).map(String));for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(oi[field])refs.add(String(oi[field]));const addRef=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)refs.add(decodeURIComponent(m[1]));};addRef(oi.audio);addRef(oi.pdf);addRef(oi.pdfCoverUri);addRef(oi.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (oi[group]||[])){if(file.mediaId)refs.add(String(file.mediaId));addRef(file.uri||file.downloadUrl);}if(refs.has(mediaId)){shared=true;break;}}if(!shared){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset)await docPut(env,`mediaAssets/${mediaId}`,{...asset,preTrashStatus:asset.status,status:'trashed',trashedByLessonId:id,trashedAt:now});}}await logAction(env,u,'published_lesson_soft_deleted',id,{title:pub.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
+ if(action==='restoreDeletedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د بېرته راګرځولو اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`deletedLessons/${id}`;const deleted=await docGet(env,path);if(!deleted)return json({error:'حذف شوی درس ونه موندل شو.'},404);const restored={...deleted,status:'approved',restoredAt:new Date().toISOString(),restoredBy:u.uid};delete restored.deletedAt;delete restored.deletedBy;delete restored.deletedByEmail;delete restored.originalStatus;await docPut(env,`publishedLessons/${id}`,restored);await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(restored.mediaIds)?restored.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=restored.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}for(const mediaId of mediaIds){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset?.status==='trashed'&&asset.trashedByLessonId===id){const next={...asset,status:asset.preTrashStatus||'approved'};delete next.preTrashStatus;delete next.trashedByLessonId;delete next.trashedAt;await docPut(env,`mediaAssets/${mediaId}`,next);}}await logAction(env,u,'published_lesson_restored',id,{title:restored.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
+ if(action==='hardDeleteDeletedLesson'){
+  if(!can(u,'deleteContent'))return json({error:'د تل لپاره د حذف اجازه نشته.'},403);
+  const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);
+  const path=`deletedLessons/${id}`;const deleted=await docGet(env,path);if(!deleted)return json({error:'حذف شوی درس ونه موندل شو.'},404);
+  const mediaIds=new Set(Array.isArray(deleted.mediaIds)?deleted.mediaIds.map(String):[]);const item=deleted.item||{};
+  const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};
+  for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));
+  addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);
+  for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);if(file.coverMediaId)mediaIds.add(String(file.coverMediaId));}
+  const deletedResult=await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();
+  let removedMedia=0,keptSharedMedia=0;
+  for(const mediaId of mediaIds){
+   const assetPath=`mediaAssets/${mediaId}`;
+   const mention=await env.DB.prepare('SELECT path FROM documents WHERE path NOT IN (?,?) AND data LIKE ? LIMIT 1').bind(path,assetPath,`%${mediaId}%`).first();
+   if(mention){keptSharedMedia++;continue;}
+   try{await env.MY_BUCKET.delete(`media/${mediaId}`);}catch(error){console.warn('Permanent R2 delete failed:',mediaId,error?.message||error);}
+   await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(assetPath).run();removedMedia++;
+  }
+  await logAction(env,u,'published_lesson_permanently_deleted',id,{title:item.title||'',removedMedia,keptSharedMedia});
+  return json({success:true,id,removedMedia,keptSharedMedia});
+ }
+ if(action==='reorderPublishedLessons'){if(!can(u,'editContent')&&!can(u,'publish'))return json({error:'د درسونو د ترتیب بدلولو اجازه نشته.'},403);const section=String(b.section||''),folder=String(b.folder||''),folderParent=String(b.folderParent||''),ids=Array.isArray(b.orderedIds)?b.orderedIds.map(String):[];if(!section||!folder||!ids.length||ids.length>1000||new Set(ids).size!==ids.length)return json({error:'د ترتیب معلومات ناسم دي.'},400);const writes=[];const scholarCounters=new Map();for(let i=0;i<ids.length;i++){const id=ids[i];if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const pub=await docGet(env,`publishedLessons/${id}`);if(!pub||pub.status!=='approved'||pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)continue;const item=pub.item||{};if(item.section!==section||item.folder!==folder||(item.folderParent||'')!==folderParent)continue;const scholar=String(item.scholar||'');const scholarOrder=scholarCounters.get(scholar)||0;scholarCounters.set(scholar,scholarOrder+1);writes.push(docUpsertStatement(env,`publishedLessons/${id}`,{...pub,sortOrder:i,folderSortOrder:i,scholarSortOrder:scholarOrder,item:{...item,sortOrder:i,folderSortOrder:i,scholarSortOrder:scholarOrder},orderUpdatedAt:new Date().toISOString(),orderUpdatedBy:u.uid}));}for(let i=0;i<writes.length;i+=50)await env.DB.batch(writes.slice(i,i+50));await logAction(env,u,'published_lessons_reordered',`${section}::${folder}::${folderParent}`,{count:writes.length});return json({success:true,updated:writes.length});}
 
  if(action==='getRolePermissionMatrix'){const saved=await docGet(env,'appConfig/rolePermissions')||{};return json({matrix:saved});}
  if(action==='setRolePermissionMatrix'){
@@ -275,7 +296,7 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
 
   if(!admin(u)||!can(u,'publish'))return json({error:'وروستی تایید یوازې د خپرولو واک لرونکی عمومي اډمین لري.'},403);
   if(!['pending','admin_review'].includes(d.status))return json({error:'دا درس د وروستۍ پرېکړې لپاره په مناسب حالت کې نه دی.'},409);
-  if(u.role==='admin'&&d.status==='pending'){
+  if(u.role==='admin'&&d.status==='pending'&&!(await docGet(env,`publishedLessons/${String(d.item?.id||'')}`))){
    const rs=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='userRoles'").all();
    const hasSectionAdmin=(rs.results||[]).some(x=>{
     const r=JSON.parse(x.data);
@@ -289,27 +310,28 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
   const addRef=value=>{if(value)referencedIds.add(String(value));};
   for(const f of (Array.isArray(item.audioTracks)?item.audioTracks:[])){addRef(f?.mediaId);addRef(f?.coverMediaId);}
   for(const f of (Array.isArray(item.attachments)?item.attachments:[]))addRef(f?.mediaId);
-  addRef(item.pdfMediaId);addRef(item.pdfCoverMediaId);
+  addRef(item.audioMediaId);addRef(item.pdfMediaId);addRef(item.videoMediaId);addRef(item.pdfCoverMediaId);
+  const addMediaFromUri=value=>{const match=String(value||'').match(/\/media\/([^/?#]+)/);if(match)addRef(decodeURIComponent(match[1]));};
+  addMediaFromUri(item.audio);addMediaFromUri(item.pdf);addMediaFromUri(item.video);addMediaFromUri(item.pdfCoverUri);addMediaFromUri(item.audioCoverUri);
   for(const f of (Array.isArray(item.linkedSharedResources)?item.linkedSharedResources:[]))addRef(f?.mediaId);
   const ids=[...referencedIds].filter(Boolean);
   if(ids.length>50)return json({error:'د فایلونو شمېر له حد څخه زیات دی.'},400);
 
   // ردول باید د ورک یا نیمګړي فایل له امله بند نه شي.
   if(decision==='reject'){
-   const mediaRows=await Promise.all(ids.map(id=>docGet(env,`mediaAssets/${id}`)));
+   // یوازې نوي Pending اپلوډونه رد او پاکېږي؛ له مخکې خپاره شوي شریک فایلونه هېڅکله نه حذف کېږي.
+   const rejectIds=[...new Set(Array.isArray(d.mediaIds)?d.mediaIds.map(String):[])];
+   const mediaRows=await Promise.all(rejectIds.map(id=>docGet(env,`mediaAssets/${id}`)));
    const writes=[],ownedIds=[];
-   for(let i=0;i<ids.length;i++){
+   for(let i=0;i<rejectIds.length;i++){
     const m=mediaRows[i];
-    if(m&&m.ownerUid===d.ownerUid&&m.storageProvider==='cloudflare-r2'){
-     ownedIds.push(ids[i]);
-     writes.push(docUpsertStatement(env,`mediaAssets/${ids[i]}`,{
-      ...m,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()
-     }));
+    if(m&&m.ownerUid===d.ownerUid&&m.storageProvider==='cloudflare-r2'&&m.status==='pending'){
+     ownedIds.push(rejectIds[i]);
+     writes.push(docUpsertStatement(env,`mediaAssets/${rejectIds[i]}`,{...m,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()}));
     }
    }
    writes.push(docUpsertStatement(env,p,{...d,status:'rejected',reviewedBy:u.uid,reviewedAt:new Date().toISOString()}));
    await env.DB.batch(writes);
-   // یوازې د همدې درس د مالک تایید شوي فایلونه پاکېږي.
    const cleanupResults=await Promise.allSettled(ownedIds.map(id=>env.MY_BUCKET.delete(`media/${id}`)));
    const cleanupFailed=cleanupResults.map((r,i)=>r.status==='rejected'?ownedIds[i]:null).filter(Boolean);
    try{await logAction(env,u,'lesson_rejected',b.lessonId,{section:d.section,folder:d.folder,cleanupFailed});}
@@ -323,15 +345,21 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
   for(let i=0;i<ids.length;i++){
    const m=mediaRows[i];
    if(!m){invalid.push({id:ids[i],reason:'د فایل معلومات په ډیټابېس کې نشته'});continue;}
-   if(m.ownerUid!==d.ownerUid||m.storageProvider!=='cloudflare-r2'){
-    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'د فایل مالک یا ذخیره‌کوونکی برابر نه دی'});continue;
+   if(m.storageProvider!=='cloudflare-r2'){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'د فایل ذخیره‌کوونکی برابر نه دی'});continue;
    }
-   // approved حالت هم منل کېږي، څو د پخوانۍ نیمګړې پرېکړې بیا هڅه ممکنه وي.
+   // نوي Pending فایلونه باید د همدې سپارونکي او همدې درس وي؛ خو له مخکې خپاره شوي عام فایلونه د نورو درسونو لپاره شریکېدای شي.
+   if(m.status==='pending' && m.ownerUid!==d.ownerUid){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'د نوي فایل مالک برابر نه دی'});continue;
+   }
    if(!['pending','approved'].includes(m.status)){
     invalid.push({id:ids[i],name:m.fileName||ids[i],reason:`د فایل حالت ${m.status||'نامعلوم'} دی`});continue;
    }
-   if(m.itemId&&item.id&&String(m.itemId)!==String(item.id)){
-    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'فایل د بل درس پورې تړلی دی'});continue;
+   if(m.itemId&&item.id&&String(m.itemId)!==String(item.id)&&m.status!=='approved'){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'نوی فایل د بل درس پورې تړلی دی'});continue;
+   }
+   if(m.status==='approved'&&(m.isPrivate||m.isPremium||m.premiumCourseId)){
+    invalid.push({id:ids[i],name:m.fileName||ids[i],reason:'خصوصي فایل په عام درس کې نه شي شریکېدای'});continue;
    }
   }
   if(invalid.length){
@@ -362,6 +390,8 @@ async function adminRoute(req,url,env,u){const action=decodeURIComponent(url.pat
   item.audioTracks=Array.isArray(item.audioTracks)?item.audioTracks.map(replace):[];
   item.attachments=Array.isArray(item.attachments)?item.attachments.map(replace):[];
   item.linkedSharedResources=Array.isArray(item.linkedSharedResources)?item.linkedSharedResources.map(replace):[];
+  if(item.audioMediaId&&urls[item.audioMediaId])item.audio=urls[item.audioMediaId];
+  if(item.videoMediaId&&urls[item.videoMediaId])item.video=urls[item.videoMediaId];
   if(item.pdfMediaId&&urls[item.pdfMediaId]){item.pdf=urls[item.pdfMediaId];item.pdfReviewStatus='approved';}
   if(item.pdfCoverMediaId&&urls[item.pdfCoverMediaId]){item.pdfCoverUri=urls[item.pdfCoverMediaId];item.pdfCoverReviewStatus='approved';}
   if(item.audioTracks.length)item.audio=item.audioTracks[0].uri;
