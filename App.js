@@ -27,6 +27,7 @@ import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
 
 import * as DocumentPicker from 'expo-document-picker';
+import * as Font from 'expo-font';
 import * as Sharing from 'expo-sharing';
 import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
@@ -52,14 +53,14 @@ const AppFontContext = React.createContext('System');
 function Text(props) {
   const fontFamily = React.useContext(AppFontContext);
   const style = fontFamily && fontFamily !== 'System'
-    ? [{ fontFamily }, props.style]
+    ? [props.style, { fontFamily }]
     : props.style;
   return <NativeText {...props} style={style} />;
 }
 function TextInput(props) {
   const fontFamily = React.useContext(AppFontContext);
   const style = fontFamily && fontFamily !== 'System'
-    ? [{ fontFamily }, props.style]
+    ? [props.style, { fontFamily }]
     : props.style;
   return <NativeTextInput {...props} style={style} />;
 }
@@ -744,6 +745,10 @@ export default function App() {
 
   const t = (value) => translateAppText(value, settings?.language || 'پښتو');
 
+  useEffect(() => {
+    if (String(settings?.fontFamily || '').startsWith('MirathCustomFont_') && settings?.customFontUri) Font.loadAsync({ [settings.fontFamily]: { uri: settings.customFontUri } }).catch(error => console.warn('Custom font load failed:', error?.message || error));
+  }, [settings?.fontFamily, settings?.customFontUri]);
+
   // ------------------------------------------------
   // 10.5 - د فورمونو معلومات
   // ------------------------------------------------
@@ -773,10 +778,12 @@ export default function App() {
   const [formPDFCoverUri, setFormPDFCoverUri] = useState('');
   const [formVideo, setFormVideo] = useState('');
   const [formAudioStartSeconds, setFormAudioStartSeconds] = useState('');
+  const [formAudioEndSeconds, setFormAudioEndSeconds] = useState('');
   const [formPdfPage, setFormPdfPage] = useState('');
   const [formLinkedAudioStartSeconds, setFormLinkedAudioStartSeconds] = useState('');
   const [formLinkedPdfPage, setFormLinkedPdfPage] = useState('');
   const [formLanguage, setFormLanguage] = useState('پښتو');
+  const [formReuseSourceId, setFormReuseSourceId] = useState('');
   const [formMadhhab, setFormMadhhab] = useState('');
   const [formResourceType, setFormResourceType] = useState('درس');
   const [formSource, setFormSource] = useState('');
@@ -1396,7 +1403,7 @@ export default function App() {
       if (isReviewer) await loadPendingLessons();
       setCloudflareStatus(`«${item.title || 'نوی درس'}» د تایید په تمه آنلاین ثبت شو.`);
       // په همدې موبایل کې اصلي محلي فایلونه ساتل کېږي؛ عام URL د تایید وروسته راځي.
-      return { ...item, audioTracks, attachments, linkedSharedResources, mediaIds, pdfCoverMediaId: pdfCoverFile?.mediaId || item.pdfCoverMediaId || '', pdfCoverStoragePath: pdfCoverFile?.storagePath || item.pdfCoverStoragePath || '', cloudReviewStatus: 'pending' };
+      return { ...item, audioTracks, attachments, linkedSharedResources, mediaIds, pdfCoverMediaId: pdfCoverFile?.mediaId || item.pdfCoverMediaId || '', pdfCoverStoragePath: pdfCoverFile?.storagePath || item.pdfCoverStoragePath || '', cloudReviewStatus: 'pending', _pendingLessonId: pendingId };
     } catch (error) {
       // که د یوه فایل یا د pending metadata ثبت ناکام شي، د همدې درس نیمګړي اپلوډونه پاکېږي.
       const uploaded = [...audioTracks, ...attachments, ...(pdfFile ? [pdfFile] : []), ...coverFiles,
@@ -1548,6 +1555,41 @@ export default function App() {
       syncPublishedLessonsForScope(selectedSection, selectedFolder);
     }
   }, [loading, screen, selectedSection, selectedFolder, selectedFolderParent]);
+
+  // فعال علمي فولډر په ۱۵ ثانیو کې د سرور له تازه خپرو شوو درسونو سره همغږی کېږي.
+  // دا د عادي کاروونکو لپاره د اډمین د اصلاح، انتقال او حذف بدلونونه ژر ښکاره کوي.
+  useEffect(() => {
+    if (loading || !selectedSection || !selectedFolder || !['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) return undefined;
+    const section = selectedSection;
+    const folder = selectedFolder;
+    const scopeKey = `${section}::${folder}`;
+    const subscription = onSnapshot(
+      query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey), where('status', '==', 'approved'), limit(500)),
+      snapshot => {
+        const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id !== undefined && item.id !== null).map(item => ({ ...item, cloudReviewStatus: 'approved' }));
+        const incomingById = new Map(incoming.map(item => [String(item.id), item]));
+        const incomingIds = new Set(incomingById.keys());
+        setGlobalItems(current => {
+          const inScope = row => canonicalSection(row?.section) === canonicalSection(section) && String(row?.folder || '') === String(folder || '');
+          const removed = current.filter(row => inScope(row) && row?.cloudReviewStatus === 'approved' && !incomingIds.has(String(row.id)));
+          const base = current.filter(row => !removed.includes(row));
+          const present = new Set();
+          const merged = base.map(row => {
+            const key = String(row?.id ?? '');
+            if (!incomingById.has(key)) return row;
+            present.add(key);
+            return { ...row, ...incomingById.get(key) };
+          });
+          for (const item of incoming) if (!present.has(String(item.id))) merged.unshift(item);
+          AsyncStorage.setItem(STORAGE.global, JSON.stringify(merged)).catch(() => {});
+          if (removed.length) removeOfflineFilesForRemovedLessons(removed, merged).catch(() => {});
+          return merged;
+        });
+      },
+      error => console.warn('Live published lesson refresh failed:', error?.message || error)
+    );
+    return () => subscription?.();
+  }, [loading, screen, selectedSection, selectedFolder]);
 
   async function bootstrapMySuperAdminAccess() {
     if (!auth.currentUser) { Alert.alert('اجازه نشته', 'لومړی خپل حساب ته ننوځئ.'); return; }
@@ -1874,6 +1916,23 @@ export default function App() {
     }
   }
 
+  async function chooseCustomFont() {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({ type: ['font/ttf', 'font/otf', 'application/x-font-ttf', 'application/x-font-opentype', 'application/octet-stream'], copyToCacheDirectory: true, multiple: false });
+      if (picked.canceled || !picked.assets?.[0]?.uri) return;
+      const asset = picked.assets[0];
+      const extension = String(asset.name || '').toLowerCase().endsWith('.otf') ? 'otf' : 'ttf';
+      const directory = `${FileSystem.documentDirectory}custom-fonts/`;
+      await FileSystem.makeDirectoryAsync(directory, { intermediates: true }).catch(() => {});
+      const destination = `${directory}mirath-custom-${Date.now()}.${extension}`;
+      await FileSystem.copyAsync({ from: asset.uri, to: destination });
+      const customFamily = `MirathCustomFont_${Date.now()}`;
+      await Font.loadAsync({ [customFamily]: { uri: destination } });
+      await updateSettings({ fontFamily: customFamily, customFontFamily: customFamily, customFontUri: destination, customFontName: asset.name || 'Custom font' });
+      Alert.alert(t('فونټ فعال شو'), t('دا فونټ په همدې موبایل کې د اپلیکیشن پر متنونو تطبیق شو. په نورو موبایلونو کې باید همدا فونټ جلا وارد شي.'));
+    } catch (error) { Alert.alert(t('فونټ فعال نه شو'), error?.message || t('د TTF/OTF فونټ فایل لوستل ناکام شول.')); }
+  }
+
   async function updateSettings(newSettings) {
     const updated = {
       ...settings,
@@ -1884,15 +1943,10 @@ export default function App() {
     await saveData(STORAGE.settings, updated);
     if (cloudflareUser && hasPermission('editSettings') && ['headingColor', 'textColor', 'fontFamily'].some(key => Object.prototype.hasOwnProperty.call(newSettings, key))) {
       try {
-        await setDoc(doc(db, 'appConfig', 'public'), {
-          visualSettings: {
-            headingColor: updated.headingColor,
-            textColor: updated.textColor,
-            fontFamily: updated.fontFamily
-          },
-          updatedBy: cloudflareUser.uid,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
+        const visualSettings = { headingColor: updated.headingColor, textColor: updated.textColor };
+        // د موبایل له حافظې څخه وارد شوی فونټ یوازې په همدې وسیله موجود وي؛ سرور ته یې نوم مه لېږئ.
+        if (!String(updated.fontFamily || '').startsWith('MirathCustomFont_')) visualSettings.fontFamily = updated.fontFamily;
+        await setDoc(doc(db, 'appConfig', 'public'), { visualSettings, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
       } catch (error) { console.warn('Global visual settings sync failed:', error?.message || error); }
     }
   }
@@ -1908,6 +1962,11 @@ export default function App() {
         ...(Object.keys(visualSettings).length ? visualSettings : {}),
         ...(config.homeDesign ? { homeDesign: { ...(settings.homeDesign || {}), ...config.homeDesign } } : {})
       };
+      if (String(settings.fontFamily || '').startsWith('MirathCustomFont_') && settings.customFontUri) {
+        updated.fontFamily = settings.fontFamily;
+        updated.customFontUri = settings.customFontUri;
+        updated.customFontName = settings.customFontName || '';
+      }
       setSettings(updated);
       await saveData(STORAGE.settings, updated);
       if (config.folderAdmin) { setFolderAdmin(config.folderAdmin); await saveData(STORAGE.folderAdmin, config.folderAdmin); }
@@ -2169,6 +2228,7 @@ export default function App() {
     setFormPDFCoverUri('');
     setFormVideo('');
     setFormAudioStartSeconds('');
+    setFormAudioEndSeconds('');
     setFormPdfPage('');
     setFormLinkedGeneralMaterialId('');
     setFormLinkedAudioMaterialId('');
@@ -2182,6 +2242,7 @@ export default function App() {
     setSharedBrowserSubfolder('');
     setShowSharedBrowser(false);
     setFormLanguage('پښتو');
+    setFormReuseSourceId('');
     setFormMadhhab('');
     setFormResourceType('درس');
     setFormSource('');
@@ -3183,6 +3244,11 @@ export default function App() {
         return;
       }
     }
+    const parsedOptionalAudioEnd = parseOptionalSharedAudioStart(formAudioEndSeconds);
+    if (Number.isNaN(parsedOptionalAudioEnd) || (parsedOptionalAudioEnd != null && parsedOptionalAudioEnd <= (parsedOptionalAudioStart ?? 0))) {
+      Alert.alert(t('ناسم د آډیو پای وخت'), t('د آډیو پای وخت باید د پیل له وخت څخه وروسته وي.'));
+      return;
+    }
     const pdfPageRaw = String(formPdfPage || '').trim();
     const parsedOptionalPdfPage = pdfPageRaw ? Number(pdfPageRaw) : null;
     if (pdfPageRaw && (!Number.isInteger(parsedOptionalPdfPage) || parsedOptionalPdfPage < 1)) {
@@ -3296,6 +3362,7 @@ export default function App() {
       pdfSize: formPDFSize || existingItem?.pdfSize || 0,
       video: formVideo,
       audioStartSeconds: parsedOptionalAudioStart,
+      audioEndSeconds: parsedOptionalAudioEnd,
       pdfPage: parsedOptionalPdfPage,
       linkedGeneralMaterialId: linkedAudioMaterial?.sourceId || formLinkedPdfMaterialId || '',
       linkedAudioMaterialId: linkedAudioMaterial?.sourceId || '',
@@ -3333,6 +3400,20 @@ export default function App() {
       createdAt: existingItem?.createdAt || new Date().toISOString()
     };
 
+    const isPublicNumbered = row => row && !row.isPrivate && !row.isPremium && !row.premiumOnly && !row.premiumCourseId && !row.premiumLessonId && row.accessType !== 'private' && row.visibility !== 'private' && !row.isGeneralMaterial && row.resourceType !== 'arabicAcademicBook';
+    const maxOrder = (rows, field) => rows.reduce((max, row, index) => Math.max(max, Number(row[field] ?? row.sortOrder ?? index)), -1);
+    const sameSectionScope = !!existingItem && canonicalSection(existingItem.section) === canonicalSection(newItem.section);
+    const sameFolderScope = sameSectionScope && String(existingItem.folder || '') === String(newItem.folder || '') && String(existingItem.folderParent || '') === String(newItem.folderParent || '');
+    const sameScholarScope = sameFolderScope && String(existingItem.scholar || '') === String(newItem.scholar || '');
+    const targetSectionRows = globalItems.filter(row => isPublicNumbered(row) && String(row.id) !== String(newItem.id) && canonicalSection(row.section) === canonicalSection(newItem.section));
+    const targetFolderRows = targetSectionRows.filter(row => String(row.folder || '') === String(newItem.folder || '') && String(row.folderParent || '') === String(newItem.folderParent || ''));
+    const targetScholarRows = targetFolderRows.filter(row => String(row.scholar || '') === String(newItem.scholar || ''));
+    newItem.sectionSortOrder = sameFolderScope ? Number(existingItem.sectionSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetSectionRows, 'sectionSortOrder') + 1;
+    newItem.folderSortOrder = sameFolderScope ? Number(existingItem.folderSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetFolderRows, 'folderSortOrder') + 1;
+    newItem.scholarSortOrder = sameScholarScope ? Number(existingItem.scholarSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetScholarRows, 'scholarSortOrder') + 1;
+    newItem.sortOrder = newItem.folderSortOrder;
+    if (formReuseSourceId) newItem.reusedFromLessonId = formReuseSourceId;
+
     if (batchAudioAsLessons && formAudioTracks.length > 1 && !existingItem) {
       const uploadTracks = newItem.audioTracks?.length ? newItem.audioTracks : formAudioTracks;
       let separateLessons = uploadTracks.map((track, index) => ({
@@ -3355,7 +3436,7 @@ export default function App() {
         try {
           const uploadedLessons = [];
           for (let lessonIndex = 0; lessonIndex < separateLessons.length; lessonIndex++) { setCloudflareStatus(`د ${lessonIndex + 1} / ${separateLessons.length} درسونو فایل پورته کېږي: ${separateLessons[lessonIndex].title}`); try { uploadedLessons.push(await uploadLessonMedia(separateLessons[lessonIndex])); } catch (uploadError) { throw new Error(`${uploadedLessons.length} درسونه په بریالیتوب د تایید کتار ته ولېږل شول؛ د بل درس اپلوډ ناکام شو. ${uploadError?.message || ''}`); } }
-          separateLessons = uploadedLessons;
+          separateLessons = uploadedLessons.map(row => { const clean = { ...row }; delete clean._pendingLessonId; return clean; });
         } catch (error) {
           Alert.alert('اپلوډ ناکام شو', error.message || 'د درسونو فایلونه پورته نه شول.');
           return;
@@ -3378,9 +3459,13 @@ export default function App() {
       return;
     }
 
-    if (auth.currentUser && hasPermission('createContent')) {
+    let pendingLessonId = '';
+    if (auth.currentUser && (hasPermission('createContent') || (existingItem && hasPermission('editContent')))) {
       try {
-        Object.assign(newItem, await uploadLessonMedia(newItem));
+        const uploadedItem = await uploadLessonMedia(newItem);
+        pendingLessonId = uploadedItem?._pendingLessonId || '';
+        delete uploadedItem._pendingLessonId;
+        Object.assign(newItem, uploadedItem);
       } catch (error) {
         Alert.alert('اپلوډ ناکام شو', error.message || 'د درس فایلونه پورته نه شول.');
         return;
@@ -3391,6 +3476,16 @@ export default function App() {
       ? globalItems.map(item => item.id === existingItem.id ? newItem : item)
       : [newItem, ...globalItems];
     await saveGlobalItems(updatedGlobalItems);
+    let publishedImmediately = false;
+    if (existingItem?.cloudReviewStatus === 'approved' && pendingLessonId && ['admin', 'superadmin'].includes(cloudflareRole) && hasPermission('publish')) {
+      try {
+        await workerAdminCall('reviewPendingLesson', { lessonId: pendingLessonId, decision: 'approve' });
+        await syncAllPublishedLessons(true);
+        publishedImmediately = true;
+      } catch (publishError) {
+        Alert.alert('اصلاحات خوندي شوې، خو لا نه دي خپرې شوې', publishError?.message || 'د سرور تایید ناکام شو؛ درس د کتنې په کتار کې پاتې دی.');
+      }
+    }
     if (existingItem) {
       setSelectedItem(newItem);
       if (favorites.some(favorite => favorite.id === existingItem.id)) {
@@ -3411,7 +3506,8 @@ export default function App() {
     else if (selectedAcademicType) { setScreen(selectedAcademicAyah ? 'quranAcademicAyahDetails' : 'quranAcademicAyahs'); }
     else { setScreen(savedAsQuran ? 'quran' : 'sectionFolder'); }
     if (auth.currentUser && hasPermission('createContent')) {
-      Alert.alert('درس ثبت شو', 'فایلونه آنلاین ته پورته شول او د اډمین د وروستي تایید په تمه دي. تر تایید مخکې عامو کاروونکو ته نه ښکاري.');
+      if (publishedImmediately) Alert.alert('اصلاحات خپاره شول', 'د موجود درس بدلونونه سرور ته ولېږدول شول او د کاروونکو په کتابتون کې به تر نږدې ۱۵ ثانیو پورې تازه شي.');
+      else if (!(existingItem?.cloudReviewStatus === 'approved' && pendingLessonId && ['admin', 'superadmin'].includes(cloudflareRole) && hasPermission('publish'))) Alert.alert('درس ثبت شو', 'فایلونه آنلاین ته پورته شول او د اډمین د وروستي تایید په تمه دي. تر تایید مخکې عامو کاروونکو ته نه ښکاري.');
     }
   }
 
@@ -3443,6 +3539,23 @@ export default function App() {
       setScreen('deletedLessons');
     } catch (error) { Alert.alert('ستونزه', error?.message || 'د حذف شوو درسونو لېست ترلاسه نه شو.'); }
     finally { setDeletedLessonsBusy(false); }
+  }
+
+  async function permanentlyDeleteLesson(id) {
+    const row = deletedLessons.find(item => String(item.id) === String(id));
+    Alert.alert(t('تل لپاره حذف'), `«${row?.item?.title || id}» به د حذف شوو درسونو له لېسته هم پاک شي. دا عمل بېرته نه راګرځي. شریک شوي فایلونه به یوازې هغه وخت وساتل شي چې بل درس یې کاروي.`, [
+      { text: 'لغوه', style: 'cancel' },
+      { text: t('تل لپاره حذف'), style: 'destructive', onPress: async () => {
+        try {
+          setDeletedLessonsBusy(true);
+          await workerAdminCall('hardDeleteDeletedLesson', { lessonId: String(id) });
+          const result = await workerAdminCall('listDeletedLessons');
+          setDeletedLessons(Array.isArray(result.items) ? result.items : []);
+          Alert.alert(t('تل لپاره حذف'), 'درس او هغه ځانګړي فایلونه چې بل درس یې نه کاروي، له سرور څخه پاک شول.');
+        } catch (error) { Alert.alert('حذف ناکام شو', error?.message || 'درس تل لپاره حذف نه شو.'); }
+        finally { setDeletedLessonsBusy(false); }
+      }}
+    ]);
   }
 
   async function restoreDeletedLesson(id) {
@@ -3491,13 +3604,30 @@ export default function App() {
   // 20.1 - پرمختللی آډیو پلیر او د نقطو نښه کول
   // ==================================================
 
-  function getAudioQueue() {
-    const orderedItems = globalItems.map((item, index) => ({ item, index })).sort((a, b) => {
-      const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
-      const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
-      return ao - bo || a.index - b.index;
-    }).map(row => row.item);
-    return orderedItems.flatMap(item => {
+  function getAudioQueue(anchorItem = audioItemRef.current || selectedItem) {
+    const baseId = String(anchorItem?.id || '').split('::')[0];
+    const anchor = globalItems.find(row => String(row.id) === baseId) || anchorItem;
+    const isPublic = item => item && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && item.courseAccess !== 'private' && !item.isGeneralMaterial;
+    let orderedRows = globalItems.map((item, index) => ({ item, index })).filter(({ item }) => isPublic(item));
+    if (anchor?.section && anchor?.folder) {
+      orderedRows = orderedRows.filter(({ item }) => canonicalSection(item.section) === canonicalSection(anchor.section) && String(item.folder || '') === String(anchor.folder || '') && String(item.folderParent || '') === String(anchor.folderParent || ''));
+      orderedRows.sort((a, b) => {
+        const av = a.item.folderSortOrder ?? a.item.sortOrder;
+        const bv = b.item.folderSortOrder ?? b.item.sortOrder;
+        const ao = av !== undefined && av !== null && Number.isFinite(Number(av)) ? Number(av) : a.index;
+        const bo = bv !== undefined && bv !== null && Number.isFinite(Number(bv)) ? Number(bv) : b.index;
+        return ao - bo || a.index - b.index;
+      });
+    } else {
+      orderedRows.sort((a, b) => {
+        const av = a.item.sortOrder;
+        const bv = b.item.sortOrder;
+        const ao = av !== undefined && av !== null && Number.isFinite(Number(av)) ? Number(av) : a.index;
+        const bo = bv !== undefined && bv !== null && Number.isFinite(Number(bv)) ? Number(bv) : b.index;
+        return ao - bo || a.index - b.index;
+      });
+    }
+    return orderedRows.flatMap(({ item }) => {
       const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length
         ? item.audioTracks
         : (item.audio ? [{ id: 'main', name: item.title || 'آډیو', uri: item.audio }] : []);
@@ -3899,7 +4029,7 @@ export default function App() {
         try { audioSoundRef.current.pause(); audioSoundRef.current.clearLockScreenControls(); audioSoundRef.current.remove(); } catch (error) {}
         audioSoundRef.current = null;
       }
-      if (!audioQueueRef.current.some(row => String(row.id) === String(item.id))) audioQueueRef.current = getAudioQueue();
+      if (!String(item.id || '').startsWith('offline-')) audioQueueRef.current = getAudioQueue(item);
       audioFinishHandledRef.current = false;
       let startAt = Number.isFinite(requestedPosition) ? requestedPosition : Math.max(0, Number(item.audioStartSeconds || 0)) * 1000;
       const endAt = item.audioEndSeconds == null || item.audioEndSeconds === '' ? null : Math.max(0, Number(item.audioEndSeconds)) * 1000;
@@ -4031,8 +4161,10 @@ export default function App() {
   }
 
   async function playNextAudio(previous = false) {
-    const queue = audioQueueRef.current.length ? audioQueueRef.current : getAudioQueue();
     const current = audioItemRef.current;
+    const isOfflineQueue = String(current?.id || '').startsWith('offline-');
+    const queue = isOfflineQueue && audioQueueRef.current.length ? audioQueueRef.current : getAudioQueue(current);
+    if (!isOfflineQueue) audioQueueRef.current = queue;
     const index = queue.findIndex(item => item.id === current?.id);
     const nextIndex = previous ? index - 1 : index + 1;
     if (nextIndex < 0 || nextIndex >= queue.length) {
@@ -5975,6 +6107,7 @@ export default function App() {
     if (!requireCloudflarePermission('editContent', 'د موجودو درسونو د اصلاح اجازه نه لرئ.')) return;
     if (!item?.id) return;
     setEditingGlobalItemId(item.id);
+    setFormReuseSourceId('');
     setSelectedItem(item);
     setFormTitle(item.title || '');
     setFormDescription(item.description || '');
@@ -5991,6 +6124,7 @@ export default function App() {
     setFormPDFCoverUri(item.pdfCoverUri || '');
     setFormVideo(item.video || '');
     setFormAudioStartSeconds(item.audioStartSeconds != null ? String(item.audioStartSeconds) : '');
+    setFormAudioEndSeconds(item.audioEndSeconds != null ? String(item.audioEndSeconds) : '');
     setFormPdfPage(item.pdfPage != null ? String(item.pdfPage) : '');
     setFormLinkedGeneralMaterialId(item.linkedGeneralMaterialId || '');
     const legacyLinkedSource = globalItems.find(row => row.id === item.linkedGeneralMaterialId);
@@ -6742,18 +6876,20 @@ export default function App() {
   // ۱) د علمي برخې ټول درسونه، ۲) د کتاب/فولډر ټول درسونه، ۳) د همدې عالم درسونه.
   // ترتیب د sortOrder له مخې دی؛ که sortOrder نه وي، د کتابتون اوسنی ترتیب ساتل کېږي.
   function getScholarLessonNumbering(section, folder, folderParent, scholar) {
-    const ordered = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
-      .filter(({ item }) => item && item.scholar && item.title && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && !item.isGeneralMaterial && item.resourceType !== 'arabicAcademicBook')
-      .sort((a, b) => {
-        const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
-        const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
-        return ao - bo || a.originalIndex - b.originalIndex;
-      }).map(row => row.item);
+    const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
+      .filter(({ item }) => item && item.scholar && item.title && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && !item.isGeneralMaterial && item.resourceType !== 'arabicAcademicBook');
     const sameSection = item => canonicalSection(item.section) === canonicalSection(section);
     const sameFolder = item => sameSection(item) && String(item.folder || '') === String(folder || '') && String(item.folderParent || '') === String(folderParent || '');
-    const sectionRows = ordered.filter(sameSection);
-    const folderRows = ordered.filter(sameFolder);
-    const scholarRows = ordered.filter(item => sameFolder(item) && String(item.scholar || '') === String(scholar || ''));
+    const orderBy = field => (a, b) => {
+      const aValue = a.item[field] ?? a.item.sortOrder;
+      const bValue = b.item[field] ?? b.item.sortOrder;
+      const ao = aValue !== undefined && aValue !== null && Number.isFinite(Number(aValue)) ? Number(aValue) : a.originalIndex;
+      const bo = bValue !== undefined && bValue !== null && Number.isFinite(Number(bValue)) ? Number(bValue) : b.originalIndex;
+      return ao - bo || a.originalIndex - b.originalIndex;
+    };
+    const sectionRows = rows.filter(({ item }) => sameSection(item)).sort(orderBy('sectionSortOrder')).map(row => row.item);
+    const folderRows = rows.filter(({ item }) => sameFolder(item)).sort(orderBy('folderSortOrder')).map(row => row.item);
+    const scholarRows = rows.filter(({ item }) => sameFolder(item) && String(item.scholar || '') === String(scholar || '')).sort(orderBy('scholarSortOrder')).map(row => row.item);
     const sectionNumbers = new Map(sectionRows.map((item, index) => [String(item.id), index + 1]));
     const folderNumbers = new Map(folderRows.map((item, index) => [String(item.id), index + 1]));
     const scholarNumbers = new Map(scholarRows.map((item, index) => [String(item.id), index + 1]));
@@ -6806,7 +6942,22 @@ export default function App() {
     try {
       await workerAdminCall('reorderPublishedLessons', { section: selectedSection, folder: item.folder || selectedFolder, folderParent: item.folderParent || '', orderedIds });
       const orderMap = new Map(orderedIds.map((id, i) => [id, i]));
-      const updated = globalItems.map(row => orderMap.has(String(row.id)) ? { ...row, sortOrder: orderMap.get(String(row.id)) } : row);
+      const scholarCounters = new Map();
+      const scholarOrderMap = new Map();
+      for (const id of orderedIds) {
+        const row = rows.find(candidate => String(candidate.id) === String(id));
+        if (!row) continue;
+        const scholar = String(row.scholar || '');
+        const scholarSortOrder = scholarCounters.get(scholar) || 0;
+        scholarCounters.set(scholar, scholarSortOrder + 1);
+        scholarOrderMap.set(String(id), scholarSortOrder);
+      }
+      const updated = globalItems.map(row => {
+        const key = String(row.id);
+        if (!orderMap.has(key)) return row;
+        const folderSortOrder = orderMap.get(key);
+        return { ...row, sortOrder: folderSortOrder, folderSortOrder, scholarSortOrder: scholarOrderMap.get(key) ?? row.scholarSortOrder };
+      });
       await saveGlobalItems(updated);
     } catch (error) { Alert.alert('ترتیب بدل نه شو', error?.message || 'د سرور ترتیب ثبت نه شو.'); }
   }
@@ -7356,7 +7507,7 @@ export default function App() {
               const folders = getSectionFolders(section);
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
-                  <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} درسونه · {folders.length} اصلي فولډرونه</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
+                  <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} {t("درسونه")} · {folders.length} {t("اصلي فولډرونه")}</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
                 </TouchableOpacity>
                 {isSectionOpen ? folders.map(folder => {
                   const folderKey = `${sectionKey}::${folder.name}`;
@@ -7364,14 +7515,17 @@ export default function App() {
                   const subCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === folder.name && !(item.folderParent || '')).length;
                   const childCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folderParent === folder.name).length;
                   return <View key={folderKey}>
-                    <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ marginRight: 18, paddingVertical: 9, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}>
-                      <Text style={{ color: COLORS.goldLight, flex: 1, textAlign: 'right' }}>{localizeAcademicName(folder.name, settings.language)}</Text><Text style={styles.smallMuted}>{subCount + childCount}</Text><Text style={{ color: COLORS.gold, marginRight: 8 }}>{isFolderOpen ? '⌄' : '‹'}</Text>
+                    <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ marginRight: 14, marginTop: 7, paddingVertical: 12, paddingHorizontal: 13, minHeight: 56, borderRadius: 13, borderWidth: 1.3, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30', flexDirection: 'row-reverse', alignItems: 'center' }}>
+                      <Ionicons name="folder-open-outline" size={23} color={COLORS.gold} />
+                      <Text style={{ color: homeDesign.subFolderTextColor || COLORS.goldLight, flex: 1, textAlign: 'right', marginRight: 9, fontSize: 17, fontWeight: '800' }}>{localizeAcademicName(folder.name, settings.language)}</Text>
+                      <View style={{ backgroundColor: '#31533F', borderRadius: 16, borderWidth: 1, borderColor: '#6E8C6F', paddingHorizontal: 10, paddingVertical: 4 }}><Text style={{ color: '#FFF0B4', fontSize: 13, fontWeight: '800' }}>{subCount + childCount}</Text></View>
+                      <Text style={{ color: COLORS.gold, marginRight: 8, fontSize: 20 }}>{isFolderOpen ? '⌄' : '‹'}</Text>
                     </TouchableOpacity>
                     {isFolderOpen ? <>
-                      <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 34, paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row-reverse' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right' }}>د همدې فولډر درسونه</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
+                      <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 30, marginTop: 5, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#1B3629', borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '700' }}>{t("د همدې فولډر درسونه")}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
                       {(folder.children || []).map(child => {
                         const childRows = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === child && item.folderParent === folder.name);
-                        return <TouchableOpacity key={`${folderKey}::${child}`} onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 48, paddingVertical: 7, paddingHorizontal: 12, borderBottomWidth: 1, borderBottomColor: COLORS.border, flexDirection: 'row-reverse' }}><Text style={{ color: COLORS.muted, flex: 1, textAlign: 'right' }}>↳ {localizeAcademicName(child, settings.language)}</Text><Text style={styles.smallMuted}>{childRows.length}</Text></TouchableOpacity>;
+                        return <TouchableOpacity key={`${folderKey}::${child}`} onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 43, marginTop: 5, paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>;
                       })}
                     </> : null}
                   </View>;
@@ -7383,7 +7537,7 @@ export default function App() {
 
         {screen === 'scholarSection' && selectedHomeGroup && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title={selectedHomeGroup.title} subtitle={selectedScholar} onBack={goBack} />
+            <PageHeader title={localizeAcademicName(selectedHomeGroup.title, settings.language)} subtitle={selectedScholar} onBack={goBack} />
             {selectedHomeGroup.sections.map(section => {
               const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
                 .filter(({ item }) => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (!selectedFolder || item.folder === selectedFolder) && (!selectedFolderParent || (item.folderParent || '') === selectedFolderParent))
@@ -7401,15 +7555,15 @@ export default function App() {
                   const scholarNo = numbering.scholarNumbers.get(String(item.id)) || 0;
                   return <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 13, borderColor: COLORS.gold + '88' }]}>
                     <View style={{ minWidth: 48, height: 48, borderRadius: 13, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center', marginLeft: 11, borderWidth: 1, borderColor: '#F5D982' }}>
-                      <Text style={{ color: '#14251B', fontSize: 20, fontWeight: '900' }}>{String(scholarNo).padStart(2, '0')}</Text>
+                      <Text style={{ color: '#14251B', fontSize: 22, fontWeight: '900' }}>{String(scholarNo).padStart(2, '0')}</Text>
                     </View>
                     <TouchableOpacity style={[styles.flexText, { alignItems: 'center' }]} onPress={() => openItem(item)}>
                       <Text style={[styles.lessonTitle, { textAlign: 'center', width: '100%', fontSize: 17 }]}>{item.title}</Text>
-                      <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 6 }]}>{item.folder || 'عمومي'} · {item.audio || item.audioTracks?.length ? 'آډیو ' : ''}{item.pdf ? 'PDF' : ''}</Text>
+                      <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 6 }]}>{localizeAcademicName(item.folder || 'عمومي', settings.language)} · {item.audio || item.audioTracks?.length ? t('آډیو') + ' ' : ''}{item.pdf ? 'PDF' : ''}</Text>
                       <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', justifyContent: 'center', gap: 5, marginTop: 8 }}>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, fontSize: 10 }}>د برخې نمبر: {sectionNo}/{numbering.sectionTotal}</Text>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, fontSize: 10 }}>د کتاب نمبر: {folderNo}/{numbering.folderTotal}</Text>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 7, fontSize: 10 }}>د عالم نمبر: {scholarNo}/{numbering.scholarTotal}</Text>
+                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د برخې نمبر:")} {sectionNo}/{numbering.sectionTotal}</Text>
+                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د کتاب نمبر:")} {folderNo}/{numbering.folderTotal}</Text>
+                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د عالم نمبر:")} {scholarNo}/{numbering.scholarTotal}</Text>
                       </View>
                     </TouchableOpacity>
                     {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>}
@@ -7651,14 +7805,14 @@ export default function App() {
         {/* د څو پوړیزو علمي فولډرونو دویمه کچه */}
         {screen === 'sectionSubFolders' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title={selectedFolderParent} subtitle={localizeAcademicName(selectedSection, settings.language)} onBack={goBack} />
+            <PageHeader title={localizeAcademicName(selectedFolderParent, settings.language)} subtitle={localizeAcademicName(selectedSection, settings.language)} onBack={goBack} />
             <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې اصلي فولډر او ټولو فرعي فولډرونو درسونه ډاونلوډ'} secondary onPress={() => { const childNames = getOrderedSubFolders(selectedSection, selectedFolderParent); const rows = globalItems.filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection) && ((item.folder === selectedFolderParent && !item.folderParent) || item.folderParent === selectedFolderParent || childNames.includes(item.folder))); downloadItemsAsZip(rows, `${selectedSection}-${selectedFolderParent}`); }} />
             <GoldButton title="▣ د دې اصلي فولډر عمومي کتابونه، PDF او آډیو" secondary onPress={() => { setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }} />
             {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' && (
               <View style={styles.formCard}>
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>فرعي فولډرونه اداره کړئ</Text>
-                <Field textColor={settings.textColor} label="نوی فرعي فولډر" value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="نوم ولیکئ" />
-                <GoldButton title="＋ فرعي فولډر اضافه کړئ" onPress={addSubFolder} />
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("فرعي فولډرونه اداره کړئ")}</Text>
+                <Field textColor={settings.textColor} label={t("نوی فرعي فولډر")} value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="نوم ولیکئ" />
+                <GoldButton title={t("＋ فرعي فولډر اضافه کړئ")} onPress={addSubFolder} />
               </View>
             )}
             {hasPermission('manageFolders') && selectedFolderParent === 'اسماء او صفات' && (
@@ -7674,10 +7828,11 @@ export default function App() {
               : getOrderedSubFolders(selectedSection, selectedFolderParent)
             ).map((child, index) => (
               <React.Fragment key={child}>
-              <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground, borderColor: homeDesign.folderBorderColor, flexDirection: 'column', alignItems: 'stretch' }]}>
-                <TouchableOpacity style={{ width: '100%', paddingBottom: 8 }} onPress={() => openFolder(child, selectedFolderParent)}>
-                  <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight, fontSize: homeDesign.subFolderTitleSize || 16, textAlign: 'center', width: '100%' }]} numberOfLines={2}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : child}</Text>
-                  <Text style={styles.smallMuted}>{getFolderItemCount({ name: child })} مواد</Text>
+              <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 16, paddingVertical: 15, paddingHorizontal: 14, flexDirection: 'column', alignItems: 'stretch', marginBottom: 10 }]}>
+                <TouchableOpacity style={{ width: '100%', paddingBottom: 10, alignItems: 'center' }} onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button">
+                  <View style={{ width: 42, height: 42, borderRadius: 13, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center', marginBottom: 8 }}><Ionicons name="folder-open" size={23} color="#14251B" /></View>
+                  <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || '#FFF4D0', fontSize: Math.max(18, homeDesign.subFolderTitleSize || 18), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 27 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
+                  <View style={{ marginTop: 8, paddingHorizontal: 13, paddingVertical: 5, borderRadius: 20, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 13, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
                 </TouchableOpacity>
                 {(hasPermission('reorderFolders') || hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) ? <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 12, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 }}>
                   {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
@@ -7833,13 +7988,13 @@ export default function App() {
 
             {!selectedFolderParent && (
               <View style={styles.formCard}>
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې اصلي فولډر فرعي فولډرونه</Text>
-                {hasPermission('manageFolders') && <><Field textColor={settings.textColor} label="نوی فرعي فولډر" value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="د فرعي فولډر نوم" /><GoldButton title="＋ فرعي فولډر اضافه کړئ" onPress={addSubFolder} /></>}
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د دې اصلي فولډر فرعي فولډرونه")}</Text>
+                {hasPermission('manageFolders') && <><Field textColor={settings.textColor} label={t("نوی فرعي فولډر")} value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="د فرعي فولډر نوم" /><GoldButton title={t("＋ فرعي فولډر اضافه کړئ")} onPress={addSubFolder} /></>}
                 {(getSectionFolders(selectedSection).find(row => row.name === selectedFolder)?.children || []).map((child, index) => (
-                  <View key={child} style={styles.lessonCard}>
+                  <View key={child} style={[styles.lessonCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 14, minHeight: 66, paddingVertical: 13, paddingHorizontal: 12 }]}>
                     <TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => openFolder(child, selectedFolder)}>
-                      <Ionicons name="folder-outline" size={20} color={COLORS.gold} />
-                      <Text style={[styles.lessonTitle, { flex: 1, marginRight: 8 }]}>{localizeAcademicName(child, settings.language)}</Text>
+                      <Ionicons name="folder-open" size={25} color={COLORS.gold} />
+                      <Text style={[styles.lessonTitle, { flex: 1, marginRight: 10, fontSize: 18, fontWeight: '800', color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{localizeAcademicName(child, settings.language)}</Text>
                     </TouchableOpacity>
                     {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
                     {hasPermission('manageFolders') && <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
@@ -7883,7 +8038,7 @@ export default function App() {
                   style={styles.flexText}
                   onPress={() => openItem(item)}
                 >
-                  <Text style={styles.lessonTitle}>
+                  <Text style={[styles.lessonTitle, { fontSize: 18, fontWeight: '900', color: settings.textColor, lineHeight: 27 }]}>
                     {index + 1}. {item.title}
                   </Text>
 
@@ -7976,6 +8131,26 @@ export default function App() {
               placeholder={t("د درس په اړه معلومات")}
               multiline
             />
+
+            {!editingGlobalItemId && !generalMaterialsScope ? <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("له مخکې خپاره شوي درس څخه بیا استفاده")}</Text>
+              <Text style={styles.smallMuted}>{t("یو عام خپور شوی درس وټاکئ؛ آډیو، PDF او ضمیمې به د اصلي فایل له بیا اپلوډ پرته له نوي درس سره ونښلول شي. د نوي درس سرلیک او تشریح جلا ولیکئ؛ د آډیو د پیل او پای وخت هم ټاکلی شئ.")}</Text>
+              {globalItems.filter(row => row?.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && (row.audio || row.audioTracks?.length || row.pdf || row.attachments?.length)).slice(0, 80).map(row => <TouchableOpacity key={`reuse-${row.id}`} onPress={() => {
+                setFormReuseSourceId(String(row.id));
+                const tracks = Array.isArray(row.audioTracks) && row.audioTracks.length ? row.audioTracks : (row.audio ? [{ id: `reuse-${row.id}`, name: row.title || 'آډیو', uri: row.audio, mediaId: row.audioMediaId || '' }] : []);
+                setFormAudioTracks(tracks); setFormAudio(tracks[0]?.uri || row.audio || '');
+                setFormAttachments(Array.isArray(row.attachments) ? row.attachments : []);
+                setFormPDF(row.pdf || ''); setFormPDFName(row.pdfName || row.title || ''); setFormPDFSize(Number(row.pdfSize || 0));
+                setFormPDFCoverUri(row.pdfCoverUri || ''); setFormVideo(row.video || '');
+                setFormAudioStartSeconds(row.audioStartSeconds != null ? String(row.audioStartSeconds) : '');
+                setFormAudioEndSeconds(row.audioEndSeconds != null ? String(row.audioEndSeconds) : '');
+                setFormPdfPage(row.pdfPage != null ? String(row.pdfPage) : '');
+              }} style={{ flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 9, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: formReuseSourceId === String(row.id) ? COLORS.gold : COLORS.border, backgroundColor: formReuseSourceId === String(row.id) ? COLORS.card2 : COLORS.card }}>
+                <Ionicons name={formReuseSourceId === String(row.id) ? 'checkmark-circle' : 'play-circle-outline'} size={21} color={COLORS.gold} />
+                <View style={{ flex: 1, marginRight: 9 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: '700' }}>{row.title}</Text><Text style={[styles.smallMuted, { textAlign: 'right' }]}>{row.scholar || ''} · {localizeAcademicName(row.section || '', settings.language)} · {localizeAcademicName(row.folder || '', settings.language)}</Text></View>
+              </TouchableOpacity>)}
+              {!!formReuseSourceId ? <GoldButton title={t("د بیا کارونې سرچینه لرې کړه")} secondary onPress={() => { setFormReuseSourceId(''); setFormAudioTracks([]); setFormAudio(''); setFormAudioStartSeconds(''); setFormAudioEndSeconds(''); setFormAttachments([]); setFormPDF(''); setFormPDFName(''); setFormPDFSize(0); setFormPDFCoverUri(''); setFormVideo(''); }} /> : null}
+            </View> : null}
 
             <Field textColor={settings.textColor}
               label={t("د درس متن")}
@@ -8172,7 +8347,8 @@ export default function App() {
               <GoldButton title="▣ اختیاري ویډیو وټاکئ" secondary onPress={pickVideo} />
               {formVideo ? <Text style={styles.fileSelected}>ویډیو انتخاب شوه ✓</Text> : <Text style={styles.smallMuted}>ویډیو هم اختیاري ده.</Text>}
               <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 10 }]}>د فرعي برخې د پیل نقطه (اختیاري)</Text>
-              <SecondsPicker label="د آډیو د پیل وخت (اختیاري)" value={formAudioStartSeconds} onChange={setFormAudioStartSeconds} maximum={24 * 60 * 60} />
+              <SecondsPicker label={t("د آډیو د پیل وخت (اختیاري)")} value={formAudioStartSeconds} onChange={setFormAudioStartSeconds} maximum={24 * 60 * 60} />
+              <SecondsPicker label={t("د آډیو د پای وخت (اختیاري)")} value={formAudioEndSeconds} onChange={setFormAudioEndSeconds} maximum={24 * 60 * 60} />
               <Field textColor={settings.textColor} label="د PDF د پیل مخ" value={formPdfPage} onChangeText={setFormPdfPage} placeholder="تش پرېښودل = له لومړي مخ څخه" keyboardType="numeric" />
               <Text style={styles.smallMuted}>دا دواړه اختیارونه اختیاري دي؛ که د آډیو پیل تش پرېږدئ، له صفره به شروع شي؛ که پای هم تش وي، تر طبیعي پای پورې به روان وي. د PDF پیل مخ او پای مخ هم اختیاري دي.</Text>
               <GoldButton title="＋ نور فایلونه یوځای وټاکئ (Word، PowerPoint، انځور، PDF، ویډیو...)" secondary onPress={pickLessonAttachments} />
@@ -9285,11 +9461,14 @@ export default function App() {
 
         {screen === 'deletedLessons' && (
           <ScrollView contentContainerStyle={styles.pageContent}>
-            <PageHeader title="حذف شوي درسونه" subtitle="دا درسونه له عام کتابتون څخه لرې دي؛ دلته یې بېرته خپرولای شئ." onBack={() => setScreen('settings')} />
+            <PageHeader title={t("حذف شوي درسونه")} subtitle={t("دا درسونه له عام کتابتون څخه لرې دي؛ دلته یې بېرته خپرولای شئ.")} onBack={() => setScreen('settings')} />
             <GoldButton title={deletedLessonsBusy ? 'مهرباني وکړئ انتظار...' : '↻ لېست تازه کړه'} secondary onPress={loadDeletedLessons} />
             {deletedLessons.map(row => <View key={row.id} style={styles.lessonCard}>
               <View style={styles.flexText}><Text style={styles.lessonTitle}>{row.item?.title || row.id}</Text><Text style={styles.smallMuted}>{row.section || ''} · {row.folder || ''}</Text><Text style={styles.smallMuted}>حذف: {row.deletedAt ? new Date(row.deletedAt).toLocaleString() : '—'}</Text></View>
-              <GoldButton title="بېرته خپور کړه" onPress={() => restoreDeletedLesson(row.id)} />
+              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 }}>
+                <GoldButton title={t("بېرته خپور کړه")} onPress={() => restoreDeletedLesson(row.id)} />
+                <GoldButton title={t("تل لپاره حذف")} secondary onPress={() => permanentlyDeleteLesson(row.id)} />
+              </View>
             </View>)}
             {!deletedLessons.length && !deletedLessonsBusy ? <Text style={styles.emptyText}>د بېرته راګرځولو لپاره حذف شوی درس نشته.</Text> : null}
           </ScrollView>
@@ -9450,19 +9629,19 @@ export default function App() {
 
             </>}
             {(!settingsSearch || ['آډیو','پوښ','audio','cover'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د آډیو پوښ شخصي ډیزاین</Text>
-              <Field textColor={settings.textColor} label="د پوښ اصلي لیکنه" value={settings.audioCoverText || 'میراث اسلام'} onChangeText={value => updateSettings({ audioCoverText: value })} placeholder="د پوښ سرلیک" />
-              <Field textColor={settings.textColor} label="لاندې لیکنه / اعلان" value={settings.audioCoverSubtitle || ''} onChangeText={value => updateSettings({ audioCoverSubtitle: value })} placeholder="اختیاري پیغام" />
-              <Field textColor={settings.textColor} label="د پوښ شالید رنګ (HEX)" value={settings.audioCoverBackground || '#123D2A'} onChangeText={value => updateSettings({ audioCoverBackground: value })} placeholder="#123D2A" />
-              <Field textColor={settings.textColor} label="د لیکنې رنګ (HEX)" value={settings.audioCoverTextColor || '#E4C879'} onChangeText={value => updateSettings({ audioCoverTextColor: value })} placeholder="#E4C879" />
-              <GoldButton title="🖼️ د پوښ خپل عکس وټاکئ" secondary onPress={pickAudioCoverImage} />
-              {settings.audioCoverImageUri ? <GoldButton title="د پوښ عکس لرې کړئ" secondary onPress={() => updateSettings({ audioCoverImageUri: '' })} /> : null}
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د آډیو پوښ شخصي ډیزاین")}</Text>
+              <Field textColor={settings.textColor} label={t("د پوښ اصلي لیکنه")} value={settings.audioCoverText || 'میراث اسلام'} onChangeText={value => updateSettings({ audioCoverText: value })} placeholder={t("د پوښ سرلیک")} />
+              <Field textColor={settings.textColor} label={t("لاندې لیکنه / اعلان")} value={settings.audioCoverSubtitle || ''} onChangeText={value => updateSettings({ audioCoverSubtitle: value })} placeholder={t("اختیاري پیغام")} />
+              <Field textColor={settings.textColor} label={t("د پوښ شالید رنګ (HEX)")} value={settings.audioCoverBackground || '#123D2A'} onChangeText={value => updateSettings({ audioCoverBackground: value })} placeholder="#123D2A" />
+              <Field textColor={settings.textColor} label={t("د لیکنې رنګ (HEX)")} value={settings.audioCoverTextColor || '#E4C879'} onChangeText={value => updateSettings({ audioCoverTextColor: value })} placeholder="#E4C879" />
+              <GoldButton title={t("🖼️ د پوښ خپل عکس وټاکئ")} secondary onPress={pickAudioCoverImage} />
+              {settings.audioCoverImageUri ? <GoldButton title={t("د پوښ عکس لرې کړئ")} secondary onPress={() => updateSettings({ audioCoverImageUri: '' })} /> : null}
               <View style={{ height: 170, borderRadius: 14, overflow: 'hidden', marginTop: 10, backgroundColor: settings.audioCoverBackground || '#123D2A', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: COLORS.gold }}>
                 {settings.audioCoverImageUri ? <Image source={{ uri: settings.audioCoverImageUri }} style={{ position: 'absolute', width: '100%', height: '100%' }} resizeMode="cover" /> : null}
                 <Text style={{ color: settings.audioCoverTextColor || COLORS.gold, fontSize: 20, fontWeight: 'bold', textAlign: 'center' }}>{settings.audioCoverText || 'میراث اسلام'}</Text>
                 <Text style={{ color: settings.audioCoverTextColor || COLORS.gold, fontSize: 12, textAlign: 'center', marginTop: 8 }}>{settings.audioCoverSubtitle || ''}</Text>
               </View>
-              <Text style={styles.smallMuted}>دا عمومي پوښ په ټولو آډیو درسونو کې کارېږي. د کتاب/فولډر لپاره جلا پوښ به په بل پرمختګ کې ورزیات کړو.</Text>
+              <Text style={styles.smallMuted}>{t("دا عمومي پوښ په ټولو آډیو درسونو کې کارېږي. د کتاب/فولډر لپاره جلا پوښ به په بل پرمختګ کې ورزیات کړو.")}</Text>
             </View>}
 
             {(!settingsSearch || ['رنګ','رنګونه','متن','سرلیک','ډیزاین','color','colors','design','text'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <TouchableOpacity style={styles.optionRow} onPress={() => setShowColorSettings(value => !value)}><Text style={[styles.optionText, { color: settings.textColor }]}>🎨 د رنګونو او بڼې تنظیمات {showColorSettings ? '−' : '+'}</Text><Ionicons name={showColorSettings ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.gold} /></TouchableOpacity>}
@@ -9494,7 +9673,7 @@ export default function App() {
                   style={styles.optionRow}
                   onPress={() => updateSettings({ textColor: color.value })}
                 >
-                  <Text style={[styles.optionText, { color: settings.textColor }]}>{color.label}</Text>
+                  <Text style={[styles.optionText, { color: settings.textColor }]}>{t(color.label)}</Text>
                   <View style={[styles.colorCircle, { backgroundColor: color.value, borderWidth: settings.textColor === color.value ? 3 : 1, borderColor: settings.textColor === color.value ? COLORS.gold : COLORS.border }]} />
                 </TouchableOpacity>
               ))}
@@ -9502,7 +9681,7 @@ export default function App() {
             </View>
 
             <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د سرلیکونو رنګ</Text>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د سرلیکونو رنګ")}</Text>
               {[
                 { label: 'طلایي', value: '#F0DDAA' },
                 { label: 'سپین', value: '#FFFFFF' },
@@ -9514,23 +9693,25 @@ export default function App() {
                 { label: 'لیمويي', value: '#D7E879' }
               ].map(color => (
                 <TouchableOpacity key={color.value} style={styles.optionRow} onPress={() => updateSettings({ headingColor: color.value })}>
-                  <Text style={[styles.optionText, { color: settings.headingColor }]}>{color.label}</Text>
+                  <Text style={[styles.optionText, { color: settings.headingColor }]}>{t(color.label)}</Text>
                   <View style={[styles.colorCircle, { backgroundColor: color.value, borderWidth: settings.headingColor === color.value ? 3 : 1, borderColor: settings.headingColor === color.value ? COLORS.gold : COLORS.border }]} />
                 </TouchableOpacity>
               ))}
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د سرلیک نمونه – میراث اسلام</Text>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د سرلیک نمونه – میراث اسلام")}</Text>
             </View>
 
             </>}
             {hasPermission('editSettings') && (!settingsSearch || ['فونټ','font','fontfamily','عمومي فونټ','settings'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ټول اپلیکیشن عمومي فونټ</Text>
-              <Text style={styles.smallMuted}>دا انتخاب د اپلیکیشن پر ټولو متنونو او د لیکلو پر ساحو تطبیقېږي؛ د هر فولډر ځانګړی فونټ بیا جلا ټاکل کېدای شي.</Text>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د ټول اپلیکیشن عمومي فونټ")}</Text>
+              <Text style={styles.smallMuted}>{t("دا انتخاب د اپلیکیشن پر ټولو متنونو او د لیکلو پر ساحو تطبیقېږي؛ د هر فولډر ځانګړی فونټ بیا جلا ټاکل کېدای شي.")}</Text>
               {['System', 'sans-serif', 'sans-serif-medium', 'sans-serif-condensed', 'sans-serif-light', 'serif', 'monospace', 'cursive'].map(font => (
                 <TouchableOpacity key={font} onPress={() => updateSettings({ fontFamily: font })} style={[styles.designChoice, settings.fontFamily === font && styles.designChoiceActive]}>
-                  <Text style={styles.designChoiceText}>{font === 'System' ? 'اصلي فونټ' : font}</Text>
+                  <Text style={styles.designChoiceText}>{font === 'System' ? t('اصلي فونټ') : font}</Text>
                   {settings.fontFamily === font ? <Text style={styles.optionCheck}>✓</Text> : null}
                 </TouchableOpacity>
               ))}
+              <GoldButton title={t("＋ له موبایل څخه TTF / OTF فونټ وارد کړئ")} secondary onPress={chooseCustomFont} />
+              {settings.customFontName ? <><Text style={styles.smallMuted}>{t("وارد شوی فونټ:")} {settings.customFontName}</Text><GoldButton title={t("وارد شوی فونټ بیا فعال کړه")} secondary onPress={() => updateSettings({ fontFamily: settings.customFontFamily || settings.fontFamily })} /></> : null}
             </View>}
             {hasPermission('editHomeDesign') && (!settingsSearch || ['ډیزاین','کورپاڼه','design','home'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>
