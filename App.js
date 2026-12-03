@@ -395,6 +395,8 @@ const HOME_FOLDER_OPTIONS = [
   { key: 'shortcut_1', label: 'سوالات او جوابات' },
   { key: 'shortcut_2', label: 'الکتب' },
   { key: 'shortcut_3', label: 'د زده کړې مسیر' },
+  { key: 'search', label: 'د درسونو پلټنه' },
+  { key: 'download_all', label: 'ټول عام درسونه دانلود' },
   { key: 'wide_0', label: 'د سهار او ماښام اذکار' },
   { key: 'wide_1', label: 'زما نوټونه' }
 ];
@@ -549,6 +551,7 @@ export default function App() {
   const [pdfPreviewHeaders, setPdfPreviewHeaders] = useState(null);
   const [auditLogs, setAuditLogs] = useState([]);
   const [managedUsers, setManagedUsers] = useState([]);
+  const [approvalRequests, setApprovalRequests] = useState([]);
   const [rolePermissionMatrix, setRolePermissionMatrix] = useState({ admin:{}, sectionAdmin:{}, uploader:{}, user:{} });
   const [permissionEditorRole, setPermissionEditorRole] = useState('user');
   const [newRoleEmail, setNewRoleEmail] = useState('');
@@ -754,6 +757,7 @@ export default function App() {
   // ------------------------------------------------
 
   const [formTitle, setFormTitle] = useState('');
+  const [formSequenceNumber, setFormSequenceNumber] = useState('');
   const [formDescription, setFormDescription] = useState('');
   const [formText, setFormText] = useState('');
   const [formAudio, setFormAudio] = useState('');
@@ -784,6 +788,11 @@ export default function App() {
   const [formLinkedPdfPage, setFormLinkedPdfPage] = useState('');
   const [formLanguage, setFormLanguage] = useState('پښتو');
   const [formReuseSourceId, setFormReuseSourceId] = useState('');
+  const [reusePickerSection, setReusePickerSection] = useState('');
+  const [reusePickerFolder, setReusePickerFolder] = useState('');
+  const [reusePickerSubfolder, setReusePickerSubfolder] = useState('');
+  const [reusePickerScholar, setReusePickerScholar] = useState('');
+  const [reusePickerSearch, setReusePickerSearch] = useState('');
   const [formMadhhab, setFormMadhhab] = useState('');
   const [formResourceType, setFormResourceType] = useState('درس');
   const [formSource, setFormSource] = useState('');
@@ -1007,6 +1016,21 @@ export default function App() {
   }
 
 
+  async function loadApprovalRequests() {
+    if (!auth.currentUser || !(cloudflareRole === 'superadmin' || cloudflareRoleData?.active !== false && cloudflareRoleData?.approvalAuthority === true)) return;
+    try { const result = await workerAdminCall('listApprovalRequests'); setApprovalRequests(Array.isArray(result.requests) ? result.requests : []); }
+    catch (error) { Alert.alert('د منظورۍ ستونزه', error?.message || 'د انتظار غوښتنې ونه لوستل شوې.'); }
+  }
+  async function decideApprovalRequest(id, decision) {
+    try { setCloudflareBusy(true); await workerAdminCall(decision === 'approve' ? 'approveChange' : 'rejectChange', { id }); await loadApprovalRequests(); Alert.alert('بشپړ شو', decision === 'approve' ? 'بدلون منظور او تطبیق شو.' : 'بدلون رد شو.'); }
+    catch (error) { Alert.alert('عملیه ناکامه شوه', error?.message || 'بدلون ونه منل شو.'); } finally { setCloudflareBusy(false); }
+  }
+  async function toggleApprovalDelegate(user, enabled) {
+    if (cloudflareRole !== 'superadmin') return;
+    try { setCloudflareBusy(true); await workerAdminCall('setApprovalDelegate', { uid: user.uid, enabled }); await loadManagedUsers(); Alert.alert('بشپړ شو', enabled ? 'دا کارن د بدلونونو د منظورۍ استازی شو.' : 'د دې کارن د منظورۍ استازیتوب لغوه شو.'); }
+    catch (error) { Alert.alert('ستونزه', error?.message || 'د استازي صلاحیت بدل نه شو.'); } finally { setCloudflareBusy(false); }
+  }
+
   async function loadManagedUsers() {
     if (!auth.currentUser || cloudflareRole !== 'superadmin') return;
     try {
@@ -1211,9 +1235,9 @@ export default function App() {
         }
       }
       await loadPendingLessons();
-      if (decision === 'approve') await syncAllPublishedLessons(true);
-      const messages = { approve: 'درس تایید او خپور شو.', reject: 'درس رد شو.', forward: 'درس د عمومي اډمین وروستۍ کتنې ته ولېږل شو.' };
-      Alert.alert('بشپړ شو', messages[decision] || 'عملیه بشپړه شوه.');
+      if (decision === 'approve' && !reviewResult?.queued) await syncAllPublishedLessons(true);
+      const messages = reviewResult?.queued ? { approve: 'غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه؛ تر منظورۍ مخکې درس نه خپرېږي.', reject: 'د رد غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه.', forward: 'د لېږلو غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه.' } : { approve: 'درس تایید او خپور شو.', reject: 'درس رد شو.', forward: 'درس د عمومي اډمین وروستۍ کتنې ته ولېږل شو.' };
+      Alert.alert(reviewResult?.queued ? 'منظورۍ ته ولېږل شو' : 'بشپړ شو', messages[decision] || 'عملیه بشپړه شوه.');
     } catch (error) {
       console.error('Lesson review error:', error);
       try { await loadPendingLessons(); } catch (refreshError) { console.warn('Pending list refresh after review failure:', refreshError); }
@@ -1982,6 +2006,33 @@ export default function App() {
     if (!loading) syncGlobalAppConfig();
   }, [loading]);
 
+  // د ستر اډمین نړیوال بدلونونه ټولو فعالو کارنانو ته په اتومات ډول رسېږي.
+  // Worker-backed onSnapshot په ټاکلي واټن کې بدلونونه څاري؛ د اپ بیا نصب ته اړتیا نشته.
+  useEffect(() => {
+    if (loading) return undefined;
+    const unsubscribe = onSnapshot(doc(db, 'appConfig', 'public'), snapshot => {
+      if (!snapshot?.exists?.()) return;
+      const config = snapshot.data() || {};
+      if (config.folderAdmin) {
+        setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : config.folderAdmin);
+        saveData(STORAGE.folderAdmin, config.folderAdmin);
+      }
+      if (Array.isArray(config.scholarNames)) {
+        setScholarNames(old => JSON.stringify(old) === JSON.stringify(config.scholarNames) ? old : config.scholarNames);
+        saveData(STORAGE.scholarNames, config.scholarNames);
+      }
+      if (config.scholarTaxonomy) { setScholarTaxonomy(config.scholarTaxonomy); saveData(STORAGE.scholarTaxonomy, config.scholarTaxonomy); }
+      if (config.homeDesign || config.visualSettings) {
+        setSettings(old => {
+          const next = { ...old, ...(config.visualSettings || {}), ...(config.homeDesign ? { homeDesign: { ...(old.homeDesign || {}), ...config.homeDesign } } : {}) };
+          saveData(STORAGE.settings, next);
+          return next;
+        });
+      }
+    }, error => console.warn('Global configuration live sync failed:', error?.message || error));
+    return unsubscribe;
+  }, [loading]);
+
   const homeDesign = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) };
 
   function getHomeFolderDesign(key) {
@@ -2213,6 +2264,7 @@ export default function App() {
 
   function clearForm() {
     setFormTitle('');
+    setFormSequenceNumber('');
     setFormDescription('');
     setFormText('');
     setFormAudio('');
@@ -2243,6 +2295,7 @@ export default function App() {
     setShowSharedBrowser(false);
     setFormLanguage('پښتو');
     setFormReuseSourceId('');
+    setReusePickerSection(''); setReusePickerFolder(''); setReusePickerSubfolder(''); setReusePickerScholar(''); setReusePickerSearch('');
     setFormMadhhab('');
     setFormResourceType('درس');
     setFormSource('');
@@ -3411,6 +3464,12 @@ export default function App() {
     newItem.sectionSortOrder = sameFolderScope ? Number(existingItem.sectionSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetSectionRows, 'sectionSortOrder') + 1;
     newItem.folderSortOrder = sameFolderScope ? Number(existingItem.folderSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetFolderRows, 'folderSortOrder') + 1;
     newItem.scholarSortOrder = sameScholarScope ? Number(existingItem.scholarSortOrder ?? existingItem.sortOrder ?? 0) : maxOrder(targetScholarRows, 'scholarSortOrder') + 1;
+    const requestedSequence = Number.parseInt(String(formSequenceNumber || '').trim(), 10);
+    if (Number.isFinite(requestedSequence) && requestedSequence > 0) {
+      newItem.sectionSortOrder = requestedSequence - 1;
+      newItem.folderSortOrder = requestedSequence - 1;
+      newItem.scholarSortOrder = requestedSequence - 1;
+    }
     newItem.sortOrder = newItem.folderSortOrder;
     if (formReuseSourceId) newItem.reusedFromLessonId = formReuseSourceId;
 
@@ -3664,12 +3723,23 @@ export default function App() {
     } catch (error) {}
   }
 
+  function getOfflineMediaKey(remoteUri) {
+    const value = String(remoteUri || '');
+    const mediaMatch = value.match(/\/media\/([^/?#]+)/i);
+    // د Cloudflare د یوه R2 فایل پېژندپاڼه د ټولو علمي برخو لپاره ثابته ده؛
+    // نو د URL د نورو توپیرونو باوجود فایل یوازې یو ځل ساتل کېږي.
+    if (!mediaMatch) return value;
+    let mediaId = mediaMatch[1];
+    try { mediaId = decodeURIComponent(mediaId); } catch (_) {}
+    return `__mirath_media__:${mediaId}`;
+  }
+
   async function getOfflineMediaUri(remoteUri) {
     if (!remoteUri) return null;
     try {
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
-      const localUri = saved[remoteUri];
+      const localUri = saved[getOfflineMediaKey(remoteUri)] || saved[remoteUri];
       if (!localUri) return null;
       const info = await FileSystem.getInfoAsync(localUri);
       return info.exists ? localUri : null;
@@ -3733,7 +3803,10 @@ export default function App() {
       if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
+      saved[getOfflineMediaKey(remoteUri)] = result.uri;
+      // زړې نسخې او پخواني لینکونه هم د همدې محلي فایل موندلو وړ پاتې کېږي.
       saved[remoteUri] = result.uri;
+      saved[`${getOfflineMediaKey(remoteUri)}::filename`] = `${safeName}${extension}`;
       saved[`${remoteUri}::filename`] = `${safeName}${extension}`;
       let offlineCoverUri = '';
       if (companionCoverUri && !existingCoverOffline) {
@@ -3835,7 +3908,8 @@ export default function App() {
     try {
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
-      const rows = Object.entries(saved || {}).filter(([remote, local]) => !remote.endsWith('::cover') && typeof local === 'string').map(([remoteUri, localUri]) => {
+      const seenLocalFiles = new Set();
+      const rows = Object.entries(saved || {}).filter(([remote, local]) => !remote.startsWith('__mirath_media__:') && !remote.endsWith('::cover') && !remote.endsWith('::filename') && typeof local === 'string').filter(([remoteUri, localUri]) => { if (seenLocalFiles.has(localUri)) return false; seenLocalFiles.add(localUri); return true; }).map(([remoteUri, localUri]) => {
         const item = globalItems.find(row => row.audio === remoteUri || row.pdf === remoteUri || (row.audioTracks || []).some(track => track.uri === remoteUri || track.downloadUrl === remoteUri || (track.mediaId && remoteUri.includes(`/media/${track.mediaId}`))));
         return { remoteUri, localUri, title: item?.title || remoteUri.split('/').pop() || 'آف‌لاین فایل', item };
       }).sort((a, b) => {
@@ -3861,8 +3935,7 @@ export default function App() {
       await FileSystem.deleteAsync(row.localUri, { idempotent: true });
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
-      delete saved[row.remoteUri];
-      delete saved[`${row.remoteUri}::cover`];
+      for (const [key, value] of Object.entries(saved)) { if (value === row.localUri || key === row.remoteUri || key === `${row.remoteUri}::cover`) delete saved[key]; }
       await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
       setOfflineLibraryRows(current => current.filter(item => item.remoteUri !== row.remoteUri));
     } catch (error) { Alert.alert('حذف ونه شو', error?.message || 'فایل له موبایل څخه لرې نه شو.'); }
@@ -5731,22 +5804,21 @@ export default function App() {
           chapter.id === chapterId
             ? {
                 ...chapter,
-                lessons: [
-                  ...(chapter.lessons || []),
-                  {
-                    id: Date.now().toString(),
-                    title: lessonName.trim(),
-                    audio: formAudioTracks[0]?.uri || formAudio || '',
-                    audioTracks: formAudioTracks,
-                    pdf: formPDF || '',
-                    audioStartSeconds: parsedLessonStart,
+                lessons: (() => {
+                  const existingLessons = [...(chapter.lessons || [])];
+                  const lesson = {
+                    id: Date.now().toString(), title: lessonName.trim(),
+                    audio: formAudioTracks[0]?.uri || formAudio || '', audioTracks: formAudioTracks,
+                    pdf: formPDF || '', audioStartSeconds: parsedLessonStart,
                     pdfPage: lessonPdfPage.trim() ? Number.parseInt(lessonPdfPage, 10) : null,
-                    scholar: selectedScholar,
-                    section: selectedSection,
-                    bookTitle: selectedItem.title,
-                    chapterTitle: chapter.title
-                  }
-                ]
+                    scholar: selectedScholar, section: selectedSection,
+                    bookTitle: selectedItem.title, chapterTitle: chapter.title
+                  };
+                  const requested = Number.parseInt(String(formSequenceNumber || '').trim(), 10);
+                  const target = Number.isFinite(requested) && requested > 0 ? Math.min(requested - 1, existingLessons.length) : existingLessons.length;
+                  existingLessons.splice(target, 0, lesson);
+                  return existingLessons;
+                })()
               }
             : chapter
         )
@@ -5763,6 +5835,7 @@ export default function App() {
     setSelectedItem(refreshedBook);
 
     setLessonName('');
+    setFormSequenceNumber('');
     setLessonAudioStart('');
     setLessonPdfPage('');
     setFormAudio('');
@@ -6110,6 +6183,7 @@ export default function App() {
     setFormReuseSourceId('');
     setSelectedItem(item);
     setFormTitle(item.title || '');
+    setFormSequenceNumber(String(Number(item.folderSortOrder ?? item.sortOrder ?? 0) + 1));
     setFormDescription(item.description || '');
     setFormText(item.text || '');
     const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length
@@ -6767,6 +6841,32 @@ export default function App() {
     setNewScholarName('');
   }
 
+  async function renameScholarFolder(oldName) {
+    if (!requireCloudflarePermission('renameFolders', 'د علماوو د فولډر د نوم بدلولو اجازه نه لرئ.')) return;
+    const nextName = String(editingFolderName || '').trim();
+    if (!nextName) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
+    if (nextName !== oldName && [...new Set([...scholarNames, ...globalItems.map(row => row.scholar).filter(Boolean)])].includes(nextName)) { Alert.alert('خبرتیا', 'دا د عالم نوم له مخکې شته.'); return; }
+    const updatedNames = [...new Set((scholarNames || []).map(name => name === oldName ? nextName : name))];
+    if (!updatedNames.includes(nextName)) updatedNames.push(nextName);
+    const updatedItems = globalItems.map(item => item.scholar === oldName ? { ...item, scholar: nextName } : item);
+    setScholarNames(updatedNames); setGlobalItems(updatedItems);
+    await saveData(STORAGE.scholarNames, updatedNames); await saveData(STORAGE.global, updatedItems);
+    try { await workerAdminCall('updateScholarFolders', { mode: 'rename', oldName, newName: nextName, orderedNames: updatedNames }); }
+    catch (error) { Alert.alert('د نړیوال نوم بدلولو ستونزه', error?.message || 'د عالم نوم په سرور کې بدل نه شو؛ محلي بدلون خوندي پاتې شو.'); }
+    setEditingFolderKey(''); setEditingFolderName('');
+  }
+
+  async function moveScholarFolder(name, direction) {
+    if (!requireCloudflarePermission('reorderFolders', 'د علماوو د فولډرونو د ترتیب بدلولو اجازه نه لرئ.')) return;
+    const allNames = [...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])];
+    const index = allNames.indexOf(name), target = index + direction;
+    if (index < 0 || target < 0 || target >= allNames.length) return;
+    [allNames[index], allNames[target]] = [allNames[target], allNames[index]];
+    setScholarNames(allNames); await saveData(STORAGE.scholarNames, allNames);
+    try { await workerAdminCall('updateScholarFolders', { mode: 'reorder', orderedNames: allNames }); }
+    catch (error) { Alert.alert('د نړیوال ترتیب ستونزه', error?.message || 'ترتیب په سرور کې خوندي نه شو؛ محلي ترتیب خوندي پاتې شو.'); }
+  }
+
   function openSection(section) {
     const canonical = canonicalSection(section);
     setSelectedSection(canonical);
@@ -7237,22 +7337,22 @@ export default function App() {
               {/* پلټون او د ټولو درسونو ZIP ډاونلوډ؛ په یوه کرښه کې دوه مربع چوکاټونه */}
               <View style={styles.homeUtilityCardsRow}>
                 <TouchableOpacity
-                  style={styles.homeUtilityCard}
+                  style={homeFolderCardStyle('search', styles.homeUtilityCard)}
                   onPress={() => setScreen('search')}
                   activeOpacity={0.82}
                 >
-                  <Ionicons name="search-outline" size={27} color={COLORS.gold} />
-                  <Text style={styles.homeUtilityCardTitle}>{t("پلټون...")}</Text>
+                  <Ionicons name={homeDesign.homeIcons?.search || "search-outline"} size={getHomeFolderDesign('search').iconSize || 27} color={getHomeFolderDesign('search').folderIconColor || COLORS.gold} />
+                  <Text style={homeFolderTitleStyle('search', styles.homeUtilityCardTitle)}>{homeDesign.homeLabels?.search || t("پلټون...")}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  style={[styles.homeUtilityCard, bulkDownloadBusy && { opacity: 0.75 }]}
+                  style={[homeFolderCardStyle('download_all', styles.homeUtilityCard), bulkDownloadBusy && { opacity: 0.75 }]}
                   onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial), 'Mirath-Islam-All-Lessons')}
                   activeOpacity={0.82}
                   disabled={bulkDownloadBusy}
                 >
-                  {bulkDownloadBusy ? <ActivityIndicator color={COLORS.gold} /> : <Ionicons name="download-outline" size={27} color={COLORS.gold} />}
-                  <Text style={styles.homeUtilityCardTitle} numberOfLines={2}>
-                    {bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : 'د ټولو درسونو ZIP ډاونلوډ'}
+                  {bulkDownloadBusy ? <ActivityIndicator color={COLORS.gold} /> : <Ionicons name={homeDesign.homeIcons?.download_all || "download-outline"} size={getHomeFolderDesign('download_all').iconSize || 27} color={getHomeFolderDesign('download_all').folderIconColor || COLORS.gold} />}
+                  <Text style={homeFolderTitleStyle('download_all', styles.homeUtilityCardTitle)} numberOfLines={2}>
+                    {bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : (homeDesign.homeLabels?.download_all || 'د ټولو درسونو ZIP ډاونلوډ')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -7469,26 +7569,24 @@ export default function App() {
               <Text style={styles.smallMuted}>د نوي درس د ثبت پر مهال د عالم نوم هم دلته په اتومات ډول ښکاره کېږي.</Text>
             </View>}
             {[...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])].map((scholar, index) => (
-              <TouchableOpacity
-                key={scholar}
-                style={styles.scholarCard}
-                onPress={() => openScholar(scholar)}
-              >
-                <Text style={styles.scholarNumber}>
-                  {String(index + 1).padStart(2, '0')}
-                </Text>
-
-                <View style={styles.flexText}>
-                  <Text style={styles.scholarName}>
-                    {scholar}
-                  </Text>
-
-                  <Text style={styles.smallMuted}>
-                    {t("کتابونه او علمي بیانونه")}</Text>
-                </View>
-
-                <Text style={styles.lessonArrow}>‹</Text>
-              </TouchableOpacity>
+              <View key={scholar} style={styles.scholarCard}>
+                <TouchableOpacity style={{ flexDirection: 'row-reverse', alignItems: 'center', flex: 1 }} onPress={() => openScholar(scholar)}>
+                  <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
+                  <View style={styles.flexText}>
+                    <Text style={styles.scholarName}>{scholar}</Text>
+                    <Text style={styles.smallMuted}>{t("کتابونه او علمي بیانونه")}</Text>
+                  </View>
+                  <Text style={styles.lessonArrow}>‹</Text>
+                </TouchableOpacity>
+                {(hasPermission('reorderFolders') || hasPermission('renameFolders')) && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                  {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveScholarFolder(scholar, -1)}><Text style={styles.smallMuted}>↑ مخکې</Text></TouchableOpacity><TouchableOpacity onPress={() => moveScholarFolder(scholar, 1)}><Text style={styles.smallMuted}>↓ وروسته</Text></TouchableOpacity></>}
+                  {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}><Text style={{ color: COLORS.gold }}>✎ نوم بدلول</Text></TouchableOpacity>}
+                </View>}
+                {hasPermission('renameFolders') && editingFolderKey === scholar && <View style={{ marginTop: 8 }}>
+                  <TextInput value={editingFolderName} onChangeText={setEditingFolderName} placeholder="د عالم نوی نوم" placeholderTextColor={COLORS.muted} style={styles.designColorInput} textAlign="right" />
+                  <View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={() => renameScholarFolder(scholar)} /><GoldButton title="لغوه" secondary onPress={() => { setEditingFolderKey(''); setEditingFolderName(''); }} /></View>
+                </View>}
+              </View>
             ))}
           </ScrollView>
         )}
@@ -7729,6 +7827,11 @@ export default function App() {
                     onChangeText={value => { setEditorType(chapter.id); setLessonName(value); }}
                     placeholder={t("د درس نوم ولیکئ")}
                   />
+                  <Field textColor={settings.textColor} label="په همدې څپرکي کې د درس شمېره" value={editorType === chapter.id ? formSequenceNumber : ''} onChangeText={value => { setEditorType(chapter.id); setFormSequenceNumber(value); }} placeholder={`خالي پرېږدئ = وروستی نمبر (${(chapter.lessons || []).length + 1})`} keyboardType="number-pad" />
+                  <Text style={styles.smallMuted}>د لنډو شرعي صیغو تڼۍ (درس نوم ته زیاتېږي)</Text>
+                  <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {['صلى الله عليه وسلم','عليه السلام','رضي الله عنه','رحمه الله تعالىٰ','تقبله الله تعالىٰ'].map(suffix => <TouchableOpacity key={suffix} onPress={() => { setEditorType(chapter.id); setLessonName(old => `${old}${old && !old.endsWith(' ') ? ' ' : ''}${suffix}`); }} style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingVertical: 7, paddingHorizontal: 9 }}><Text style={{ color: settings.textColor, fontSize: 12 }}>{suffix}</Text></TouchableOpacity>)}
+                  </View>
                   <Text style={styles.smallMuted}>د همدې درس آډیو او PDF (اختیاري)</Text>
                   <GoldButton title="♫ د درس آډیو وټاکئ" secondary onPress={pickAudio} />
                   {formAudioTracks.length ? <Text style={styles.fileSelected}>د درس لپاره {formAudioTracks.length} غږیز کلیپونه ټاکل شوي ✓</Text> : (formAudio ? <Text style={styles.fileSelected}>د درس آډیو انتخاب شوه ✓</Text> : null)}
@@ -8121,6 +8224,11 @@ export default function App() {
               onChangeText={setFormTitle}
               placeholder={t("د درس نوم")}
             />
+            <Field textColor={settings.textColor} label="په همدې فولډر کې د درس ترتیب / شمېره" value={formSequenceNumber} onChangeText={setFormSequenceNumber} placeholder="خالي پرېږدئ = اتومات وروستی نمبر" keyboardType="number-pad" />
+            <Text style={styles.smallMuted}>د نوم لیکلو پر مهال د شرعي صیغو چټکې تڼۍ:</Text>
+            <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {['صلى الله عليه وسلم','عليه السلام','رضي الله عنه','رحمه الله تعالىٰ','تقبله الله تعالىٰ'].map(suffix => <TouchableOpacity key={suffix} onPress={() => setFormTitle(old => `${old}${old && !old.endsWith(' ') ? ' ' : ''}${suffix}`)} style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingVertical: 7, paddingHorizontal: 9, backgroundColor: COLORS.card2 }}><Text style={{ color: settings.textColor, fontSize: 12 }}>{suffix}</Text></TouchableOpacity>)}
+            </View>
             <Text style={styles.smallMuted}>{editingGlobalItemId ? 'که نوم تش پرېږدې، پخوانی نوم به هماغسې پاتې شي.' : 'که نوم ورنه کړې، سیستم به په اتومات ډول د بیان شمېره ورکړي.'}</Text>
             {Array.from(new Set(globalItems.filter(row => row.section === selectedSection && (row.scholar || '') === (formScholar || selectedScholar || '') && row.title).map(row => row.title))).slice(0, 8).length > 0 ? <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>{Array.from(new Set(globalItems.filter(row => row.section === selectedSection && (row.scholar || '') === (formScholar || selectedScholar || '') && row.title).map(row => row.title))).slice(0, 8).map(title => <TouchableOpacity key={title} onPress={() => setFormTitle(title)} style={{ borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingVertical: 6, paddingHorizontal: 9 }}><Text style={{ color: COLORS.goldLight }}>{title}</Text></TouchableOpacity>)}</View> : null}
 
@@ -8134,21 +8242,60 @@ export default function App() {
 
             {!editingGlobalItemId && !generalMaterialsScope ? <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("له مخکې خپاره شوي درس څخه بیا استفاده")}</Text>
-              <Text style={styles.smallMuted}>{t("یو عام خپور شوی درس وټاکئ؛ آډیو، PDF او ضمیمې به د اصلي فایل له بیا اپلوډ پرته له نوي درس سره ونښلول شي. د نوي درس سرلیک او تشریح جلا ولیکئ؛ د آډیو د پیل او پای وخت هم ټاکلی شئ.")}</Text>
-              {globalItems.filter(row => row?.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && (row.audio || row.audioTracks?.length || row.pdf || row.attachments?.length)).slice(0, 80).map(row => <TouchableOpacity key={`reuse-${row.id}`} onPress={() => {
-                setFormReuseSourceId(String(row.id));
-                const tracks = Array.isArray(row.audioTracks) && row.audioTracks.length ? row.audioTracks : (row.audio ? [{ id: `reuse-${row.id}`, name: row.title || 'آډیو', uri: row.audio, mediaId: row.audioMediaId || '' }] : []);
-                setFormAudioTracks(tracks); setFormAudio(tracks[0]?.uri || row.audio || '');
-                setFormAttachments(Array.isArray(row.attachments) ? row.attachments : []);
-                setFormPDF(row.pdf || ''); setFormPDFName(row.pdfName || row.title || ''); setFormPDFSize(Number(row.pdfSize || 0));
-                setFormPDFCoverUri(row.pdfCoverUri || ''); setFormVideo(row.video || '');
-                setFormAudioStartSeconds(row.audioStartSeconds != null ? String(row.audioStartSeconds) : '');
-                setFormAudioEndSeconds(row.audioEndSeconds != null ? String(row.audioEndSeconds) : '');
-                setFormPdfPage(row.pdfPage != null ? String(row.pdfPage) : '');
-              }} style={{ flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 9, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: formReuseSourceId === String(row.id) ? COLORS.gold : COLORS.border, backgroundColor: formReuseSourceId === String(row.id) ? COLORS.card2 : COLORS.card }}>
-                <Ionicons name={formReuseSourceId === String(row.id) ? 'checkmark-circle' : 'play-circle-outline'} size={21} color={COLORS.gold} />
-                <View style={{ flex: 1, marginRight: 9 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: '700' }}>{row.title}</Text><Text style={[styles.smallMuted, { textAlign: 'right' }]}>{row.scholar || ''} · {localizeAcademicName(row.section || '', settings.language)} · {localizeAcademicName(row.folder || '', settings.language)}</Text></View>
-              </TouchableOpacity>)}
+              <Text style={styles.smallMuted}>لومړی علمي برخه، بیا اصلي فولډر، فرعي فولډر او عالم وټاکئ. ټول درسونه به یوځای نه ښکاري. ټاکل شوی فایل له سره نه اپلوډ کېږي؛ د هماغه اصلي فایل لینک کارول کېږي.</Text>
+              <TextInput value={reusePickerSearch} onChangeText={setReusePickerSearch} placeholder="د درس، عالم، علمي برخې یا فولډر نوم ولټوئ..." placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { color: settings.textColor, marginTop: 9, textAlign: 'right' }]} />
+              {!!reusePickerSearch.trim() ? <>
+                <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 10 }]}>د پلټون پایلې</Text>
+                {globalItems.filter(row => row?.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && (row.audio || row.audioTracks?.length || row.pdf || row.attachments?.length) && `${row.title || ''} ${row.scholar || ''} ${row.section || ''} ${row.folderParent || ''} ${row.folder || ''}`.toLocaleLowerCase().includes(reusePickerSearch.trim().toLocaleLowerCase())).slice(0, 60).map(row => <TouchableOpacity key={`reuse-search-${row.id}`} onPress={() => {
+                  setFormReuseSourceId(String(row.id));
+                  const tracks = Array.isArray(row.audioTracks) && row.audioTracks.length ? row.audioTracks : (row.audio ? [{ id: `reuse-${row.id}`, name: row.title || 'آډیو', uri: row.audio, mediaId: row.audioMediaId || '' }] : []);
+                  setFormAudioTracks(tracks); setFormAudio(tracks[0]?.uri || row.audio || '');
+                  setFormAttachments(Array.isArray(row.attachments) ? row.attachments : []);
+                  setFormPDF(row.pdf || ''); setFormPDFName(row.pdfName || row.title || ''); setFormPDFSize(Number(row.pdfSize || 0));
+                  setFormPDFCoverUri(row.pdfCoverUri || ''); setFormVideo(row.video || '');
+                  setFormAudioStartSeconds(row.audioStartSeconds != null ? String(row.audioStartSeconds) : '');
+                  setFormAudioEndSeconds(row.audioEndSeconds != null ? String(row.audioEndSeconds) : '');
+                  setFormPdfPage(row.pdfPage != null ? String(row.pdfPage) : '');
+                }} style={{ flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 9, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: formReuseSourceId === String(row.id) ? COLORS.gold : COLORS.border, backgroundColor: formReuseSourceId === String(row.id) ? COLORS.card2 : COLORS.card }}>
+                  <Ionicons name={formReuseSourceId === String(row.id) ? 'checkmark-circle' : 'play-circle-outline'} size={21} color={COLORS.gold} />
+                  <View style={{ flex: 1, marginRight: 9 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: '700' }}>{row.title}</Text><Text style={[styles.smallMuted, { textAlign: 'right' }]}>{row.scholar || ''} · {localizeAcademicName(row.section || '', settings.language)} · {localizeAcademicName(row.folderParent ? `${row.folderParent} / ${row.folder}` : row.folder || '', settings.language)}</Text></View>
+                </TouchableOpacity>)}
+              </> : <>
+                <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 10 }]}>۱ ـ علمي برخه</Text>
+                <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 }}>
+                  {SECTIONS.map(section => <TouchableOpacity key={`reuse-sec-${section}`} onPress={() => { setReusePickerSection(section); setReusePickerFolder(''); setReusePickerSubfolder(''); setReusePickerScholar(''); }} style={{ paddingVertical: 7, paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: reusePickerSection === section ? COLORS.gold : COLORS.border, backgroundColor: reusePickerSection === section ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 12 }}>{localizeAcademicName(section, settings.language)}</Text></TouchableOpacity>)}
+                </View>
+                {!!reusePickerSection ? <>
+                  <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>۲ ـ د مشایخو / اصلي فولډر انتخاب</Text>
+                  <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 }}>
+                    {Array.from(new Set([...getSectionFolders(reusePickerSection).map(folder => folder.name), ...globalItems.filter(row => row.section === reusePickerSection && (row.folderParent || row.folder)).map(row => row.folderParent || row.folder)] )).map(folder => <TouchableOpacity key={`reuse-fold-${folder}`} onPress={() => { setReusePickerFolder(folder); setReusePickerSubfolder(''); setReusePickerScholar(''); }} style={{ paddingVertical: 7, paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: reusePickerFolder === folder ? COLORS.gold : COLORS.border, backgroundColor: reusePickerFolder === folder ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 12 }}>{localizeAcademicName(folder, settings.language)}</Text></TouchableOpacity>)}
+                  </View>
+                </> : null}
+                {!!reusePickerFolder ? <>
+                  {(() => { const children = getSectionFolders(reusePickerSection).find(folder => folder.name === reusePickerFolder)?.children || []; return children.length ? <>
+                    <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>۳ ـ فرعي فولډر</Text>
+                    <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 }}>
+                      {children.map(child => { const childName = typeof child === 'string' ? child : child.name; return <TouchableOpacity key={`reuse-child-${childName}`} onPress={() => { setReusePickerSubfolder(childName); setReusePickerScholar(''); }} style={{ paddingVertical: 7, paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: reusePickerSubfolder === childName ? COLORS.gold : COLORS.border, backgroundColor: reusePickerSubfolder === childName ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 12 }}>{localizeAcademicName(childName, settings.language)}</Text></TouchableOpacity>; })}
+                    </View>
+                  </> : null; })()}
+                  {(() => { const baseRows = globalItems.filter(row => row?.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && (row.audio || row.audioTracks?.length || row.pdf || row.attachments?.length) && row.section === reusePickerSection && (reusePickerSubfolder ? row.folderParent === reusePickerFolder && row.folder === reusePickerSubfolder : row.folder === reusePickerFolder && !row.folderParent)); const scholars = Array.from(new Set(baseRows.map(row => row.scholar).filter(Boolean))); const visibleRows = baseRows.filter(row => !reusePickerScholar || row.scholar === reusePickerScholar); return <>
+                    {scholars.length ? <><Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>۴ ـ عالم / شیخ وټاکئ</Text><View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 }}>{['ټول مشایخ', ...scholars].map(name => <TouchableOpacity key={`reuse-sch-${name}`} onPress={() => setReusePickerScholar(name === 'ټول مشایخ' ? '' : name)} style={{ paddingVertical: 7, paddingHorizontal: 9, borderRadius: 9, borderWidth: 1, borderColor: (reusePickerScholar || 'ټول مشایخ') === name ? COLORS.gold : COLORS.border, backgroundColor: (reusePickerScholar || 'ټول مشایخ') === name ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 12 }}>{name}</Text></TouchableOpacity>)}</View></> : null}
+                    <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>۵ ـ مطلوب درس</Text>
+                    {visibleRows.slice(0, 100).map(row => <TouchableOpacity key={`reuse-folder-${row.id}`} onPress={() => {
+                      setFormReuseSourceId(String(row.id));
+                      const tracks = Array.isArray(row.audioTracks) && row.audioTracks.length ? row.audioTracks : (row.audio ? [{ id: `reuse-${row.id}`, name: row.title || 'آډیو', uri: row.audio, mediaId: row.audioMediaId || '' }] : []);
+                      setFormAudioTracks(tracks); setFormAudio(tracks[0]?.uri || row.audio || '');
+                      setFormAttachments(Array.isArray(row.attachments) ? row.attachments : []);
+                      setFormPDF(row.pdf || ''); setFormPDFName(row.pdfName || row.title || ''); setFormPDFSize(Number(row.pdfSize || 0));
+                      setFormPDFCoverUri(row.pdfCoverUri || ''); setFormVideo(row.video || '');
+                      setFormAudioStartSeconds(row.audioStartSeconds != null ? String(row.audioStartSeconds) : '');
+                      setFormAudioEndSeconds(row.audioEndSeconds != null ? String(row.audioEndSeconds) : '');
+                      setFormPdfPage(row.pdfPage != null ? String(row.pdfPage) : '');
+                    }} style={{ flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 9, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: formReuseSourceId === String(row.id) ? COLORS.gold : COLORS.border, backgroundColor: formReuseSourceId === String(row.id) ? COLORS.card2 : COLORS.card }}><Ionicons name={formReuseSourceId === String(row.id) ? 'checkmark-circle' : 'play-circle-outline'} size={21} color={COLORS.gold} /><View style={{ flex: 1, marginRight: 9 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: '700' }}>{row.title}</Text><Text style={[styles.smallMuted, { textAlign: 'right' }]}>{row.scholar || ''} · {row.audio || row.audioTracks?.length ? 'آډیو' : ''} {row.pdf ? '· PDF' : ''}</Text></View></TouchableOpacity>)}
+                    {!visibleRows.length ? <Text style={styles.smallMuted}>په دې فولډر کې د بیا کارونې وړ درس نشته؛ د پلټون له لارې یې پیدا کړئ.</Text> : null}
+                  </>; })()}
+                </> : null}
+              </>}
               {!!formReuseSourceId ? <GoldButton title={t("د بیا کارونې سرچینه لرې کړه")} secondary onPress={() => { setFormReuseSourceId(''); setFormAudioTracks([]); setFormAudio(''); setFormAudioStartSeconds(''); setFormAudioEndSeconds(''); setFormAttachments([]); setFormPDF(''); setFormPDFName(''); setFormPDFSize(0); setFormPDFCoverUri(''); setFormVideo(''); }} /> : null}
             </View> : null}
 
@@ -9491,12 +9638,24 @@ export default function App() {
               <GoldButton title={backupBusy ? 'مهرباني وکړئ انتظار...' : '⬇ بشپړ ZIP بیک‌اپ بېرته راوستل'} secondary onPress={importManualBackup} />
             </View>}
 
-            {(!settingsSearch || ['cloudflare','آنلاین','کلاوډ','cloud','مدیر','اپلوډر','رول','صلاحیت','کاروونکي','permission','role'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
-              {cloudflareUser && (cloudflareRole === 'superadmin' || Object.values(cloudflareRoleData?.permissions || {}).some(value => value === true)) ? <>
+            {(!settingsSearch || ['cloudflare','آنلاین','کلاوډ','cloud','مدیر','اپلوډر','رول','صلاحیت','کاروونکي','منظوري','approval','permission','role'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
+              {cloudflareUser && (cloudflareRole === 'superadmin' || cloudflareRoleData?.active !== false && cloudflareRoleData?.approvalAuthority === true || Object.values(cloudflareRoleData?.permissions || {}).some(value => value === true)) ? <>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اډمین مدیریت</Text>
                 <Text style={[styles.smallMuted, { marginTop: 6 }]}>{({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر' })[cloudflareRole] || 'مجاز مدیر'} — {cloudflareStatus || 'حساب فعال دی.'}</Text>
 
                 <Text style={[styles.fileSelected, { marginTop: 8 }]}>اوسنی رول: {({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر', user: 'عادي کارن' })[cloudflareRole] || 'لا نه دی ټاکل شوی'}</Text>
+                {(cloudflareRole === 'superadmin' || cloudflareRoleData?.active !== false && cloudflareRoleData?.approvalAuthority === true) ? <View style={{ marginTop: 12, padding: 10, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 10 }}>
+                  <Text style={[styles.cardHeading,{color:settings.headingColor}]}>د اډمینانو د بدلونونو د منظورۍ مرکز</Text>
+                  <Text style={styles.smallMuted}>د اډمینانو د خپرولو، حذف، ترتیب او ټاکلو محتوايي بدلونونو غوښتنې دلته راځي. تر منظورۍ مخکې بدلونونه عامو کاروونکو ته نه ښکاري.</Text>
+                  <GoldButton title="د منظورۍ په تمه غوښتنې تازه کړه" secondary onPress={loadApprovalRequests} />
+                  {approvalRequests.map(item => <View key={item.id} style={{borderTopWidth:1,borderColor:COLORS.border,paddingVertical:9}}>
+                    <Text style={{color:COLORS.white,textAlign:'left',fontWeight:'bold'}}>{item.actorEmail || item.actorUid}</Text>
+                    <Text style={styles.smallMuted}>عملیه: {item.payload?.action || item.payload?.path || item.kind} · {item.createdAt || ''}</Text>
+                    <Text style={styles.smallMuted}>غوښتنه: {item.payload?.body?.lessonId || item.payload?.path || item.payload?.action || 'د محتوا بدلون'}</Text>
+                    <View style={{flexDirection:'row-reverse',gap:8,marginTop:6}}><GoldButton title="منظورول او تطبیقول" onPress={()=>decideApprovalRequest(item.id,'approve')} /><GoldButton title="ردول" secondary onPress={()=>decideApprovalRequest(item.id,'reject')} /></View>
+                  </View>)}
+                  {!approvalRequests.length ? <Text style={styles.smallMuted}>د انتظار غوښتنې لا نه دي لوستل شوې یا اوس مهال نشته.</Text> : null}
+                </View> : null}
                 {hasPermission('deleteContent') ? <GoldButton title={deletedLessonsBusy ? 'لېست لوستل کېږي...' : '♻ حذف شوي درسونه او بېرته راګرځول'} secondary onPress={loadDeletedLessons} /> : null}
                 {hasPermission('manageLibrary') ? <>
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
@@ -9543,6 +9702,7 @@ export default function App() {
                       {user.sectionKeys?.length ? <Text style={styles.smallMuted}>علمي برخې: {user.sectionKeys.join('، ')}</Text> : null}
                       {user.folderKeys?.length ? <Text style={styles.smallMuted}>فولډرونه: {user.folderKeys.join('، ')}</Text> : null}
                       {user.permissions && Object.keys(user.permissions).length ? <Text style={styles.smallMuted}>ځانګړې اجازې: {Object.entries(user.permissions).filter(([,v]) => v === true).map(([k]) => k).join('، ') || 'ټولې ځانګړې اجازې بندې دي'}</Text> : null}
+                      <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>د بدلونونو د منظورۍ استازی</Text><Switch value={user.approvalAuthority===true} disabled={user.role==='superadmin'} onValueChange={value=>toggleApprovalDelegate(user,value)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
                       <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, marginTop: 6 }}>
                         <GoldButton title="اجازې سمول" secondary onPress={() => editManagedUser(user)} />
                         {user.uid !== cloudflareUser?.uid || user.role !== 'superadmin' ? <GoldButton title={user.active ? 'حساب بندول' : 'حساب فعالول'} secondary onPress={() => changeManagedUserStatus(user, !user.active)} /> : <Text style={styles.smallMuted}>اوسنی ستر اډمین</Text>}
@@ -9782,10 +9942,10 @@ export default function App() {
                 </View>;
               })}
               <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>د کورپاڼې د چټکو برخو نومونه او نښې</Text>
-              {HOME_FOLDER_OPTIONS.filter(item => item.key.startsWith('shortcut_') || item.key.startsWith('wide_')).map(item => (
+              {HOME_FOLDER_OPTIONS.filter(item => item.key.startsWith('shortcut_') || item.key.startsWith('wide_') || item.key === 'search' || item.key === 'download_all').map(item => (
                 <View key={item.key}>
                   <Field textColor={settings.textColor} label={`${item.label} – نوی نوم`} value={homeDesign.homeLabels?.[item.key] || item.label} onChangeText={value => updateHomeDesign({ homeLabels: { ...(homeDesign.homeLabels || {}), [item.key]: value } })} placeholder={item.label} />
-                  {homeDesign.homeIcons?.[item.key] !== undefined || item.key.startsWith('shortcut_') || item.key.startsWith('wide_') ? <Field textColor={settings.textColor} label="د نښې نوم (Ionicons)" value={homeDesign.homeIcons?.[item.key] || ({ shortcut_0: 'heart-outline', shortcut_1: 'help-circle-outline', shortcut_2: 'library-outline', shortcut_3: 'school-outline', wide_0: 'moon-outline', wide_1: 'document-text-outline' }[item.key])} onChangeText={value => updateHomeDesign({ homeIcons: { ...(homeDesign.homeIcons || {}), [item.key]: value } })} placeholder="book-outline" /> : null}
+                  {homeDesign.homeIcons?.[item.key] !== undefined || item.key.startsWith('shortcut_') || item.key.startsWith('wide_') || item.key === 'search' || item.key === 'download_all' ? <Field textColor={settings.textColor} label="د نښې نوم (Ionicons)" value={homeDesign.homeIcons?.[item.key] || ({ shortcut_0: 'heart-outline', shortcut_1: 'help-circle-outline', shortcut_2: 'library-outline', shortcut_3: 'school-outline', wide_0: 'moon-outline', wide_1: 'document-text-outline', search: 'search-outline', download_all: 'cloud-download-outline' }[item.key])} onChangeText={value => updateHomeDesign({ homeIcons: { ...(homeDesign.homeIcons || {}), [item.key]: value } })} placeholder="book-outline" /> : null}
                 </View>
               ))}
               <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>د کورپاڼې نوی فولډر / کارت اضافه کړئ</Text>

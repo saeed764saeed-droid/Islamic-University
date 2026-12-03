@@ -1,10 +1,13 @@
 // Cloudflare D1/R2 client compatibility layer for the existing React Native UI.
 // This module communicates only with the Cloudflare Worker API.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState } from 'react-native';
 
 export const API_BASE_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 const TOKEN_KEY = 'mirath_cf_session_v1';
 const QA_GUEST_TOKEN_KEY = 'mirath_qa_guest_session_v1';
+const OFFLINE_QUEUE_KEY = 'mirath_offline_write_queue_v1';
+let queueFlushPromise = null;
 let guestToken = null;
 let token = null;
 let currentUser = null;
@@ -29,6 +32,16 @@ async function api(path, options = {}, useGuestToken = false) {
   if (!response.ok) throw new Error(data.error || data.message || `Server error ${response.status}`);
   return data;
 }
+async function readOfflineQueue(){try{return JSON.parse((await AsyncStorage.getItem(OFFLINE_QUEUE_KEY))||'[]');}catch(_){return [];}}
+async function writeOfflineQueue(items){await AsyncStorage.setItem(OFFLINE_QUEUE_KEY,JSON.stringify(items));}
+function isNetworkFailure(error){return error instanceof TypeError || /network request failed|network error|failed to fetch|internet connection|offline/i.test(String(error?.message||''));}
+async function flushOfflineWrites(){if(queueFlushPromise)return queueFlushPromise;queueFlushPromise=(async()=>{await loadSession();let queue=await readOfflineQueue();if(!currentUser)return {remaining:queue.length};while(true){const index=queue.findIndex(item=>item.uid===currentUser.uid);if(index<0)break;const item=queue[index];try{await api(item.path,{method:item.method,headers:{'X-Operation-Id':item.id},...(item.body===undefined?{}:{body:item.body})});queue.splice(index,1);await writeOfflineQueue(queue);}catch(error){if(isNetworkFailure(error))break;item.lastError=String(error?.message||error);item.attempts=(item.attempts||0)+1;queue[index]=item;await writeOfflineQueue(queue);break;}}return {remaining:queue.filter(item=>item.uid===currentUser.uid).length,totalPending:queue.length};})().finally(()=>{queueFlushPromise=null;});return queueFlushPromise;}
+async function writeWithOfflineQueue(path,method,body){await loadSession();if((await readOfflineQueue()).length){await flushOfflineWrites();if((await readOfflineQueue()).some(item=>item.uid===currentUser?.uid)){const queuedId=`op_${Date.now()}_${Math.random().toString(36).slice(2,12)}`;const pending=await readOfflineQueue();pending.push({id:queuedId,uid:currentUser?.uid||'',path,method,body:body===undefined?undefined:JSON.stringify(body),createdAt:new Date().toISOString(),attempts:0});await writeOfflineQueue(pending);return {success:true,queuedOffline:true,operationId:queuedId};}}const id=`op_${Date.now()}_${Math.random().toString(36).slice(2,12)}`;try{return await api(path,{method,headers:{'X-Operation-Id':id},...(body===undefined?{}:{body:JSON.stringify(body)})});}catch(error){if(!isNetworkFailure(error))throw error;const queue=await readOfflineQueue();queue.push({id,uid:currentUser?.uid||'',path,method,body:body===undefined?undefined:JSON.stringify(body),createdAt:new Date().toISOString(),attempts:0});await writeOfflineQueue(queue);return {success:true,queuedOffline:true,operationId:id};}}
+// Retry persisted writes when the app returns to the foreground and periodically while active.
+AppState.addEventListener?.('change',state=>{if(state==='active')flushOfflineWrites().catch(()=>{});});
+setInterval(()=>{if(AppState.currentState==='active')flushOfflineWrites().catch(()=>{});},30000);
+export async function getOfflineSyncStatus(){const q=await readOfflineQueue();return {pending:q.length,items:q.map(x=>({id:x.id,path:x.path,method:x.method,createdAt:x.createdAt,attempts:x.attempts||0,lastError:x.lastError||''}))};}
+export async function retryOfflineSync(){return flushOfflineWrites();}
 function notify() { listeners.forEach(fn => { try { fn(currentUser); } catch (_) {} }); }
 export const auth = {
   get currentUser() { return currentUser; },
@@ -77,8 +90,8 @@ export function query(ref, ...constraints) { return { ...ref, constraints }; }
 function snapDoc(path, data) { const id = path.split('/').pop(); return { id, ref:{kind:'document',path}, exists:()=>data!==undefined&&data!==null, data:()=>data??undefined, get:(key)=>data?.[key] }; }
 export async function getDoc(ref) { await loadSession(); const r=await api(`/v1/docs/${encodeURIComponent(ref.path)}`); return snapDoc(ref.path,r.exists?r.data:undefined); }
 export async function getDocs(ref) { await loadSession(); const r=await api('/v1/query',{method:'POST',body:JSON.stringify({path:ref.path,constraints:ref.constraints||[]})}); const docs=(r.docs||[]).map(x=>snapDoc(x.path,x.data)); return {docs,empty:docs.length===0,size:docs.length,forEach:fn=>docs.forEach(fn)}; }
-export async function setDoc(ref, data, options={}) { await loadSession(); return api(`/v1/docs/${encodeURIComponent(ref.path)}`,{method:'PUT',body:JSON.stringify({data,merge:!!options.merge})}); }
-export async function deleteDoc(ref) { await loadSession(); return api(`/v1/docs/${encodeURIComponent(ref.path)}`,{method:'DELETE'}); }
+export async function setDoc(ref, data, options={}) { return writeWithOfflineQueue(`/v1/docs/${encodeURIComponent(ref.path)}`,'PUT',{data,merge:!!options.merge}); }
+export async function deleteDoc(ref) { return writeWithOfflineQueue(`/v1/docs/${encodeURIComponent(ref.path)}`,'DELETE'); }
 export function onSnapshot(ref, next, error) {
   let active = true;
   let inFlight = false;
