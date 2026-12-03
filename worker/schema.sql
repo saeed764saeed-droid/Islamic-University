@@ -35,3 +35,20 @@ CREATE TABLE IF NOT EXISTS otp_ip_limits (
   ip TEXT PRIMARY KEY,
   last_sent_at INTEGER NOT NULL
 );
+
+-- Additive approval queue table. Existing user/content tables are preserved.
+CREATE TABLE IF NOT EXISTS approval_requests (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  actor_uid TEXT NOT NULL,
+  actor_email TEXT NOT NULL,
+  payload TEXT NOT NULL CHECK(json_valid(payload)),
+  status TEXT NOT NULL DEFAULT 'pending',
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT,
+  decision_note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_approval_requests_status
+  ON approval_requests(status, created_at);
+
