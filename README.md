@@ -40,3 +40,11 @@
 - د درس `title`، `description`، `text` او `language` فیلډونه د اپلیکیشن د ژبې له ژباړې څخه جلا ساتل شوي؛ د اپ ژبه یې نه بدلوي.
 - د برخو او ټاکلو سیسټمي فولډرونو نومونه د عربي، اردو، فارسي او انګلیسي لپاره ژباړل کېږي. د اډمین له خوا جوړ شوي خپل‌سري فولډر نومونه او د ټولو ثابتو UI جملو ژباړه لا بشپړه نه ده؛ د ناموجودو ژباړو لپاره موجود English قاموس د fallback په توګه کارول کېږي.
 - د Android او Expo ایکون سرچینه `assets/app-icon.png` ده؛ دواړه `expo.icon` او `android.adaptiveIcon.foregroundImage` ورته اشاره کوي.
+
+
+## دوه‌اړخیزه علمي همغږي
+د `appConfig/public` د هر ثبت پر مهال Worker د `folderAdmin.sectionFolders` او `scholarTaxonomy` جوړښتونه همغږي کوي. تفصیل او د ازموینې محدودیتونه په `CHANGELOG-BIDIRECTIONAL-ACADEMIC-SYNC-PS.md` کې دي.
+
+
+## د عالم د ځواب غږیز فایلونه او ضمیمې
+د Scholar QA په ځواب فورمه کې د غږ ثبت/غږیز فایل ټاکل او د سند یا انځور ضمیمه کول فعال دي. د تفصیل او ازموینو لپاره `CHANGELOG-QA-ANSWER-AUDIO-FILES-PS.md` وګورئ.

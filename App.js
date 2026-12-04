@@ -564,6 +564,8 @@ export default function App() {
   const [cloudflareLoginExpanded, setCloudflareLoginExpanded] = useState(false);
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
+  const [learningPathSection, setLearningPathSection] = useState('');
+  const [learningPathFolder, setLearningPathFolder] = useState('');
 
   // ------------------------------------------------
   // 10.2 - د انتخاب شویو برخو معلومات
@@ -1278,7 +1280,7 @@ export default function App() {
       blob = await response.blob();
       const size = Number(blob.size || file.size || 0);
       if (!size) throw new Error('د فایل اندازه ونه پېژندل شوه.');
-      if (size > 100 * 1024 * 1024) throw new Error('د فایل اندازه له ۱۰۰ MB څخه زیاته ده؛ مهرباني وکړئ فایل کوچنی یا په برخو ووېشئ.');
+      if (size > 5 * 1024 * 1024 * 1024) throw new Error('د فایل اندازه له ۵ GB څخه زیاته ده.');
       const mimeType = file.mimeType || 'application/octet-stream';
       uploadStage = 'په Cloudflare D1 کې د فایل معلومات ثبتول';
       await setDoc(mediaRef, {
@@ -1289,12 +1291,45 @@ export default function App() {
       metadataCreated = true;
       uploadStage = 'Cloudflare R2 ته د فایل اصلي معلومات پورته کول';
       const token = await auth.currentUser.getIdToken();
-      const uploadResponse = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, {
-        method: 'PUT',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(size) },
-        body: blob
-      });
-      const uploadResult = await uploadResponse.json().catch(() => ({}));
+      let uploadResponse, uploadResult;
+      if (size > 90 * 1024 * 1024) {
+        const multipartBase = `${MEDIA_WORKER_URL}/upload-multipart/${encodeURIComponent(mediaId)}`;
+        const initResponse = await fetch(`${multipartBase}/init`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+        const initResult = await initResponse.json().catch(() => ({}));
+        if (!initResponse.ok || !initResult.uploadId) throw new Error(initResult.error || 'د لوی فایل multipart اپلوډ پیل نه شو.');
+        const chunkSize = 8 * 1024 * 1024;
+        const parts = [];
+        try {
+          let partNumber = 1;
+          for (let offset = 0; offset < size; offset += chunkSize, partNumber++) {
+            const chunk = blob.slice(offset, Math.min(offset + chunkSize, size));
+            const partResponse = await fetch(`${multipartBase}/part/${encodeURIComponent(initResult.uploadId)}/${partNumber}`, {
+              method: 'PUT',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+              body: chunk
+            });
+            const partResult = await partResponse.json().catch(() => ({}));
+            if (!partResponse.ok || !partResult.etag) throw new Error(partResult.error || `د فایل ${partNumber} برخه پورته نه شوه.`);
+            parts.push({ partNumber, etag: partResult.etag });
+          }
+          uploadResponse = await fetch(`${multipartBase}/complete`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ uploadId: initResult.uploadId, parts })
+          });
+          uploadResult = await uploadResponse.json().catch(() => ({}));
+        } catch (multipartError) {
+          try { await fetch(`${multipartBase}/abort`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: initResult.uploadId }) }); } catch (abortError) {}
+          throw multipartError;
+        }
+      } else {
+        uploadResponse = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(size) },
+          body: blob
+        });
+        uploadResult = await uploadResponse.json().catch(() => ({}));
+      }
       if (!uploadResponse.ok || uploadResult.success !== true) {
         const detail = uploadResult.detail ? ` — ${uploadResult.detail}` : '';
         throw new Error(`${uploadResult.error || 'Cloudflare R2 اپلوډ ناکام شو'} (${uploadResponse.status})${detail}`);
@@ -6435,7 +6470,7 @@ export default function App() {
 
   async function saveSectionFolderRows(section, rows, permission = 'manageFolders') {
     const next = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows } };
-    await saveFolderAdmin(next, permission);
+    return await saveFolderAdmin(next, permission);
   }
 
   async function addSectionFolder() {
@@ -6444,7 +6479,7 @@ export default function App() {
     if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
     const rows = getSectionFolders(selectedSection);
     if (rows.some(row => row.name === name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
-    await saveSectionFolderRows(selectedSection, [...rows, { name }]);
+    if (!(await saveSectionFolderRows(selectedSection, [...rows, { name }]))) return;
     setNewSectionFolderName('');
   }
 
@@ -6459,7 +6494,7 @@ export default function App() {
     const children = parent.children || [];
     if (children.includes(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
     parent.children = [...children, name];
-    await saveSectionFolderRows(selectedSection, rows);
+    if (!(await saveSectionFolderRows(selectedSection, rows))) return;
     setNewSubFolderName('');
   }
 
@@ -6556,7 +6591,7 @@ export default function App() {
     if (level === 'allah') {
       const current = folderAdmin.allahNames || ALLAH_NAMES;
       if (current.some(existing => cleanAllahFolderName(existing) === name && existing !== oldName)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
-      await saveFolderAdmin({ ...folderAdmin, allahNames: current.map(x => x === oldName ? name : x) }, 'renameFolders');
+      if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.map(x => x === oldName ? name : x) }, 'renameFolders'))) return;
       const updatedItems = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === oldName ? { ...item, folder: name } : item);
       if (updatedItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updatedItems);
     } else {
@@ -6585,7 +6620,7 @@ export default function App() {
           generalMaterialAssignments[nextKey] = generalMaterialAssignments[key]; delete generalMaterialAssignments[key];
         }
       });
-      await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'renameFolders');
+      if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'renameFolders'))) return;
       const updatedItems = globalItems.map(item => {
         if (canonicalSection(item.section) !== selectedSection) return item;
         if (level === 'root' && item.folder === oldName && !item.folderParent) return { ...item, folder: name };
@@ -6610,7 +6645,7 @@ export default function App() {
       { text: 'هو، حذف یې کړه', style: 'destructive', onPress: async () => {
         if (level === 'allah') {
           const current = folderAdmin.allahNames || ALLAH_NAMES;
-          await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name) }, 'deleteFolders');
+          if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name) }, 'deleteFolders'))) return;
           const rows = getSectionFolders(selectedSection);
           if (!rows.some(row => row.name === 'نور پخواني مواد')) await saveSectionFolderRows(selectedSection, [...rows, { name: 'نور پخواني مواد' }], 'deleteFolders');
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name ? { ...item, folder: 'نور پخواني مواد' } : item);
@@ -6626,7 +6661,7 @@ export default function App() {
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: remaining };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           Object.keys(generalMaterialAssignments).forEach(key => { if (key.startsWith(`${canonicalSection(selectedSection)}::${name}::`)) delete generalMaterialAssignments[key]; });
-          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders');
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
@@ -6644,7 +6679,7 @@ export default function App() {
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           delete generalMaterialAssignments[`${canonicalSection(selectedSection)}::${parentFolderName}::${name}`];
-          await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders');
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
         }
@@ -6671,12 +6706,27 @@ export default function App() {
 
   async function saveFolderAdmin(next, permission = 'manageFolders') {
     if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
+    if (cloudflareUser && hasPermission(permission)) {
+      try {
+        const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+        // Online admin changes that are waiting for Super Admin approval must not appear locally as if published.
+        if (result?.queued === true) {
+          Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
+          return false;
+        }
+        // Offline writes remain locally available and are replayed by the existing sync queue.
+        if (result?.queuedOffline !== true) {
+          setFolderAdmin(next);
+          await saveData(STORAGE.folderAdmin, next);
+          return true;
+        }
+      } catch (error) {
+        Alert.alert('د فولډرونو د همغږۍ ستونزه', error?.message || 'نړیوال سرور بدلون ونه مانه؛ پخوانی ترتیب وساتل شو.');
+        return false;
+      }
+    }
     setFolderAdmin(next);
     await saveData(STORAGE.folderAdmin, next);
-    if (cloudflareUser && hasPermission(permission)) {
-      try { await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true }); }
-      catch (error) { Alert.alert('د فولډرونو د همغږۍ ستونزه', 'فولډرونه په دې موبایل کې خوندي شول، خو نړیوال تنظیم ته ونه لېږل شول.'); }
-    }
     return true;
   }
 
@@ -6830,15 +6880,24 @@ export default function App() {
     if (!requireCloudflarePermission('manageFolders', 'د علماوو د فولډر جوړولو اجازه نه لرئ.')) return;
     const name = newScholarName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د عالم نوم ولیکئ.'); return; }
-    const updated = [...new Set([...scholarNames, name])];
-    setScholarNames(updated);
-    await saveData(STORAGE.scholarNames, updated);
-    if (cloudflareUser && hasPermission('editContent')) {
-      try { await setDoc(doc(db, 'appConfig', 'public'), { scholarNames: updated, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true }); }
-      catch (error) { Alert.alert('د علماوو د لېست ستونزه', 'نومونه په دې موبایل کې خوندي شول، خو نړیوال تنظیم ته ونه لېږل شول.'); }
+    const updated = [...new Set([...scholarNames, ...globalItems.map(item => String(item.scholar || '').trim()).filter(Boolean), name])];
+    try {
+      if (cloudflareUser) {
+        const result = await workerAdminCall('updateScholarFolders', { mode: 'sync', orderedNames: updated });
+        if (result?.queued === true) {
+          Alert.alert('د منظورۍ انتظار', 'د عالم فولډر د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په دې موبایل او نورو کاروونکو کې نه خپرېږي.');
+          setNewScholarName('');
+          return;
+        }
+      }
+      setScholarNames(updated);
+      await saveData(STORAGE.scholarNames, updated);
+      ensureScholarTaxonomy(name);
+      setNewScholarName('');
+      Alert.alert('همغږي بشپړه شوه', 'د عالم فولډر مرکزي لېست له ثبت شوو درسونو سره همغږی شو.');
+    } catch (error) {
+      Alert.alert('د علماوو د لېست ستونزه', error?.message || 'مرکزي سرور بدلون ونه مانه؛ پخوانی ترتیب وساتل شو.');
     }
-    ensureScholarTaxonomy(name);
-    setNewScholarName('');
   }
 
   async function renameScholarFolder(oldName) {
@@ -6848,12 +6907,35 @@ export default function App() {
     if (nextName !== oldName && [...new Set([...scholarNames, ...globalItems.map(row => row.scholar).filter(Boolean)])].includes(nextName)) { Alert.alert('خبرتیا', 'دا د عالم نوم له مخکې شته.'); return; }
     const updatedNames = [...new Set((scholarNames || []).map(name => name === oldName ? nextName : name))];
     if (!updatedNames.includes(nextName)) updatedNames.push(nextName);
-    const updatedItems = globalItems.map(item => item.scholar === oldName ? { ...item, scholar: nextName } : item);
-    setScholarNames(updatedNames); setGlobalItems(updatedItems);
-    await saveData(STORAGE.scholarNames, updatedNames); await saveData(STORAGE.global, updatedItems);
-    try { await workerAdminCall('updateScholarFolders', { mode: 'rename', oldName, newName: nextName, orderedNames: updatedNames }); }
-    catch (error) { Alert.alert('د نړیوال نوم بدلولو ستونزه', error?.message || 'د عالم نوم په سرور کې بدل نه شو؛ محلي بدلون خوندي پاتې شو.'); }
-    setEditingFolderKey(''); setEditingFolderName('');
+    try {
+      const result = await workerAdminCall('updateScholarFolders', { mode: 'rename', oldName, newName: nextName, orderedNames: updatedNames });
+      if (result?.queued === true) {
+        Alert.alert('د منظورۍ انتظار', 'د عالم نوم بدلول د ستر اډمین منظورۍ ته واستول شول؛ تر منظورۍ مخکې به محلي عامه نوم نه بدلېږي.');
+        return;
+      }
+      const updatedItems = globalItems.map(item => item.scholar === oldName ? { ...item, scholar: nextName } : item);
+      setScholarNames(updatedNames); setGlobalItems(updatedItems);
+      await saveData(STORAGE.scholarNames, updatedNames); await saveData(STORAGE.global, updatedItems);
+      setEditingFolderKey(''); setEditingFolderName('');
+    } catch (error) { Alert.alert('د نړیوال نوم بدلولو ستونزه', error?.message || 'د عالم نوم په سرور کې بدل نه شو؛ پخوانی نوم وساتل شو.'); }
+  }
+
+  async function deleteScholarFolder(name) {
+    if (!requireCloudflarePermission('deleteFolders', 'د عالم فولډر د حذف اجازه نه لرئ.')) return;
+    Alert.alert('د عالم فولډر حذف', `«${name}» فولډر یوازې هغه وخت حذفېږي چې هېڅ درس ورسره تړلی نه وي. دوام ورکوئ؟`, [
+      { text: 'لغوه', style: 'cancel' },
+      { text: 'حذف', style: 'destructive', onPress: async () => {
+        try {
+          const remaining = [...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])].filter(value => value !== name);
+          await workerAdminCall('updateScholarFolders', { mode: 'delete', name, orderedNames: remaining });
+          setScholarNames(remaining);
+          await saveData(STORAGE.scholarNames, remaining);
+          Alert.alert('حذف شو', 'د عالم تش خالي فولډر له مرکزي لېست څخه حذف شو او بدلون ټولو کاروونکو ته همغږي شو.');
+        } catch (error) {
+          Alert.alert('حذف ونه شو', error?.message || 'فولډر حذف نه شو. که درسونه ورسره تړلي وي، لومړی یې انتقال کړئ.');
+        }
+      }}
+    ]);
   }
 
   async function moveScholarFolder(name, direction) {
@@ -7581,6 +7663,7 @@ export default function App() {
                 {(hasPermission('reorderFolders') || hasPermission('renameFolders')) && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8, marginTop: 8 }}>
                   {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveScholarFolder(scholar, -1)}><Text style={styles.smallMuted}>↑ مخکې</Text></TouchableOpacity><TouchableOpacity onPress={() => moveScholarFolder(scholar, 1)}><Text style={styles.smallMuted}>↓ وروسته</Text></TouchableOpacity></>}
                   {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}><Text style={{ color: COLORS.gold }}>✎ نوم بدلول</Text></TouchableOpacity>}
+                  {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteScholarFolder(scholar)}><Text style={{ color: '#E58A78' }}>⌫ حذف</Text></TouchableOpacity>}
                 </View>}
                 {hasPermission('renameFolders') && editingFolderKey === scholar && <View style={{ marginTop: 8 }}>
                   <TextInput value={editingFolderName} onChangeText={setEditingFolderName} placeholder="د عالم نوی نوم" placeholderTextColor={COLORS.muted} style={styles.designColorInput} textAlign="right" />
@@ -10260,34 +10343,54 @@ export default function App() {
           />
         )}
 
-        {/* د زده کړې مسیر */}
+        {/* د زده کړې مسیر: علمي برخه → فولډر/کتاب → مسلسل درسونه */}
         {screen === 'learningPath' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title="د زده کړې مسیر" subtitle="له بنسټیزې زده کړې تر تخصص پورې منظم پرمختګ" onBack={goBack} />
+            <PageHeader title="د زده کړې مسیر" subtitle="لومړی علمي برخه، بیا کتاب یا فولډر، وروسته درسونه په ترتیب سره" onBack={goBack} />
             <GoldButton title="🎓 رسمي زده کړې، ازموینه او سند" onPress={() => setScreen('formalLearning')} />
-            {LEARNING_LEVELS.map((level, index) => {
-              const levelItems = globalItems.filter(item => canonicalLearningLevel(item.level) === level);
-              return (
-                <View key={level} style={styles.formCard}>
-                  <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{index + 1}. {level} کچه</Text>
-                  <Text style={styles.smallMuted}>{['بنسټیز علوم او لومړني کتابونه', 'منځنۍ کچې کتابونه او درسونه', 'لوړې علمي زده کړې', 'په ځانګړو علمي برخو کې ژوره زده کړه', 'تحقیق، علمي مقالې او تکمیلي زده کړې'][index]}</Text>
-                  <Text style={styles.smallMuted}>بشپړ شوی: {levelItems.filter(item => learningProgress.includes(item.id)).length} / {levelItems.length} درسونه · {levelItems.length ? Math.round(levelItems.filter(item => learningProgress.includes(item.id)).length / levelItems.length * 100) : 0}%</Text>
-                  {levelItems.map(item => (
-                    <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row', alignItems: 'center' }]}>
-                      <TouchableOpacity onPress={() => toggleLearningComplete(item.id)} style={{ padding: 8 }}>
-                        <Ionicons name={learningProgress.includes(item.id) ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={COLORS.gold} />
-                      </TouchableOpacity>
+            {!learningPathSection ? (
+              SECTIONS.map((section, index) => {
+                const count = globalItems.filter(item => canonicalSection(item.section) === canonicalSection(section)).length;
+                return <TouchableOpacity key={section} style={styles.listCard} onPress={() => { setLearningPathSection(section); setLearningPathFolder(''); }}>
+                  <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
+                  <View style={styles.flexText}><Text style={styles.listCardTitle}>{section}</Text><Text style={styles.smallMuted}>{count} درسونه · د کتابونو او فولډرونو کتلو لپاره پرانیزئ</Text></View>
+                  <Text style={styles.lessonArrow}>‹</Text>
+                </TouchableOpacity>;
+              })
+            ) : !learningPathFolder ? (
+              <>
+                <GoldButton title="‹ ټولې علمي برخې" secondary onPress={() => setLearningPathSection('')} />
+                <Text style={styles.cardHeading}>{learningPathSection}</Text>
+                <TouchableOpacity style={styles.listCard} onPress={() => setLearningPathFolder('__ALL__')}>
+                  <View style={styles.flexText}><Text style={styles.listCardTitle}>د دې علمي برخې ټول درسونه</Text><Text style={styles.smallMuted}>په مسلسل ترتیب</Text></View><Text style={styles.lessonArrow}>‹</Text>
+                </TouchableOpacity>
+                {getOrderedSectionFolders(learningPathSection).map((folder, index) => {
+                  const name = typeof folder === 'string' ? folder : folder.name;
+                  const count = globalItems.filter(item => canonicalSection(item.section) === canonicalSection(learningPathSection) && (item.folder === name || item.folderParent === name)).length;
+                  return <TouchableOpacity key={name} style={styles.listCard} onPress={() => setLearningPathFolder(name)}>
+                    <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text><View style={styles.flexText}><Text style={styles.listCardTitle}>{name}</Text><Text style={styles.smallMuted}>{count} درسونه</Text></View><Text style={styles.lessonArrow}>‹</Text>
+                  </TouchableOpacity>;
+                })}
+              </>
+            ) : (
+              <>
+                <GoldButton title="‹ د فولډرونو لېست" secondary onPress={() => setLearningPathFolder('')} />
+                <Text style={styles.cardHeading}>{learningPathSection} · {learningPathFolder === '__ALL__' ? 'ټول درسونه' : learningPathFolder}</Text>
+                {globalItems
+                  .filter(item => canonicalSection(item.section) === canonicalSection(learningPathSection) && (learningPathFolder === '__ALL__' || item.folder === learningPathFolder || item.folderParent === learningPathFolder))
+                  .sort((a,b) => Number(a.sortOrder ?? a.item?.sortOrder ?? 999999) - Number(b.sortOrder ?? b.item?.sortOrder ?? 999999) || String(a.title||'').localeCompare(String(b.title||''),'ar'))
+                  .map((item,index) => (
+                    <View key={item.id} style={[styles.lessonCard,{flexDirection:'row',alignItems:'center'}]}>
+                      <TouchableOpacity onPress={() => toggleLearningComplete(item.id)} style={{padding:8}}><Ionicons name={learningProgress.includes(item.id) ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={COLORS.gold}/></TouchableOpacity>
                       <TouchableOpacity style={styles.flexText} onPress={() => openLearningItem(item)}>
-                        <Text style={styles.lessonTitle}>{item.title}</Text>
-                        <Text style={styles.smallMuted}>{item.scholar || item.section || 'عمومي درس'} {item.audio ? '· آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
-                      </TouchableOpacity>
-                      <Text style={styles.lessonArrow}>‹</Text>
+                        <Text style={styles.lessonTitle}>{index+1}. {item.title}</Text>
+                        <Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'} {item.bookTitle ? ` · ${item.bookTitle}` : ''} {item.audio ? '· آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
+                      </TouchableOpacity><Text style={styles.lessonArrow}>‹</Text>
                     </View>
                   ))}
-                  {levelItems.length === 0 && <Text style={styles.emptyText}>په دې کچه کې لا درسونه نه دي ثبت شوي.</Text>}
-                </View>
-              );
-            })}
+                {globalItems.filter(item => canonicalSection(item.section) === canonicalSection(learningPathSection) && (learningPathFolder === '__ALL__' || item.folder === learningPathFolder || item.folderParent === learningPathFolder)).length === 0 && <Text style={styles.emptyText}>په دې فولډر کې درسونه نشته.</Text>}
+              </>
+            )}
             {hasPermission('createContent') && <GoldButton title="＋ د زده کړې نوی درس اضافه کړئ" onPress={() => { clearForm(); setSelectedScholar(''); setQuranMode(false); setSelectedSection('اسلامي زده کړې او درسي نصاب'); setSelectedFolder('تمهیدي او ابتدایي'); setSelectedFolderParent(''); setFormLevel('تمهیدي او ابتدایي'); setScreen('lessonEditor'); }} />}
           </ScrollView>
         )}

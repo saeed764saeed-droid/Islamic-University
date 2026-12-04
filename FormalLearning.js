@@ -169,22 +169,30 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
       const picked = await DocumentPicker.getDocumentAsync({ type: '*/*', copyToCacheDirectory: true, multiple: false });
       if (picked.canceled || !picked.assets?.[0]) { setBusy(false); return; }
       const archive = picked.assets[0];
-      if (/\.rar$/i.test(archive.name || archive.uri)) throw new Error('د RAR فایل مستقیم خلاصول په دې Android نسخه کې نه دي فعال. په WinRAR کې د ZIP بڼه وټاکئ او بیا ZIP پورته کړئ.');
-      if (!/\.zip$/i.test(archive.name || archive.uri)) throw new Error('یوازې .ZIP آرشیف منل کېږي. د WinRAR له لارې هم فایل د ZIP په بڼه جوړ کړئ.');
-      if (Number(archive.size || 0) > 500 * 1024 * 1024) throw new Error('د ZIP فایل تر ۵۰۰ MB لوی دی؛ په څو کوچنیو ZIP فایلونو یې ووېشئ.');
-      extractDir = `${FileSystem.cacheDirectory}premium-archive-${Date.now()}`;
-      await FileSystem.makeDirectoryAsync(extractDir, { intermediates: true });
-      setMessage('ZIP فایل خلاصیږي...');
-      await unzip(archive.uri, extractDir);
-      const files = await collectAudioFiles(extractDir);
+      const archiveName = String(archive.name || archive.uri || '');
+      const isZip = /\.zip$/i.test(archiveName);
+      const isAudio = /\.(mp3|m4a|aac|wav|ogg)$/i.test(archiveName);
+      if (/\.rar$/i.test(archiveName)) throw new Error('د RAR فایل مستقیم نه خلاصیږي؛ په WinRAR کې یې ZIP کړئ.');
+      if (!isZip && !isAudio) throw new Error('د خصوصي کورس لپاره ZIP یا MP3، M4A، AAC، WAV او OGG فایل وټاکئ.');
+      if (Number(archive.size || 0) > 5 * 1024 * 1024 * 1024) throw new Error('فایل له ۵ GB څخه لوی دی.');
+      let files;
+      if (isZip) {
+        extractDir = `${FileSystem.cacheDirectory}premium-archive-${Date.now()}`;
+        await FileSystem.makeDirectoryAsync(extractDir, { intermediates: true });
+        setMessage('ZIP فایل خلاصیږي...');
+        await unzip(archive.uri, extractDir);
+        files = await collectAudioFiles(extractDir);
+      } else {
+        files = [{ uri: archive.uri, name: archive.name, size: Number(archive.size || 0) }];
+      }
       if (!files.length) throw new Error('په ZIP کې MP3، M4A، AAC، WAV یا OGG آډیو ونه موندل شوه.');
       if (files.length > 100) throw new Error('په یوه کورس کې تر ۱۰۰ آډیو فایلونو پورې اجازه ده؛ آرشیفونه جلا کړئ.');
       const expandedAudioBytes = files.reduce((sum, file) => sum + Number(file.size || 0), 0);
-      if (expandedAudioBytes > 1024 * 1024 * 1024) throw new Error('د ZIP د آډیوګانو ټول حجم له ۱ GB زیات دی؛ آرشیفونه جلا کړئ.');
+      if (expandedAudioBytes > 5 * 1024 * 1024 * 1024) throw new Error('د کورس ټول فایلونه له ۵ GB زیات دي؛ په جلا کورسونو یې ووېشئ.');
       const lessons = [];
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        if (!file.size || file.size > 100 * 1024 * 1024) throw new Error(`${file.name}: هر آډیو فایل باید تر ۱۰۰ MB کم وي.`);
+        if (!file.size || file.size > 5 * 1024 * 1024 * 1024) throw new Error(`${file.name}: فایل له ۵ GB څخه لوی دی.`);
         setMessage(`آډیو پورته کېږي: ${i + 1}/${files.length} — ${file.name}`);
         const mediaId = `pm_${Date.now()}_${Math.random().toString(36).slice(2,10)}_${i}`;
         const lessonId = `pl_${Date.now()}_${i}_${Math.random().toString(36).slice(2,7)}`;
@@ -198,8 +206,30 @@ export default function FormalLearning({ user, role, onBack, onSettings, onOpenL
         if (!localResponse.ok && localResponse.status !== 0) throw new Error(`${file.name}: د موبایل فایل لوستل ناکام شول.`);
         const blob = await localResponse.blob();
         const token = await auth.currentUser.getIdToken();
-        const response = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(file.size) }, body: blob });
-        const result = await response.json().catch(() => ({}));
+        let response, result;
+        if (file.size > 90 * 1024 * 1024) {
+          const base = `${MEDIA_WORKER_URL}/upload-multipart/${encodeURIComponent(mediaId)}`;
+          const initRes = await fetch(`${base}/init`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
+          const init = await initRes.json().catch(() => ({}));
+          if (!initRes.ok || !init.uploadId) throw new Error(init.error || 'د لوی فایل اپلوډ پیل نه شو.');
+          const parts = [], chunkSize = 8 * 1024 * 1024;
+          try {
+            for (let offset = 0, partNumber = 1; offset < file.size; offset += chunkSize, partNumber++) {
+              const partRes = await fetch(`${base}/part/${encodeURIComponent(init.uploadId)}/${partNumber}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' }, body: blob.slice(offset, Math.min(offset + chunkSize, file.size)) });
+              const part = await partRes.json().catch(() => ({}));
+              if (!partRes.ok || !part.etag) throw new Error(part.error || `د فایل ${partNumber} برخه پورته نه شوه.`);
+              parts.push({ partNumber, etag: part.etag });
+            }
+            response = await fetch(`${base}/complete`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: init.uploadId, parts }) });
+            result = await response.json().catch(() => ({}));
+          } catch (e) {
+            try { await fetch(`${base}/abort`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: init.uploadId }) }); } catch (_) {}
+            throw e;
+          }
+        } else {
+          response = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(file.size) }, body: blob });
+          result = await response.json().catch(() => ({}));
+        }
         try { blob.close?.(); } catch (_) {}
         if (!response.ok || result.success !== true) throw new Error(`${file.name}: ${result.error || 'R2 اپلوډ ناکام شو'}`);
         uploadedIds.push(mediaId);
