@@ -6960,6 +6960,17 @@ export default function App() {
     Alert.alert('کتاب کاپي شو', `«${book.title}» د «${bookCopy.title}» په نوم مستقل کاپي شو. اصلي کتاب او درسونه یې خوندي دي.`);
   }
 
+  async function moveQuranExtraFolder(name, direction) {
+    if (!requireCloudflarePermission('reorderFolders')) return;
+    const typeKey = selectedAcademicType || 'ژباړه';
+    const current = [...(folderAdmin.quranExtra?.[typeKey] || [])].map(getFolderNameValue).filter(Boolean);
+    const index = current.indexOf(getFolderNameValue(name));
+    const target = index + direction;
+    if (index < 0 || target < 0 || target >= current.length) return;
+    [current[index], current[target]] = [current[target], current[index]];
+    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [typeKey]: current } }, 'reorderFolders');
+  }
+
   async function renameQuranExtraFolder(oldName) {
     if (!requireCloudflarePermission('renameFolders')) return;
     const name = editingFolderName.trim();
@@ -7130,7 +7141,39 @@ export default function App() {
     setScreen('section');
   }
 
-  function openFolder(folder, parent = '') {
+  async function ensureQuranParaFolders(kind) {
+    if (!hasPermission('manageFolders')) return false;
+    const paraNames = Array.from({ length: 30 }, (_, index) => `پاره ${index + 1}`);
+    const sectionKey = canonicalSection('قرآن کریم او علوم القرآن');
+    if (kind === 'translation') {
+      const key = 'ژباړه';
+      const current = folderAdmin.quranExtra?.[key] || [];
+      const merged = [...paraNames, ...current.filter(name => !paraNames.includes(getFolderNameValue(name)))].map(getFolderNameValue).filter(Boolean);
+      if (JSON.stringify(current) !== JSON.stringify(merged)) {
+        return await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [key]: merged } });
+      }
+      return true;
+    }
+    const rows = getSectionFolders(sectionKey);
+    const rootName = 'تلاوت او حفظ';
+    const index = rows.findIndex(row => getFolderNameValue(row.name) === rootName);
+    if (index < 0) {
+      Alert.alert('فولډر ونه موندل شو', 'د «تلاوت او حفظ» اصلي فولډر په علمي برخو کې نشته.');
+      return false;
+    }
+    const nextRows = [...rows];
+    const root = { ...nextRows[index] };
+    const children = [...(root.children || [])];
+    const mergedChildren = [...paraNames, ...children.filter(name => !paraNames.includes(getFolderNameValue(name)))].map(getFolderNameValue).filter(Boolean);
+    if (JSON.stringify(children) !== JSON.stringify(mergedChildren)) {
+      root.children = mergedChildren;
+      nextRows[index] = root;
+      return await saveFolderAdmin({ ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [sectionKey]: nextRows } });
+    }
+    return true;
+  }
+
+  async function openFolder(folder, parent = '') {
     setSelectedFolder(folder);
     setSelectedFolderParent(parent);
     // د قرآن کریم اصلي فولډر د اپلېکېشن پخوانی ۱۱۴ سورتونو سیستم پرانیزي.
@@ -7139,11 +7182,15 @@ export default function App() {
       return;
     }
     if (selectedSection === 'قرآن کریم او علوم القرآن' && ['تفسیر', 'ژباړه او ترجمه'].includes(folder)) {
+      if (folder === 'ژباړه او ترجمه') await ensureQuranParaFolders('translation');
       setSelectedAcademicType(folder === 'تفسیر' ? 'تفسیر' : 'ژباړه');
       setSelectedAcademicSurah(null);
       setSelectedAcademicAyah('');
       setScreen('quranAcademicSurahs');
       return;
+    }
+    if (selectedSection === 'قرآن کریم او علوم القرآن' && folder === 'تلاوت او حفظ') {
+      await ensureQuranParaFolders('recitation');
     }
     setSelectedAcademicType('');
     setSelectedAcademicSurah(null);
@@ -7344,9 +7391,13 @@ export default function App() {
       ? [selectedName, ...LEGACY_COMMON_FOLDERS]
       : [selectedName];
     const configuredRows = getSectionFolders(selectedSection);
+    const quranExtraNames = selectedSection === 'قرآن کریم او علوم القرآن'
+      ? (folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean)
+      : [];
     const knownNames = new Set([
       ...configuredRows.map(row => getFolderNameValue(row.name)),
-      ...configuredRows.flatMap(row => (row.children || []).map(getFolderNameValue))
+      ...configuredRows.flatMap(row => (row.children || []).map(getFolderNameValue)),
+      ...quranExtraNames
     ].filter(Boolean));
     const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
       'تلاوت او حفظ': ['تلاوت', 'حفظ'],
@@ -8395,16 +8446,20 @@ export default function App() {
               <Field textColor={settings.textColor} label="د نوي فولډر نوم" value={newAdminFolderName} onChangeText={setNewAdminFolderName} placeholder="د بېلګې په توګه: موضوعي تفسیرونه" />
               <GoldButton title="＋ فولډر اضافه کړئ" onPress={addQuranExtraFolder} />
             </View>}
-            {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(name => (
+            {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean).map(name => (
               <View key={name}>
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground }]}>
                   <TouchableOpacity style={styles.flexText} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }}>
                     <Ionicons name="folder-open-outline" size={22} color={COLORS.gold} />
                     <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{name}</Text>
                   </TouchableOpacity>
-                  {hasPermission('manageFolders') && <TouchableOpacity onPress={() => copyQuranExtraFolder(name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                  {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`quran:${name}`); setEditingFolderName(name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                  {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteQuranExtraFolder(name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
+                  {hasPermission('reorderFolders') && <>
+                    <TouchableOpacity accessibilityLabel={`د ${name} فولډر مخکې انتقالول`} onPress={() => moveQuranExtraFolder(name, -1)} style={{ padding: 5 }}><Ionicons name="arrow-up-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity accessibilityLabel={`د ${name} فولډر وروسته انتقالول`} onPress={() => moveQuranExtraFolder(name, 1)} style={{ padding: 5 }}><Ionicons name="arrow-down-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                  </>}
+                  {hasPermission('manageFolders') && <TouchableOpacity accessibilityLabel={`${name} کاپي کول`} onPress={() => copyQuranExtraFolder(name)} style={{ padding: 5 }}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                  {hasPermission('renameFolders') && <TouchableOpacity accessibilityLabel={`${name} نوم بدلول`} onPress={() => { setEditingFolderKey(`quran:${name}`); setEditingFolderName(name); }} style={{ padding: 5 }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                  {hasPermission('deleteFolders') && <TouchableOpacity accessibilityLabel={`${name} حذفول`} onPress={() => deleteQuranExtraFolder(name)} style={{ padding: 5 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
                   <Text style={styles.lessonArrow}>‹</Text>
                 </View>
                 {hasPermission('renameFolders') && editingFolderKey === `quran:${name}` && <View style={styles.formCard}><Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړئ" onPress={() => renameQuranExtraFolder(name)} /><GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} /></View>}
