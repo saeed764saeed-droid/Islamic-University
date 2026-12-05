@@ -1483,7 +1483,9 @@ export default function App() {
 
   async function syncPublishedLessonsForScope(section, folder, force = false) {
     if (!section || !folder) return;
-    const scopeKey = `${section}::${folder}`;
+    const normalizedSection = canonicalSection(section);
+    const normalizedFolder = getFolderNameValue(folder);
+    const scopeKey = `${normalizedSection}::${normalizedFolder}`;
     try {
       const rawSync = await AsyncStorage.getItem('published_scope_sync_v1');
       const syncMap = rawSync ? JSON.parse(rawSync) : {};
@@ -1494,7 +1496,7 @@ export default function App() {
       const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id).sort((a, b) => (Number(a.sortOrder ?? Number.MAX_SAFE_INTEGER) - Number(b.sortOrder ?? Number.MAX_SAFE_INTEGER))).map(item => ({ ...item, cloudReviewStatus: 'approved' }));
       {
         const incomingIds = new Set(incoming.map(item => String(item.id)));
-        const removed = [...globalItems].filter(row => row?.cloudReviewStatus === 'approved' && row.section === section && row.folder === folder && String(row.folderParent || '') === String(selectedFolderParent || '') && !incomingIds.has(String(row.id)));
+        const removed = [...globalItems].filter(row => row?.cloudReviewStatus === 'approved' && canonicalSection(row.section) === normalizedSection && getFolderNameValue(row.folder) === normalizedFolder && getFolderNameValue(row.folderParent) === getFolderNameValue(selectedFolderParent) && !incomingIds.has(String(row.id)));
         const latest = [...globalItems].filter(row => !removed.includes(row));
         const indexById = new Map();
         latest.forEach((row, index) => {
@@ -1619,8 +1621,8 @@ export default function App() {
   // دا د عادي کاروونکو لپاره د اډمین د اصلاح، انتقال او حذف بدلونونه ژر ښکاره کوي.
   useEffect(() => {
     if (loading || !selectedSection || !selectedFolder || !['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) return undefined;
-    const section = selectedSection;
-    const folder = selectedFolder;
+    const section = canonicalSection(selectedSection);
+    const folder = getFolderNameValue(selectedFolder);
     const scopeKey = `${section}::${folder}`;
     const subscription = onSnapshot(
       query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey), where('status', '==', 'approved'), limit(500)),
@@ -1629,7 +1631,7 @@ export default function App() {
         const incomingById = new Map(incoming.map(item => [String(item.id), item]));
         const incomingIds = new Set(incomingById.keys());
         setGlobalItems(current => {
-          const inScope = row => canonicalSection(row?.section) === canonicalSection(section) && String(row?.folder || '') === String(folder || '');
+          const inScope = row => canonicalSection(row?.section) === section && getFolderNameValue(row?.folder) === folder;
           const removed = current.filter(row => inScope(row) && row?.cloudReviewStatus === 'approved' && !incomingIds.has(String(row.id)));
           const base = current.filter(row => !removed.includes(row));
           const present = new Set();
@@ -6435,11 +6437,20 @@ export default function App() {
     return LEGACY_SECTION_MAP[section] || section;
   }
 
-  function getFolderNameValue(value) {
+  function getFolderNameValue(value, depth = 0) {
     if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      const candidate = value.name ?? value.folderName ?? value.title ?? value.label ?? value.value ?? value.text;
-      if (typeof candidate === 'string' || typeof candidate === 'number') return String(candidate).trim();
+    if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return '';
+    const keys = ['name', 'folderName', 'folder_name', 'folderTitle', 'title', 'label', 'value', 'text', 'displayName', 'display', 'caption', 'folder', 'child', 'data'];
+    for (const key of keys) {
+      const candidate = value[key];
+      if (typeof candidate === 'string' || typeof candidate === 'number') {
+        const text = String(candidate).trim();
+        if (text && text !== '[object Object]') return text;
+      }
+      if (candidate && typeof candidate === 'object') {
+        const nested = getFolderNameValue(candidate, depth + 1);
+        if (nested) return nested;
+      }
     }
     return '';
   }
@@ -6452,8 +6463,8 @@ export default function App() {
     if (!Array.isArray(source)) return [{ name: 'نور پخواني مواد' }];
     return source.map((row, index) => {
       const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
-      const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.title ?? raw.label);
-      const rawChildren = Array.isArray(raw.children) ? raw.children : [];
+      const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
+      const rawChildren = Array.isArray(raw.children) ? raw.children : (raw.children && typeof raw.children === 'object' ? Object.values(raw.children) : []);
       const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
       return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
     }).filter(row => !!row.name);
@@ -6718,7 +6729,7 @@ export default function App() {
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
     }[folderName] || []) : [];
     return globalItems.filter(item => {
-      if (item.isGeneralMaterial || !(canonicalSection(item.section) === canonicalSection(selectedSection))) return false;
+      if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
       const itemFolder = getFolderNameValue(item.folder);
       const itemParent = getFolderNameValue(item.folderParent);
       const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName);
@@ -6727,8 +6738,10 @@ export default function App() {
         (childNames.includes(itemFolder) && (!itemParent || itemParent === folderName))
       );
       const childMatch = !childNames.length && !!parentName && itemFolder === folderName && (!itemParent || itemParent === parentName);
-      return directRootMatch || rootWithChildrenMatch || childMatch ||
-        ([...legacyNames].includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName)) ||
+      const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
+      const configuredNames = new Set(getSectionFolders(selectedSection).flatMap(row => [row.name, ...(row.children || [])]).map(getFolderNameValue).filter(Boolean));
+      const unassignedLegacyMatch = folderName === 'نور پخواني مواد' && (!itemFolder || (!configuredNames.has(itemFolder) && itemFolder !== folderName)) && (parentName ? itemParent === parentName : !itemParent);
+      return directRootMatch || rootWithChildrenMatch || childMatch || legacyMatch || unassignedLegacyMatch ||
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
         (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType));
     }).length;
@@ -7125,22 +7138,37 @@ export default function App() {
   }
 
   function getFolderItems() {
-    const aliases = Object.keys(LEGACY_SECTION_MAP).filter(oldName => LEGACY_SECTION_MAP[oldName] === selectedSection);
-    const acceptedFolderNames = selectedFolder === 'نور پخواني مواد'
-      ? [selectedFolder, ...LEGACY_COMMON_FOLDERS]
-      : [selectedFolder];
+    const sectionKey = canonicalSection(selectedSection);
+    const aliases = Object.keys(LEGACY_SECTION_MAP).filter(oldName => canonicalSection(LEGACY_SECTION_MAP[oldName]) === sectionKey);
+    const selectedName = getFolderNameValue(selectedFolder);
+    const selectedParent = getFolderNameValue(selectedFolderParent);
+    const acceptedFolderNames = selectedName === 'نور پخواني مواد'
+      ? [selectedName, ...LEGACY_COMMON_FOLDERS]
+      : [selectedName];
+    const configuredRows = getSectionFolders(selectedSection);
+    const knownNames = new Set([
+      ...configuredRows.map(row => getFolderNameValue(row.name)),
+      ...configuredRows.flatMap(row => (row.children || []).map(getFolderNameValue))
+    ].filter(Boolean));
     const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
       'تلاوت او حفظ': ['تلاوت', 'حفظ'],
       'تجوید او قرائتونه': ['تجوید'],
       'تفسیر': ['تفسیر'],
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
-    }[selectedFolder] || []) : [];
-    return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) =>
-      !item.isGeneralMaterial &&
-      (item.section === selectedSection || aliases.includes(item.section)) &&
-      (acceptedFolderNames.includes(item.folder) && (!item.folderParent || item.folderParent === selectedFolderParent) ||
-        (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)))
-    ).sort((a, b) => {
+    }[selectedName] || []) : [];
+    return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
+      if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
+      const itemFolder = getFolderNameValue(item.folder);
+      const itemParent = getFolderNameValue(item.folderParent);
+      const directMatch = acceptedFolderNames.includes(itemFolder) &&
+        (selectedParent ? (!itemParent || itemParent === selectedParent) : !itemParent);
+      const quranMatch = item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory);
+      // زاړه/ناسم جوړښت لرونکي درسونه پټ نه پرېږدو؛ په خوندي عمومي فولډر کې یې ښکاره کوو.
+      const unassignedFallback = selectedName === 'نور پخواني مواد' &&
+        (!itemFolder || (!knownNames.has(itemFolder) && itemFolder !== selectedName)) &&
+        (selectedParent ? itemParent === selectedParent : !itemParent);
+      return directMatch || quranMatch || unassignedFallback;
+    }).sort((a, b) => {
       const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
       const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
       return ao - bo || a.originalIndex - b.originalIndex;
@@ -7695,8 +7723,10 @@ export default function App() {
                       <Text style={styles.smallMuted}>{t("کتابونه او علمي بیانونه")}</Text>
                     </View>
                   </View>
-                  <TouchableOpacity onPress={() => openScholar(scholar)} style={{ backgroundColor: COLORS.gold, borderRadius: 9, paddingHorizontal: 13, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' }}>
-                    <Text style={{ color: '#18231B', fontWeight: '800', fontSize: 13 }}>📂 فولډر خلاص کړه</Text>
+                </View>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                  <TouchableOpacity onPress={() => openScholar(scholar)} style={{ backgroundColor: COLORS.gold, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: '#18231B', fontWeight: '800', fontSize: 12 }}>📂 فولډر خلاص کړه</Text>
                   </TouchableOpacity>
                 </View>
                 {(hasPermission('reorderFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) && <View style={{
@@ -7760,9 +7790,9 @@ export default function App() {
                 {isSectionOpen ? folders.map((folder, folderIndex) => {
                   const folderKey = `${sectionKey}::${folder.name}`;
                   const isFolderOpen = !!openScholarFolders[folderKey];
-                  const subCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === folder.name && !(item.folderParent || '')).length;
+                  const subCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(folder.name) && !getFolderNameValue(item.folderParent)).length;
                   const scholarChildNames = getOrderedSubFolders(section, folder.name);
-                  const childCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (item.folderParent === folder.name || (!item.folderParent && scholarChildNames.includes(item.folder)))).length;
+                  const childCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (getFolderNameValue(item.folderParent) === getFolderNameValue(folder.name) || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder))))).length;
                   return <View key={folderKey}>
                     <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ marginRight: 14, marginTop: 7, paddingVertical: 12, paddingHorizontal: 13, minHeight: 56, borderRadius: 13, borderWidth: 1.3, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30', flexDirection: 'row-reverse', alignItems: 'center' }}>
                       <Ionicons name="folder-open-outline" size={23} color={COLORS.gold} />
@@ -7799,7 +7829,7 @@ export default function App() {
             <PageHeader title={localizeAcademicName(selectedHomeGroup.title, settings.language)} subtitle={selectedScholar} onBack={goBack} />
             {selectedHomeGroup.sections.map(section => {
               const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
-                .filter(({ item }) => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (!selectedFolder || item.folder === selectedFolder) && (!selectedFolderParent || (item.folderParent || '') === selectedFolderParent))
+                .filter(({ item }) => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (!selectedFolder || getFolderNameValue(item.folder) === getFolderNameValue(selectedFolder)) && (!selectedFolderParent || getFolderNameValue(item.folderParent) === getFolderNameValue(selectedFolderParent)))
                 .sort((a, b) => {
                   const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
                   const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
@@ -7826,6 +7856,7 @@ export default function App() {
                       </View>
                     </TouchableOpacity>
                     {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>}
+                    {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 8 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
                   </View>;
                 })}
                 {rows.length === 0 ? <Text style={styles.smallMuted}>په دې علمي برخه کې د دې عالم مواد نشته.</Text> : null}
@@ -8070,7 +8101,7 @@ export default function App() {
         {screen === 'sectionSubFolders' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={localizeAcademicName(selectedFolderParent, settings.language)} subtitle={localizeAcademicName(selectedSection, settings.language)} onBack={goBack} />
-            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې اصلي فولډر او ټولو فرعي فولډرونو درسونه ډاونلوډ'} secondary onPress={() => { const childNames = getOrderedSubFolders(selectedSection, selectedFolderParent); const rows = globalItems.filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection) && ((item.folder === selectedFolderParent && !item.folderParent) || item.folderParent === selectedFolderParent || childNames.includes(item.folder))); downloadItemsAsZip(rows, `${selectedSection}-${selectedFolderParent}`); }} />
+            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې اصلي فولډر او ټولو فرعي فولډرونو درسونه ډاونلوډ'} secondary onPress={() => { const childNames = getOrderedSubFolders(selectedSection, selectedFolderParent); const rows = globalItems.filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection) && ((getFolderNameValue(item.folder) === getFolderNameValue(selectedFolderParent) && !getFolderNameValue(item.folderParent)) || getFolderNameValue(item.folderParent) === getFolderNameValue(selectedFolderParent) || childNames.includes(getFolderNameValue(item.folder)))); downloadItemsAsZip(rows, `${selectedSection}-${selectedFolderParent}`); }} />
             <GoldButton title="▣ د دې اصلي فولډر عمومي کتابونه، PDF او آډیو" secondary onPress={() => { setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }} />
             {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' && (
               <View style={styles.formCard}>
@@ -8150,7 +8181,7 @@ export default function App() {
               return <TouchableOpacity key={surah.number} style={styles.listCard} onPress={() => openQuranAcademicSurah(surah)}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{surah.number}. سورة {surah.name}</Text><Text style={styles.smallMuted}>{surah.ayahCount} آیتونه · {count} نوي ثبت شوي درسونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>;
             })}
             {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && !item.academicQuran && item.resourceType !== 'quran').length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
-            {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && !item.academicQuran && item.resourceType !== 'quran').map(item => <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}><View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
+            {globalItems.filter(item => canonicalSection(item.section) === canonicalSection(selectedSection) && getFolderNameValue(item.folder) === getFolderNameValue(selectedFolder) && !item.academicQuran && item.resourceType !== 'quran').map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}</View>)}
           </ScrollView>
         )}
 
@@ -8162,10 +8193,13 @@ export default function App() {
               <Text style={styles.smallMuted}>دلته د ټول سورت بشپړ تفسیر، ژباړه او اوږد آډیو کلیپ یو ځل اپلوډ کړئ؛ د هر آیت جلا ثبت ته اړتیا نشته.</Text>
               {hasPermission('createContent') && <GoldButton title="＋ د ټول سورت عمومي مواد اضافه کړئ" onPress={() => { setSelectedAcademicAyah(''); openAddQuranAcademicLesson(); }} />}
               {getQuranAcademicItems(selectedAcademicSurah.number, null).filter(item => !String(item.academicAyahNumber || '').trim()).map(item => (
-                <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}>
-                  <View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.scholar || ''} {item.audio ? '· بشپړ آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text></View>
-                  <Text style={styles.lessonArrow}>‹</Text>
-                </TouchableOpacity>
+                <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}>
+                  <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}>
+                    <Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.scholar || ''} {item.audio ? '· بشپړ آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
+                  </TouchableOpacity>
+                  {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}
+                  {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+                </View>
               ))}
             </View>
             <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د آیتونو جلا فولډرونه</Text>
@@ -8208,7 +8242,7 @@ export default function App() {
               {getQuranAcademicItems(selectedAcademicSurah.number, null).filter(row => !String(row.academicAyahNumber || '').trim()).length === 0 && <Text style={styles.smallMuted}>لومړی د سورت په عمومي موادو کې بشپړ PDF یا آډیو ثبت کړئ.</Text>}
             </View>}
             {hasPermission('createContent') && <GoldButton title="＋ د همدې آیت درس / مواد اضافه کړئ" onPress={openAddQuranAcademicLesson} />}
-            {getQuranAcademicItems(selectedAcademicSurah.number, selectedAcademicAyah).map(item => <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}><View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.scholar || ''} {item.pdf ? '· PDF' : ''} {item.audio ? '· آډیو' : ''}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
+            {getQuranAcademicItems(selectedAcademicSurah.number, selectedAcademicAyah).map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.scholar || ''} {item.pdf ? '· PDF' : ''} {item.audio ? '· آډیو' : ''}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}</View>)}
             {getQuranAcademicItems(selectedAcademicSurah.number, selectedAcademicAyah).length === 0 && <Text style={styles.emptyText}>د دې آیت لپاره لا درس نه دی ثبت شوی.</Text>}
           </ScrollView>
         )}
@@ -8234,7 +8268,7 @@ export default function App() {
             {!!selectedAcademicBook.description && <Text style={styles.smallMuted}>{selectedAcademicBook.description}</Text>}
             {!!selectedAcademicBook.pdf && <GoldButton title="▤ د کتاب PDF ولولئ" secondary onPress={() => openPdf(selectedAcademicBook, 1)} />}
             {hasPermission('createContent') && <GoldButton title="＋ د دې کتاب نوی درس اضافه کړئ" onPress={openAddArabicBookLesson} />}
-            {globalItems.filter(item => item.bookId === selectedAcademicBook.id).map(item => <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}><View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || 'درس'} {item.pdf ? '· PDF' : ''} {item.audio ? '· آډیو' : ''}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
+            {globalItems.filter(item => item.bookId === selectedAcademicBook.id).map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || 'درس'} {item.pdf ? '· PDF' : ''} {item.audio ? '· آډیو' : ''}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}<Text style={styles.lessonArrow}>‹</Text></View>)}
             {globalItems.filter(item => item.bookId === selectedAcademicBook.id).length === 0 && <Text style={styles.emptyText}>په دې کتاب کې تر اوسه درس نه دی اضافه شوی.</Text>}
           </ScrollView>
         )}
@@ -8288,7 +8322,7 @@ export default function App() {
                 ))}
                 {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && item.resourceType === 'arabicAcademicBook').length === 0 && <Text style={styles.emptyText}>تر اوسه کتاب نه دی جوړ شوی.</Text>}
                 {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
-                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).map(item => <TouchableOpacity key={item.id} style={styles.lessonCard} onPress={() => openItem(item)}><View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
+                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}<Text style={styles.lessonArrow}>‹</Text></View>)}
               </>
             ) : (
               <>
@@ -8364,7 +8398,10 @@ export default function App() {
                   <Text style={styles.smallMuted}>{item.scholar || 'عالم/لیکوال نه دی ټاکل شوی'} · {item.resourceCategory || item.resourceType || 'مواد'}{item._inheritedGeneral ? ' · د اصلي فولډر شریک شوی' : ' · د همدې فولډر مواد'}</Text>
                   <Text style={styles.smallMuted}>{item.pdf ? 'PDF · ' : ''}{item.audio || item.audioTracks?.length ? 'آډیو · ' : ''}{item.video ? 'ویډیو' : ''}</Text>
                 </TouchableOpacity>
-                {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item._inheritedGeneral ? (globalItems.find(row => row.id === item.id) || item) : item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>}
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
+                  {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item._inheritedGeneral ? (globalItems.find(row => row.id === item.id) || item) : item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>}
+                  {hasPermission('deleteContent') && !item._inheritedGeneral && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 8 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+                </View>
               </View>
             ))}
             {getGeneralMaterialItems().length === 0 && <Text style={styles.emptyText}>تر اوسه عمومي مواد نه دي ثبت شوي.</Text>}
