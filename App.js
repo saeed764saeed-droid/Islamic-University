@@ -2012,11 +2012,114 @@ export default function App() {
     }
   }
 
+
+  // د محلي فولډرونو یو ځل خوندي انتقال Cloudflare ته؛ د سرور ترتیب ساتي او ورکې محلي ونې ورزیاتوي.
+  function mergeFolderRowsForCloud(remoteRows, localRows) {
+    const result = [];
+    const addRows = rows => {
+      for (const raw of Array.isArray(rows) ? rows : []) {
+        const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { name: getFolderNameValue(raw) };
+        const name = getFolderNameValue(row.name ?? row.folderName ?? row.title ?? row);
+        if (!name) continue;
+        const index = result.findIndex(item => item.name === name);
+        if (index < 0) {
+          result.push({ ...row, name, children: mergeFolderRowsForCloud([], Array.isArray(row.children) ? row.children : []) });
+        } else {
+          const previous = result[index];
+          result[index] = { ...row, ...previous, name, children: mergeFolderRowsForCloud(previous.children || [], row.children || []) };
+        }
+      }
+    };
+    addRows(remoteRows);
+    addRows(localRows);
+    return result;
+  }
+
+  function mergeFolderAdminForCloud(remoteValue, localValue) {
+    const remote = remoteValue && typeof remoteValue === 'object' ? remoteValue : {};
+    const local = localValue && typeof localValue === 'object' ? localValue : {};
+    const remoteSections = remote.sectionFolders || {};
+    const localSections = local.sectionFolders || {};
+    const sectionFolders = { ...remoteSections };
+    for (const section of new Set([...Object.keys(remoteSections), ...Object.keys(localSections)])) {
+      sectionFolders[section] = mergeFolderRowsForCloud(remoteSections[section], localSections[section]);
+    }
+    const quranExtra = { ...(local.quranExtra || {}), ...(remote.quranExtra || {}) };
+    for (const key of new Set([...Object.keys(local.quranExtra || {}), ...Object.keys(remote.quranExtra || {})])) {
+      quranExtra[key] = [...new Set([...(remote.quranExtra?.[key] || []), ...(local.quranExtra?.[key] || [])].map(getFolderNameValue).filter(Boolean))];
+    }
+    return {
+      ...local, ...remote, sectionFolders,
+      allahNames: [...new Set([...(remote.allahNames || []), ...(local.allahNames || [])].map(getFolderNameValue).filter(Boolean))],
+      quranExtra,
+      sectionOrder: { ...(local.sectionOrder || {}), ...(remote.sectionOrder || {}) },
+      generalMaterialAssignments: { ...(local.generalMaterialAssignments || {}), ...(remote.generalMaterialAssignments || {}) }
+    };
+  }
+
   async function syncGlobalAppConfig() {
     try {
       const configSnap = await getDoc(doc(db, 'appConfig', 'public'));
       if (!configSnap.exists()) return;
-      const config = configSnap.data() || {};
+      let config = configSnap.data() || {};
+
+      // د پخوانۍ نسخې محلي فولډرونه یوازې یو ځل د ستر اډمین له خوا Cloudflare ته انتقالېږي.
+      if (cloudflareRole === 'superadmin' && hasPermission('manageFolders')) {
+        const migrationKey = 'folder_admin_cloud_migration_v2';
+        const migrated = await AsyncStorage.getItem(migrationKey);
+        if (!migrated) {
+          const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+          const localFolderAdmin = localRaw ? JSON.parse(localRaw) : folderAdmin;
+          const mergedFolderAdmin = mergeFolderAdminForCloud(config.folderAdmin || {}, localFolderAdmin || {});
+          if (JSON.stringify(mergedFolderAdmin) !== JSON.stringify(config.folderAdmin || {})) {
+            const writeResult = await setDoc(doc(db, 'appConfig', 'public'), {
+              folderAdmin: mergedFolderAdmin,
+              folderAdminPermission: 'manageFolders',
+              updatedBy: cloudflareUser?.uid || auth.currentUser?.uid || '',
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+            if (writeResult?.queued === true) {
+              console.warn('Local folder migration is waiting for approval.');
+            } else {
+              config = { ...config, folderAdmin: mergedFolderAdmin };
+              setFolderAdmin(mergedFolderAdmin);
+              await saveData(STORAGE.folderAdmin, mergedFolderAdmin);
+              await AsyncStorage.setItem(migrationKey, '1');
+            }
+          } else {
+            await AsyncStorage.setItem(migrationKey, '1');
+          }
+        }
+
+        const scholarMigrationKey = 'scholar_names_cloud_migration_v1';
+        if (!(await AsyncStorage.getItem(scholarMigrationKey))) {
+          try {
+            const localNamesRaw = await AsyncStorage.getItem(STORAGE.scholarNames);
+            const localNames = localNamesRaw ? JSON.parse(localNamesRaw) : [];
+            const localItemsRaw = await AsyncStorage.getItem(STORAGE.global);
+            const localItemsForScholars = localItemsRaw ? JSON.parse(localItemsRaw) : [];
+            const mergedScholarNames = [...new Set([
+              ...(Array.isArray(config.scholarNames) ? config.scholarNames : []),
+              ...(Array.isArray(localNames) ? localNames : []),
+              ...(Array.isArray(localItemsForScholars) ? localItemsForScholars.map(row => row?.scholar) : [])
+            ].map(value => String(value || '').trim()).filter(Boolean))];
+            if (mergedScholarNames.length && JSON.stringify(mergedScholarNames) !== JSON.stringify(config.scholarNames || [])) {
+              const scholarResult = await workerAdminCall('updateScholarFolders', { mode: 'sync', orderedNames: mergedScholarNames });
+              if (scholarResult?.success) {
+                config = { ...config, scholarNames: scholarResult.scholarNames || mergedScholarNames };
+                setScholarNames(config.scholarNames);
+                await saveData(STORAGE.scholarNames, config.scholarNames);
+              } else {
+                throw new Error('د علماوو نوملړ سرور ته ونه لېږل شو.');
+              }
+            }
+            await AsyncStorage.setItem(scholarMigrationKey, '1');
+          } catch (scholarMigrationError) {
+            console.warn('Scholar name cloud migration skipped:', scholarMigrationError?.message || scholarMigrationError);
+          }
+        }
+      }
+
       const visualSettings = config.visualSettings || {};
       const updated = {
         ...settings,
@@ -2034,14 +2137,12 @@ export default function App() {
       if (Array.isArray(config.scholarNames)) { setScholarNames(config.scholarNames); await saveData(STORAGE.scholarNames, config.scholarNames); }
       if (config.scholarTaxonomy) { setScholarTaxonomy(config.scholarTaxonomy); await saveData(STORAGE.scholarTaxonomy, config.scholarTaxonomy); }
     } catch (error) {
-      // که انټرنېټ نه وي، د کارن پخواني محلي تنظیمات کار کوي.
       console.warn('Global app config sync skipped:', error?.message || error);
     }
   }
-
   useEffect(() => {
     if (!loading) syncGlobalAppConfig();
-  }, [loading]);
+  }, [loading, cloudflareUser, cloudflareRole]);
 
   // د ستر اډمین نړیوال بدلونونه ټولو فعالو کارنانو ته په اتومات ډول رسېږي.
   // Worker-backed onSnapshot په ټاکلي واټن کې بدلونونه څاري؛ د اپ بیا نصب ته اړتیا نشته.
@@ -6752,9 +6853,9 @@ export default function App() {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
       const itemFolder = getFolderNameValue(item.folder);
       const itemParent = getFolderNameValue(item.folderParent);
-      const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName);
+      const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName || itemParent === folderName);
       const rootWithChildrenMatch = childNames.length > 0 && (
-        (itemFolder === folderName && !itemParent) ||
+        (itemFolder === folderName && (!itemParent || itemParent === folderName)) ||
         (childNames.includes(itemFolder) && (!itemParent || itemParent === folderName))
       );
       const childMatch = !childNames.length && !!parentName && itemFolder === folderName && (!itemParent || itemParent === parentName);
@@ -7073,21 +7174,70 @@ export default function App() {
     setScreen('quranAcademicAyahDetails');
   }
 
+  function resolveQuranSurahNumber(item) {
+    if (!item) return null;
+    const candidates = [item.academicSurahNumber, item.surahNumber, item.surah, item.academicSurahName, item.surahName];
+    const normalizeArabic = value => String(value || '')
+      .replace(/[\u064B-\u065F\u0670]/g, '')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/[ى]/g, 'ي')
+      .replace(/^سورة\s*/u, '')
+      .replace(/^سورت\s*/u, '')
+      .replace(/^\d+\s*[-:،.]\s*/u, '')
+      .trim();
+    for (const candidate of candidates) {
+      if (candidate === undefined || candidate === null || candidate === '') continue;
+      const raw = String(candidate).trim();
+      const numeric = raw.match(/^(\d{1,3})(?:\s*[-:،.]\s*.*)?$/u) || raw.match(/(?:سورة|سورت|شمېره|شماره|نمبر)?\s*(\d{1,3})/u);
+      if (numeric) {
+        const number = Number(numeric[1]);
+        if (number >= 1 && number <= 114) return number;
+      }
+      const normalized = normalizeArabic(raw);
+      const found = QURAN_SURAHS.find(row => normalizeArabic(row.name) === normalized);
+      if (found) return found.number;
+    }
+    return null;
+  }
+
   function getQuranAcademicItems(surahNumber, ayahNumber) {
-    const surah = QURAN_SURAHS.find(row => row.number === Number(surahNumber));
-    const legacyCategories = selectedAcademicType === 'ژباړه' ? ['ژباړه', 'ترجمه'] : ['تفسیر'];
+    const targetSurah = Number(surahNumber);
+    const translationTypes = ['ژباړه', 'ترجمه', 'ژباړه او ترجمه', 'لفظي ترجمه', 'لفظي ژباړه'];
+    const legacyCategories = selectedAcademicType === 'ژباړه' ? translationTypes : ['تفسیر'];
+    const isTranslationType = value => translationTypes.includes(String(value || '').trim());
     return globalItems.filter(item => {
-      const isNewAcademicItem = item.academicQuran === true && item.academicType === selectedAcademicType && Number(item.academicSurahNumber) === Number(surahNumber);
-      const itemSurah = String(item.surahNumber || item.surah || '').trim();
-      const isLegacyQuranItem = item.resourceType === 'quran' && legacyCategories.includes(item.resourceCategory) && (Number(itemSurah) === Number(surahNumber) || itemSurah === surah?.name || String(item.surahName || '').trim() === surah?.name);
+      if (!item || canonicalSection(item.section) !== canonicalSection('قرآن کریم او علوم القرآن')) return false;
+      const typeMatches = selectedAcademicType === 'ژباړه'
+        ? (!item.academicType || isTranslationType(item.academicType))
+        : (!item.academicType || item.academicType === selectedAcademicType);
+      const isNewAcademicItem = item.academicQuran === true &&
+        (typeMatches || (!item.academicQuran && legacyCategories.includes(item.resourceCategory))) &&
+        resolveQuranSurahNumber(item) === targetSurah;
+      const isLegacyQuranItem = item.resourceType === 'quran' &&
+        legacyCategories.includes(item.resourceCategory) &&
+        resolveQuranSurahNumber(item) === targetSurah;
       if (!isNewAcademicItem && !isLegacyQuranItem) return false;
       if (ayahNumber == null) return true;
-      const ayahText = String(isNewAcademicItem ? item.academicAyahNumber : item.ayah || '').trim();
+      const ayahText = String(isNewAcademicItem ? (item.academicAyahNumber || item.ayah || '') : (item.ayah || item.academicAyahNumber || '')).trim();
       if (!ayahText) return false;
       if (ayahText === String(ayahNumber)) return true;
       const range = ayahText.match(/^(\d+)\s*[-–]\s*(\d+)$/);
       return !!range && Number(ayahNumber) >= Number(range[1]) && Number(ayahNumber) <= Number(range[2]);
     });
+  }
+
+  function getUnassignedQuranAcademicItems() {
+    const translationTypes = ['ژباړه', 'ترجمه', 'ژباړه او ترجمه', 'لفظي ترجمه', 'لفظي ژباړه'];
+    const legacyCategories = selectedAcademicType === 'ژباړه' ? translationTypes : ['تفسیر'];
+    const isTranslationType = value => translationTypes.includes(String(value || '').trim());
+    return globalItems.filter(item =>
+      item && canonicalSection(item.section) === canonicalSection('قرآن کریم او علوم القرآن') &&
+      ((item.academicQuran === true && (selectedAcademicType === 'ژباړه' ? (!item.academicType || isTranslationType(item.academicType)) : (!item.academicType || item.academicType === selectedAcademicType))) ||
+       (item.resourceType === 'quran' && legacyCategories.includes(item.resourceCategory))) &&
+      !resolveQuranSurahNumber(item) &&
+      !item.isPrivate && !item.isPremium && !item.premiumOnly &&
+      !item.premiumCourseId && !item.premiumLessonId
+    );
   }
 
   function openAddQuranAcademicLesson() {
@@ -7168,6 +7318,23 @@ export default function App() {
     }).map(row => row.item);
   }
 
+  // د اصلي فولډر مستقیم درسونه؛ پخوانۍ نسخه یوازې فرعي فولډرونه ښودل او مستقیم درسونه یې پټول.
+  function getRootFolderDirectItems() {
+    const rootName = getFolderNameValue(selectedFolderParent);
+    const sectionKey = canonicalSection(selectedSection);
+    if (!rootName) return [];
+    return globalItems.filter(item =>
+      item && !item.isGeneralMaterial &&
+      canonicalSection(item.section) === sectionKey &&
+      getFolderNameValue(item.folder) === rootName &&
+      (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootName)
+    ).sort((a, b) => {
+      const ao = Number(a.folderSortOrder ?? a.sortOrder ?? Number.MAX_SAFE_INTEGER);
+      const bo = Number(b.folderSortOrder ?? b.sortOrder ?? Number.MAX_SAFE_INTEGER);
+      return ao - bo;
+    });
+  }
+
   function getFolderItems() {
     const sectionKey = canonicalSection(selectedSection);
     const aliases = Object.keys(LEGACY_SECTION_MAP).filter(oldName => canonicalSection(LEGACY_SECTION_MAP[oldName]) === sectionKey);
@@ -7191,8 +7358,9 @@ export default function App() {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
       const itemFolder = getFolderNameValue(item.folder);
       const itemParent = getFolderNameValue(item.folderParent);
+      const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
       const directMatch = acceptedFolderNames.includes(itemFolder) &&
-        (selectedParent ? (!itemParent || itemParent === selectedParent) : !itemParent);
+        (selectedParent ? (itemParent === selectedParent || (!itemParent && matchingParents.length === 1 && matchingParents[0] === selectedParent)) : (!itemParent || itemParent === selectedName));
       const quranMatch = (
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
         (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType))
@@ -8147,6 +8315,19 @@ export default function App() {
             <PageHeader title={localizeAcademicName(selectedFolderParent, settings.language)} subtitle={localizeAcademicName(selectedSection, settings.language)} onBack={goBack} />
             <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې اصلي فولډر او ټولو فرعي فولډرونو درسونه ډاونلوډ'} secondary onPress={() => { const childNames = getOrderedSubFolders(selectedSection, selectedFolderParent); const rows = globalItems.filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection) && ((getFolderNameValue(item.folder) === getFolderNameValue(selectedFolderParent) && !getFolderNameValue(item.folderParent)) || getFolderNameValue(item.folderParent) === getFolderNameValue(selectedFolderParent) || childNames.includes(getFolderNameValue(item.folder)))); downloadItemsAsZip(rows, `${selectedSection}-${selectedFolderParent}`); }} />
             <GoldButton title="▣ د دې اصلي فولډر عمومي کتابونه، PDF او آډیو" secondary onPress={() => { setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }} />
+            {getRootFolderDirectItems().length > 0 && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اصلي فولډر مستقیم درسونه ({getRootFolderDirectItems().length})</Text>
+              <Text style={styles.smallMuted}>دا درسونه په اصلي فولډر کې ثبت شوي، نه په فرعي فولډرونو کې؛ پخوانۍ نسخه یې نه ښودل.</Text>
+              {getRootFolderDirectItems().map((item, index) => <View key={`root-direct-${item.id}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}>
+                <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}>
+                  <Text style={styles.lessonTitle}>{index + 1}. {item.title || 'بې نومه درس'}</Text>
+                  <Text style={styles.smallMuted}>{item.scholar || ''} {item.resourceCategory || item.resourceType || 'درس'}</Text>
+                </TouchableOpacity>
+                {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}
+                {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+              </View>)}
+            </View>}
+            {hasPermission('createContent') && <GoldButton title="＋ په اصلي فولډر کې نوی درس ثبت کړئ" onPress={() => { clearForm(); setEditingGlobalItemId(''); setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setFormFolderParentChoice(''); setSelectedAcademicType(''); setQuranMode(false); setScreen('lessonEditor'); }} />}
             {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' && (
               <View style={styles.formCard}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("فرعي فولډرونه اداره کړئ")}</Text>
@@ -8200,6 +8381,15 @@ export default function App() {
         {screen === 'quranAcademicSurahs' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always">
             <PageHeader title={selectedAcademicType === 'تفسیر' ? 'د تفسیر سورتونه' : 'د ژباړې سورتونه'} subtitle="ټول ۱۱۴ سورتونه؛ هر سورت خپل آیتونه لري" onBack={goBack} />
+            {getUnassignedQuranAcademicItems().length > 0 && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>هغه ثبت شوي درسونه چې د سورت شمېره/نوم نه لري</Text>
+              <Text style={styles.smallMuted}>دا مواد د مجموعي شمېر برخه دي؛ د سورت له نوم یا شمېرې سره د تړاو د نشتوالي له امله دلته جلا ښکاري. د اصلاح له لارې یې سورت وټاکئ.</Text>
+              {getUnassignedQuranAcademicItems().map(item => <View key={`unassigned-${item.id}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}>
+                <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{item.scholar || ''} · {item.surah || item.surahName || item.academicSurahName || 'سورت نه دی ټاکل شوی'}</Text></TouchableOpacity>
+                {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}
+                {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+              </View>)}
+            </View>}
             {hasPermission('manageFolders') && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>اضافي فولډر جوړول</Text>
               <Field textColor={settings.textColor} label="د نوي فولډر نوم" value={newAdminFolderName} onChangeText={setNewAdminFolderName} placeholder="د بېلګې په توګه: موضوعي تفسیرونه" />
