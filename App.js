@@ -6840,14 +6840,9 @@ export default function App() {
     const defaultRows = parentKey
       ? (activeRows.find(row => row.name === parentKey)?.children || [])
       : activeRows.map(row => row.name);
-    const savedOrder = isAllah ? (folderAdmin.allahNames || ALLAH_NAMES) : (folderAdmin.sectionOrder?.[listKey] || []);
-    // د ثبت شوي ترتیب ترڅنګ نوي فولډرونه هم ورزیات کړه، څو هېڅ فولډر د حرکت له لېسته ونه وځي.
     const source = isAllah
-      ? [...savedOrder]
-      : [...defaultRows].sort((a, b) => {
-          const ai = savedOrder.indexOf(a), bi = savedOrder.indexOf(b);
-          return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
-        });
+      ? (folderAdmin.allahNames || ALLAH_NAMES)
+      : (folderAdmin.sectionOrder?.[listKey] || defaultRows);
     const target = index + direction;
     if (target < 0 || target >= source.length) return;
     const nextList = [...source];
@@ -7665,36 +7660,10 @@ export default function App() {
                   </View>
                   <Text style={styles.lessonArrow}>‹</Text>
                 </TouchableOpacity>
-                {(hasPermission('reorderFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) && <View style={{
-                  flexDirection: 'row-reverse',
-                  flexWrap: 'nowrap',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 5,
-                  marginTop: 12,
-                  paddingTop: 10,
-                  borderTopWidth: 1,
-                  borderTopColor: COLORS.border,
-                  width: '100%'
-                }}>
-                  {hasPermission('reorderFolders') && <>
-                    <TouchableOpacity
-                      onPress={() => moveScholarFolder(scholar, -1)}
-                      style={{ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
-                    ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.goldLight, fontWeight: '700', fontSize: 12 }}>↑ مخکې</Text></TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => moveScholarFolder(scholar, 1)}
-                      style={{ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
-                    ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.goldLight, fontWeight: '700', fontSize: 12 }}>↓ وروسته</Text></TouchableOpacity>
-                  </>}
-                  {hasPermission('renameFolders') && <TouchableOpacity
-                    onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}
-                    style={{ flex: 1.25, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
-                  ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.gold, fontWeight: '700', fontSize: 12 }}>✎ نوم بدلول</Text></TouchableOpacity>}
-                  {hasPermission('deleteFolders') && <TouchableOpacity
-                    onPress={() => deleteScholarFolder(scholar)}
-                    style={{ flex: 0.8, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: '#3A2925', borderWidth: 1, borderColor: COLORS.red }}
-                  ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: '#E58A78', fontWeight: '700', fontSize: 12 }}>⌫ حذف</Text></TouchableOpacity>}
+                {(hasPermission('reorderFolders') || hasPermission('renameFolders')) && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8, marginTop: 8 }}>
+                  {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveScholarFolder(scholar, -1)}><Text style={styles.smallMuted}>↑ مخکې</Text></TouchableOpacity><TouchableOpacity onPress={() => moveScholarFolder(scholar, 1)}><Text style={styles.smallMuted}>↓ وروسته</Text></TouchableOpacity></>}
+                  {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}><Text style={{ color: COLORS.gold }}>✎ نوم بدلول</Text></TouchableOpacity>}
+                  {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteScholarFolder(scholar)}><Text style={{ color: '#E58A78' }}>⌫ حذف</Text></TouchableOpacity>}
                 </View>}
                 {hasPermission('renameFolders') && editingFolderKey === scholar && <View style={{ marginTop: 8 }}>
                   <TextInput value={editingFolderName} onChangeText={setEditingFolderName} placeholder="د عالم نوی نوم" placeholderTextColor={COLORS.muted} style={styles.designColorInput} textAlign="right" />
@@ -7716,14 +7685,12 @@ export default function App() {
               const sectionKey = `${selectedScholar}::${section}`;
               const isSectionOpen = !!openScholarSections[sectionKey];
               const count = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section)).length;
-              // د علمي برخې او د عالم د فولډر لپاره یو ګډ مرکزي ترتیب وکاروه.
-              const orderedSection = canonicalSection(section);
-              const folders = getOrderedSectionFolders(orderedSection);
+              const folders = getSectionFolders(section);
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
                   <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} {t("درسونه")} · {folders.length} {t("اصلي فولډرونه")}</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
                 </TouchableOpacity>
-                {isSectionOpen ? folders.map((folder, folderIndex) => {
+                {isSectionOpen ? folders.map(folder => {
                   const folderKey = `${sectionKey}::${folder.name}`;
                   const isFolderOpen = !!openScholarFolders[folderKey];
                   const subCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === folder.name && !(item.folderParent || '')).length;
@@ -7736,20 +7703,10 @@ export default function App() {
                       <Text style={{ color: COLORS.gold, marginRight: 8, fontSize: 20 }}>{isFolderOpen ? '⌄' : '‹'}</Text>
                     </TouchableOpacity>
                     {isFolderOpen ? <>
-                      {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ marginRight: 30, marginTop: 5, marginBottom: 3, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'flex-start', gap: 14 }}>
-                        <TouchableOpacity onPress={() => moveAdminFolder(orderedSection, folderIndex, -1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↑ اصلي فولډر مخکې</Text></TouchableOpacity>
-                        <TouchableOpacity onPress={() => moveAdminFolder(orderedSection, folderIndex, 1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↓ اصلي فولډر وروسته</Text></TouchableOpacity>
-                      </View> : null}
                       <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 30, marginTop: 5, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#1B3629', borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '700' }}>{t("د همدې فولډر درسونه")}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
-                      {getOrderedSubFolders(orderedSection, folder.name).map((child, childIndex) => {
+                      {(folder.children || []).map(child => {
                         const childRows = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === child && item.folderParent === folder.name);
-                        return <View key={`${folderKey}::${child}`} style={{ marginRight: 43, marginTop: 5 }}>
-                          <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
-                          {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: 14, paddingVertical: 5, paddingHorizontal: 8 }}>
-                            <TouchableOpacity onPress={() => moveAdminFolder(`${orderedSection}::${folder.name}`, childIndex, -1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↑ مخکې</Text></TouchableOpacity>
-                            <TouchableOpacity onPress={() => moveAdminFolder(`${orderedSection}::${folder.name}`, childIndex, 1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↓ وروسته</Text></TouchableOpacity>
-                          </View> : null}
-                        </View>;
+                        return <TouchableOpacity key={`${folderKey}::${child}`} onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 43, marginTop: 5, paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>;
                       })}
                     </> : null}
                   </View>;
