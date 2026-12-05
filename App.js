@@ -7656,19 +7656,49 @@ export default function App() {
               <Text style={styles.smallMuted}>د نوي درس د ثبت پر مهال د عالم نوم هم دلته په اتومات ډول ښکاره کېږي.</Text>
             </View>}
             {[...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])].map((scholar, index) => (
-              <View key={scholar} style={styles.scholarCard}>
-                <TouchableOpacity style={{ flexDirection: 'row-reverse', alignItems: 'center', flex: 1 }} onPress={() => openScholar(scholar)}>
-                  <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
-                  <View style={styles.flexText}>
-                    <Text style={styles.scholarName}>{scholar}</Text>
-                    <Text style={styles.smallMuted}>{t("کتابونه او علمي بیانونه")}</Text>
+              <View key={scholar} style={[styles.scholarCard, { flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', width: '100%', gap: 8 }}>
+                  <View style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center', minWidth: 0 }}>
+                    <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
+                    <View style={styles.flexText}>
+                      <Text style={[styles.scholarName, { fontSize: 16, lineHeight: 25 }]} numberOfLines={2}>{scholar}</Text>
+                      <Text style={styles.smallMuted}>{t("کتابونه او علمي بیانونه")}</Text>
+                    </View>
                   </View>
-                  <Text style={styles.lessonArrow}>‹</Text>
-                </TouchableOpacity>
-                {(hasPermission('reorderFolders') || hasPermission('renameFolders')) && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8, marginTop: 8 }}>
-                  {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveScholarFolder(scholar, -1)}><Text style={styles.smallMuted}>↑ مخکې</Text></TouchableOpacity><TouchableOpacity onPress={() => moveScholarFolder(scholar, 1)}><Text style={styles.smallMuted}>↓ وروسته</Text></TouchableOpacity></>}
-                  {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}><Text style={{ color: COLORS.gold }}>✎ نوم بدلول</Text></TouchableOpacity>}
-                  {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteScholarFolder(scholar)}><Text style={{ color: '#E58A78' }}>⌫ حذف</Text></TouchableOpacity>}
+                  <TouchableOpacity onPress={() => openScholar(scholar)} style={{ backgroundColor: COLORS.gold, borderRadius: 9, paddingHorizontal: 13, paddingVertical: 10, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: '#18231B', fontWeight: '800', fontSize: 13 }}>📂 فولډر خلاص کړه</Text>
+                  </TouchableOpacity>
+                </View>
+                {(hasPermission('reorderFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) && <View style={{
+                  flexDirection: 'row-reverse',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 5,
+                  marginTop: 12,
+                  paddingTop: 10,
+                  borderTopWidth: 1,
+                  borderTopColor: COLORS.border,
+                  width: '100%'
+                }}>
+                  {hasPermission('reorderFolders') && <>
+                    <TouchableOpacity
+                      onPress={() => moveScholarFolder(scholar, -1)}
+                      style={{ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
+                    ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.goldLight, fontWeight: '700', fontSize: 12 }}>↑ مخکې</Text></TouchableOpacity>
+                    <TouchableOpacity
+                      onPress={() => moveScholarFolder(scholar, 1)}
+                      style={{ flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
+                    ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.goldLight, fontWeight: '700', fontSize: 12 }}>↓ وروسته</Text></TouchableOpacity>
+                  </>}
+                  {hasPermission('renameFolders') && <TouchableOpacity
+                    onPress={() => { setEditingFolderKey(scholar); setEditingFolderName(scholar); }}
+                    style={{ flex: 1.25, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border }}
+                  ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: COLORS.gold, fontWeight: '700', fontSize: 12 }}>✎ نوم بدلول</Text></TouchableOpacity>}
+                  {hasPermission('deleteFolders') && <TouchableOpacity
+                    onPress={() => deleteScholarFolder(scholar)}
+                    style={{ flex: 0.8, minWidth: 0, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4, paddingVertical: 9, borderRadius: 9, backgroundColor: '#3A2925', borderWidth: 1, borderColor: COLORS.red }}
+                  ><Text numberOfLines={1} adjustsFontSizeToFit style={{ color: '#E58A78', fontWeight: '700', fontSize: 12 }}>⌫ حذف</Text></TouchableOpacity>}
                 </View>}
                 {hasPermission('renameFolders') && editingFolderKey === scholar && <View style={{ marginTop: 8 }}>
                   <TextInput value={editingFolderName} onChangeText={setEditingFolderName} placeholder="د عالم نوی نوم" placeholderTextColor={COLORS.muted} style={styles.designColorInput} textAlign="right" />
@@ -11341,8 +11371,8 @@ const styles = StyleSheet.create({
   },
 
   scholarCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
+    flexDirection: 'column',
+    alignItems: 'stretch',
     backgroundColor: COLORS.card,
     borderWidth: 1,
     borderColor: COLORS.border,
