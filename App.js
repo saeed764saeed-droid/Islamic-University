@@ -6440,7 +6440,12 @@ export default function App() {
   function getFolderNameValue(value, depth = 0) {
     if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
     if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return '';
-    const keys = ['name', 'folderName', 'folder_name', 'folderTitle', 'title', 'label', 'value', 'text', 'displayName', 'display', 'caption', 'folder', 'child', 'data'];
+    const keys = [
+      'name', 'folderName', 'folder_name', 'folderTitle', 'folder_title', 'folderLabel', 'folder_label',
+      'namePs', 'name_ps', 'pashtoName', 'pashto_name', 'titlePs', 'title_ps', 'labelPs', 'label_ps',
+      'displayName', 'display_name', 'displayTitle', 'display_title', 'arabicName', 'arabic_name',
+      'title', 'label', 'value', 'text', 'display', 'caption', 'folder', 'child', 'data'
+    ];
     for (const key of keys) {
       const candidate = value[key];
       if (typeof candidate === 'string' || typeof candidate === 'number') {
@@ -6452,6 +6457,15 @@ export default function App() {
         if (nested) return nested;
       }
     }
+    // د نااشنا زاړه جوړښتونو لپاره: لومړی غیرتخنیکي متن واخله، نه [object Object] او نه ID.
+    const ignored = new Set(['id', 'key', 'uid', 'uuid', 'sortOrder', 'sort_order', 'createdAt', 'updatedAt', 'index', 'order']);
+    for (const [key, candidate] of Object.entries(value)) {
+      if (ignored.has(key)) continue;
+      if (typeof candidate === 'string' || typeof candidate === 'number') {
+        const text = String(candidate).trim();
+        if (text && text !== '[object Object]' && !/^[-_a-z0-9]{12,}$/i.test(text)) return text;
+      }
+    }
     return '';
   }
 
@@ -6460,11 +6474,17 @@ export default function App() {
   function getSectionFolders(section) {
     const canonical = canonicalSection(section);
     const source = folderAdmin.sectionFolders?.[canonical] || SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }];
-    if (!Array.isArray(source)) return [{ name: 'نور پخواني مواد' }];
-    return source.map((row, index) => {
+    const sourceRows = Array.isArray(source) ? source : (source && typeof source === 'object'
+      ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) ? { ...value, name: getFolderNameValue(value) || key } : { name: key, children: value })
+      : [{ name: 'نور پخواني مواد' }]);
+    return sourceRows.map((row, index) => {
       const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
       const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
-      const rawChildren = Array.isArray(raw.children) ? raw.children : (raw.children && typeof raw.children === 'object' ? Object.values(raw.children) : []);
+      let rawChildren = Array.isArray(raw.children) ? raw.children : [];
+      if (!Array.isArray(raw.children) && raw.children && typeof raw.children === 'object') {
+        const singleChildName = getFolderNameValue(raw.children);
+        rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) => value && typeof value === 'object' ? (getFolderNameValue(value) ? value : key) : (getFolderNameValue(value) || key));
+      }
       const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
       return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
     }).filter(row => !!row.name);
@@ -7107,9 +7127,20 @@ export default function App() {
   // ترتیب د sortOrder له مخې دی؛ که sortOrder نه وي، د کتابتون اوسنی ترتیب ساتل کېږي.
   function getScholarLessonNumbering(section, folder, folderParent, scholar) {
     const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
-      .filter(({ item }) => item && item.scholar && item.title && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && !item.isGeneralMaterial && item.resourceType !== 'arabicAcademicBook');
+      .filter(({ item }) => item && getFolderNameValue(item.scholar) && item.title && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && !item.isGeneralMaterial && item.resourceType !== 'arabicAcademicBook');
     const sameSection = item => canonicalSection(item.section) === canonicalSection(section);
-    const sameFolder = item => sameSection(item) && String(item.folder || '') === String(folder || '') && String(item.folderParent || '') === String(folderParent || '');
+    const folderName = getFolderNameValue(folder);
+    const parentName = getFolderNameValue(folderParent);
+    const childParents = getSectionFolders(section)
+      .filter(row => (row.children || []).some(child => getFolderNameValue(child) === folderName))
+      .map(row => getFolderNameValue(row.name));
+    // زاړه درسونه کله ناکله folderParent نه لري؛ که د فرعي فولډر نوم یوازې د یوه اصلي فولډر لاندې وي، هماغه ته یې وتړو.
+    const sameFolder = item => {
+      if (!sameSection(item) || getFolderNameValue(item.folder) !== folderName) return false;
+      const itemParent = getFolderNameValue(item.folderParent);
+      if (!parentName) return !itemParent;
+      return itemParent === parentName || (!itemParent && childParents.length === 1 && childParents[0] === parentName);
+    };
     const orderBy = field => (a, b) => {
       const aValue = a.item[field] ?? a.item.sortOrder;
       const bValue = b.item[field] ?? b.item.sortOrder;
@@ -7119,7 +7150,7 @@ export default function App() {
     };
     const sectionRows = rows.filter(({ item }) => sameSection(item)).sort(orderBy('sectionSortOrder')).map(row => row.item);
     const folderRows = rows.filter(({ item }) => sameFolder(item)).sort(orderBy('folderSortOrder')).map(row => row.item);
-    const scholarRows = rows.filter(({ item }) => sameFolder(item) && String(item.scholar || '') === String(scholar || '')).sort(orderBy('scholarSortOrder')).map(row => row.item);
+    const scholarRows = rows.filter(({ item }) => sameFolder(item) && getFolderNameValue(item.scholar) === getFolderNameValue(scholar)).sort(orderBy('scholarSortOrder')).map(row => row.item);
     const sectionNumbers = new Map(sectionRows.map((item, index) => [String(item.id), index + 1]));
     const folderNumbers = new Map(folderRows.map((item, index) => [String(item.id), index + 1]));
     const scholarNumbers = new Map(scholarRows.map((item, index) => [String(item.id), index + 1]));
@@ -7162,7 +7193,10 @@ export default function App() {
       const itemParent = getFolderNameValue(item.folderParent);
       const directMatch = acceptedFolderNames.includes(itemFolder) &&
         (selectedParent ? (!itemParent || itemParent === selectedParent) : !itemParent);
-      const quranMatch = item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory);
+      const quranMatch = (
+        (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
+        (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType))
+      );
       // زاړه/ناسم جوړښت لرونکي درسونه پټ نه پرېږدو؛ په خوندي عمومي فولډر کې یې ښکاره کوو.
       const unassignedFallback = selectedName === 'نور پخواني مواد' &&
         (!itemFolder || (!knownNames.has(itemFolder) && itemFolder !== selectedName)) &&
@@ -7715,17 +7749,15 @@ export default function App() {
             </View>}
             {[...new Set([...scholarNames, ...globalItems.map(item => item.scholar).filter(Boolean)])].map((scholar, index) => (
               <View key={scholar} style={[styles.scholarCard, { flexDirection: 'column', alignItems: 'stretch', gap: 10 }]}>
-                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', width: '100%', gap: 8 }}>
-                  <View style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center', minWidth: 0 }}>
-                    <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
-                    <View style={styles.flexText}>
-                      <Text style={[styles.scholarName, { fontSize: 16, lineHeight: 25 }]} numberOfLines={2}>{scholar}</Text>
-                      <Text style={styles.smallMuted}>{t("کتابونه او علمي بیانونه")}</Text>
-                    </View>
-                  </View>
+                <View style={{ width: '100%', alignItems: 'center', paddingHorizontal: 4 }}>
+                  <Text style={[styles.scholarName, { fontSize: 17, lineHeight: 28, textAlign: 'center', width: '100%' }]}>{scholar}</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 3 }]}>{t("کتابونه او علمي بیانونه")}</Text>
                 </View>
-                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                  <TouchableOpacity onPress={() => openScholar(scholar)} style={{ backgroundColor: COLORS.gold, borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, alignItems: 'center', justifyContent: 'center' }}>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 9, marginTop: 8 }}>
+                  <View style={{ minWidth: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.card2, borderWidth: 1, borderColor: COLORS.border, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: COLORS.goldLight, fontWeight: '900', fontSize: 13 }}>{String(index + 1).padStart(2, '0')}</Text>
+                  </View>
+                  <TouchableOpacity onPress={() => openScholar(scholar)} style={{ backgroundColor: COLORS.gold, borderRadius: 8, paddingHorizontal: 11, paddingVertical: 8, alignItems: 'center', justifyContent: 'center' }}>
                     <Text style={{ color: '#18231B', fontWeight: '800', fontSize: 12 }}>📂 فولډر خلاص کړه</Text>
                   </TouchableOpacity>
                 </View>
@@ -7779,7 +7811,7 @@ export default function App() {
             {SECTIONS.map(section => {
               const sectionKey = `${selectedScholar}::${section}`;
               const isSectionOpen = !!openScholarSections[sectionKey];
-              const count = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section)).length;
+              const count = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section)).length;
               // د علمي برخې او د عالم د فولډر لپاره یو ګډ مرکزي ترتیب وکاروه.
               const orderedSection = canonicalSection(section);
               const folders = getOrderedSectionFolders(orderedSection);
@@ -7790,9 +7822,10 @@ export default function App() {
                 {isSectionOpen ? folders.map((folder, folderIndex) => {
                   const folderKey = `${sectionKey}::${folder.name}`;
                   const isFolderOpen = !!openScholarFolders[folderKey];
-                  const subCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(folder.name) && !getFolderNameValue(item.folderParent)).length;
-                  const scholarChildNames = getOrderedSubFolders(section, folder.name);
-                  const childCount = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (getFolderNameValue(item.folderParent) === getFolderNameValue(folder.name) || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder))))).length;
+                  const rootFolderName = getFolderNameValue(folder.name);
+                  const subCount = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === rootFolderName && !getFolderNameValue(item.folderParent)).length;
+                  const scholarChildNames = getOrderedSubFolders(section, rootFolderName).map(getFolderNameValue);
+                  const childCount = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && (getFolderNameValue(item.folderParent) === rootFolderName || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder))))).length;
                   return <View key={folderKey}>
                     <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ marginRight: 14, marginTop: 7, paddingVertical: 12, paddingHorizontal: 13, minHeight: 56, borderRadius: 13, borderWidth: 1.3, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30', flexDirection: 'row-reverse', alignItems: 'center' }}>
                       <Ionicons name="folder-open-outline" size={23} color={COLORS.gold} />
@@ -7807,7 +7840,7 @@ export default function App() {
                       </View> : null}
                       <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 30, marginTop: 5, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#1B3629', borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '700' }}>{t("د همدې فولډر درسونه")}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
                       {getOrderedSubFolders(orderedSection, folder.name).map((child, childIndex) => {
-                        const childRows = globalItems.filter(item => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && item.folder === child && (!item.folderParent || item.folderParent === folder.name));
+                        const childRows = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName));
                         return <View key={`${folderKey}::${child}`} style={{ marginRight: 43, marginTop: 5 }}>
                           <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
                           {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: 14, paddingVertical: 5, paddingHorizontal: 8 }}>
@@ -7828,8 +7861,19 @@ export default function App() {
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={localizeAcademicName(selectedHomeGroup.title, settings.language)} subtitle={selectedScholar} onBack={goBack} />
             {selectedHomeGroup.sections.map(section => {
+              const selectedFolderName = getFolderNameValue(selectedFolder);
+              const selectedParentName = getFolderNameValue(selectedFolderParent);
+              const selectedChildParents = selectedFolderName && selectedParentName
+                ? getSectionFolders(section).filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedFolderName)).map(row => getFolderNameValue(row.name))
+                : [];
               const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
-                .filter(({ item }) => item.scholar === selectedScholar && canonicalSection(item.section) === canonicalSection(section) && (!selectedFolder || getFolderNameValue(item.folder) === getFolderNameValue(selectedFolder)) && (!selectedFolderParent || getFolderNameValue(item.folderParent) === getFolderNameValue(selectedFolderParent)))
+                .filter(({ item }) => {
+                  if (getFolderNameValue(item.scholar) !== getFolderNameValue(selectedScholar) || canonicalSection(item.section) !== canonicalSection(section)) return false;
+                  if (selectedFolderName && getFolderNameValue(item.folder) !== selectedFolderName) return false;
+                  if (!selectedParentName) return true;
+                  const itemParentName = getFolderNameValue(item.folderParent);
+                  return itemParentName === selectedParentName || (!itemParentName && selectedChildParents.length === 1 && selectedChildParents[0] === selectedParentName);
+                })
                 .sort((a, b) => {
                   const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
                   const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
