@@ -36,6 +36,17 @@ function mergeAcademicRows(...lists){
  return [...byName.values()];
 }
 function sameJson(a,b){return JSON.stringify(a??null)===JSON.stringify(b??null);}
+// هره علمي ونه د یوه ثابت ID او منظم ترتیب سره ساتل کېږي؛ همدا ID د علمي برخې او د عالم د کتابتون ترمنځ شریکېږي.
+function ensureAcademicRowIds(rows,prefix){
+ return (Array.isArray(rows)?rows:[]).map((raw,index)=>{
+  const src=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+  const name=academicName(raw);if(!name)return null;
+  const id=String(src.id||`academic-${encodeURIComponent(prefix)}-${encodeURIComponent(name)}`).slice(0,240);
+  return {...src,name,id,sortOrder:index,
+   children:ensureAcademicRowIds(src.children,`${prefix}/${id}/child`),
+   books:ensureAcademicRowIds(src.books,`${prefix}/${id}/book`)};
+ }).filter(Boolean);
+}
 async function reconcileAcademicStructure(env, cfg, previous){
  cfg=cfg&&typeof cfg==='object'?cfg:{};
  previous=previous&&typeof previous==='object'?previous:{};
@@ -48,15 +59,18 @@ async function reconcileAcademicStructure(env, cfg, previous){
  const sectionFolders={...incomingFolder};
  const taxonomy={...incomingTax};
  for(const scholar of (Array.isArray(cfg.scholarNames)?cfg.scholarNames:[])){if(scholar&&!taxonomy[scholar])taxonomy[scholar]={};}
- const changedScholars=Array.from(new Set([...Object.keys(incomingTax),...Object.keys(priorTax)])).filter(name=>!sameJson(incomingTax[name],priorTax[name]));
+ // نوي عالم ته د taxonomy تش/نوی ریکارډ جوړېدل باید د علمي برخې د حذف په توګه تعبیر نه شي.
+ // یوازې هغه عالم د سرچینې په توګه حسابېږي چې پخوانی مرکزي ریکارډ یې موجود و او ونې یې واقعاً بدله شوې وي.
+ const changedScholars=Object.keys(incomingTax).filter(name=>Object.prototype.hasOwnProperty.call(priorTax,name)&&!sameJson(incomingTax[name],priorTax[name]));
  const sections=new Set([...Object.keys(incomingFolder),...Object.values(incomingTax).flatMap(t=>Object.keys(t||{}))]);
  let changed=Object.keys(taxonomy).length!==Object.keys(incomingTax).length;
  for(const section of sections){
   let canonical=Array.isArray(sectionFolders[section])?sectionFolders[section]:[];
   if(taxonomyChanged&&!folderChanged){
-   // A single edited scholar tree can rename/delete/reorder the shared tree; concurrent edits are merged.
+   // د موجود عالم د ونې یو اړخیز بدلون علمي برخې ته بېرته لېږدول کېږي؛ د نوي عالم تشه ونه هېڅکله پخوانی جوړښت نه حذفوي.
+   // که څو عالمان په یو وخت کې بدلون ولري، د دواړو خواوو ونې د ثابت ID/نوم له مخې یوځای کېږي.
    canonical=changedScholars.length===1
-    ? (Array.isArray(taxonomy[changedScholars[0]]?.[section])?taxonomy[changedScholars[0]][section]:[])
+    ? (Array.isArray(taxonomy[changedScholars[0]]?.[section])?taxonomy[changedScholars[0]][section]:canonical)
     : mergeAcademicRows(canonical,...Object.values(taxonomy).map(t=>t?.[section]));
   } else if(folderChanged&&!taxonomyChanged){
    // The central section tree is authoritative for rename/delete/reorder and is mirrored to scholars.
@@ -65,10 +79,11 @@ async function reconcileAcademicStructure(env, cfg, previous){
    // Concurrent edits from both sides are merged by stable name/ID; no branch is silently overwritten.
    canonical=mergeAcademicRows(canonical,...Object.values(taxonomy).map(t=>t?.[section]));
   }
+  canonical=ensureAcademicRowIds(canonical,section);
   if(!sameJson(sectionFolders[section],canonical)){sectionFolders[section]=canonical;changed=true;}
   for(const scholar of Object.keys(taxonomy)){
    const tree={...(taxonomy[scholar]||{})};
-   const nextRows=canonical.map((r,i)=>({...r,sortOrder:i,children:(r.children||[]).map((c,j)=>({...c,sortOrder:j})),books:(r.books||[]).map((b,j)=>({...b,sortOrder:j}))}));
+   const nextRows=canonical.map(row=>({...row}));
    if(!sameJson(tree[section],nextRows)){tree[section]=nextRows;taxonomy[scholar]=tree;changed=true;}
   }
  }
@@ -87,12 +102,60 @@ function docUpsertStatement(env,path,data){
 }
 async function authorizeDocRead(u,path){const c=path.split('/')[0];if(c==='library_sync_v1')return can(u,'manageLibrary');if(c==='formalCourses'&&path.split('/').length===2){const course=await docGetForAuth(path);if(!course?.isPremium)return true;if(admin(u))return true;if(!u)return false;const grant=await _authEnv.DB.prepare('SELECT active,expires_at,max_plays,play_count FROM premium_course_access WHERE course_id=? AND uid=?').bind(path.split('/')[1],u.uid).first();return !!grant&&Number(grant.active)===1&&(!grant.expires_at||Number(grant.expires_at)>Date.now());}if(c==='publishedLessons'&&path.split('/').length===2){const pub=await docGetForAuth(path);if(!pub?.isPrivate&&!pub?.item?.isPrivate)return true;if(admin(u))return true;if(!u)return false;const courseId=pub.premiumCourseId||pub.item?.premiumCourseId;if(!courseId)return false;const grant=await _authEnv.DB.prepare('SELECT active,expires_at,max_plays,play_count FROM premium_course_access WHERE course_id=? AND uid=?').bind(courseId,u.uid).first();return !!grant&&Number(grant.active)===1&&(!grant.expires_at||Number(grant.expires_at)>Date.now())&&(Number(grant.max_plays)===-1||Number(grant.play_count)<Number(grant.max_plays));}if(c==='publishedLessons'&&path.split('/').length===1)return true;if(c==='appConfig')return true;if(c==='formalCourses'&&path.split('/').length===1)return true;if(!u)return false;if(c==='userRoles')return can(u,'manageUsers')||path===`userRoles/${u.uid}`;if(c==='courseEnrollments')return admin(u)||path.split('/').length===1||path.split('/').pop().startsWith(u.uid+'_');if(c==='auditLogs')return can(u,'viewAudit');if(c==='pendingLessons')return can(u,'review');if(c==='mediaAssets'){if(can(u,'manageAudio')||can(u,'upload'))return true;const d=await docGetForAuth(path);return d?.ownerUid===u.uid;}return admin(u);}
 let _authEnv; async function docGetForAuth(path){if(!_authEnv)return null;return docGet(_authEnv,path);}
+function folderRowName(row){return String(row?.name??row?.folderName??row?.title??row??'').trim();}
+function folderRows(value){return Array.isArray(value)?value:(value&&typeof value==='object'?Object.entries(value).map(([name,row])=>row&&typeof row==='object'?{...row,name:folderRowName(row)||name}:{name}):[]);}
+function compareFolderRows(oldValue,newValue,required){
+ const oldRows=folderRows(oldValue),newRows=folderRows(newValue);
+ const oldNames=oldRows.map(folderRowName).filter(Boolean),newNames=newRows.map(folderRowName).filter(Boolean);
+ const oldSet=new Set(oldNames),newSet=new Set(newNames);
+ const removed=oldNames.filter(name=>!newSet.has(name)),added=newNames.filter(name=>!oldSet.has(name));
+ if(removed.length&&added.length){
+  const oldById=new Map(oldRows.filter(x=>x&&typeof x==='object'&&x.id).map(x=>[String(x.id),x]));
+  const newById=new Map(newRows.filter(x=>x&&typeof x==='object'&&x.id).map(x=>[String(x.id),x]));
+  const idRenames=[...oldById.keys()].filter(id=>newById.has(id)&&folderRowName(oldById.get(id))!==folderRowName(newById.get(id)));
+  const positionalRename=oldNames.length===newNames.length&&oldNames.every((name,index)=>name===newNames[index]||(!oldSet.has(newNames[index])&&!newSet.has(name)));
+  if(idRenames.length||positionalRename)required.add('renameFolders');
+  else {required.add('manageFolders');required.add('deleteFolders');}
+ } else if(added.length)required.add('manageFolders');
+ else if(removed.length)required.add('deleteFolders');
+ const commonOld=oldNames.filter(name=>newSet.has(name)),commonNew=newNames.filter(name=>oldSet.has(name));
+ const oldIds=oldRows.map(row=>String(row?.id||'')).filter(id=>id&&newRows.some(row=>String(row?.id||'')===id));
+ const newIds=newRows.map(row=>String(row?.id||'')).filter(id=>id&&oldRows.some(row=>String(row?.id||'')===id));
+ if(JSON.stringify(commonOld)!==JSON.stringify(commonNew)||JSON.stringify(oldIds)!==JSON.stringify(newIds))required.add('reorderFolders');
+ if(!added.length&&!removed.length&&oldNames.length===newNames.length&&oldNames.some((name,index)=>name!==newNames[index])&&!required.has('renameFolders'))required.add('reorderFolders');
+ const matched=[];
+ for(const oldRow of oldRows){
+  const oldName=folderRowName(oldRow),oldId=String(oldRow?.id||'');
+  const nextRow=newRows.find(row=>(oldId&&String(row?.id||'')===oldId)||folderRowName(row)===oldName);
+  if(nextRow)matched.push([oldRow,nextRow]);
+ }
+ for(const [oldRow,nextRow] of matched){
+  if(folderRowName(oldRow)!==folderRowName(nextRow))required.add('renameFolders');
+  compareFolderRows(oldRow?.children,nextRow?.children,required);
+  compareFolderRows(oldRow?.books,nextRow?.books,required);
+ }
+}
+function folderAdminRequiredPermissions(oldValue,newValue){
+ const old=oldValue&&typeof oldValue==='object'?oldValue:{},next=newValue&&typeof newValue==='object'?newValue:{},required=new Set();
+ const sections=new Set([...Object.keys(old.sectionFolders||{}),...Object.keys(next.sectionFolders||{})]);
+ for(const section of sections)compareFolderRows(old.sectionFolders?.[section],next.sectionFolders?.[section],required);
+ const quranKeys=new Set([...Object.keys(old.quranExtra||{}),...Object.keys(next.quranExtra||{})]);
+ for(const key of quranKeys)compareFolderRows(old.quranExtra?.[key],next.quranExtra?.[key],required);
+ compareFolderRows(old.allahNames,next.allahNames,required);
+ if(!sameJson(old.sectionOrder,next.sectionOrder))required.add('reorderFolders');
+ if(!sameJson(old.deletedFolders,next.deletedFolders)){
+  const before=Array.isArray(old.deletedFolders)?old.deletedFolders:[],after=Array.isArray(next.deletedFolders)?next.deletedFolders:[];
+  required.add(after.length>before.length?'deleteFolders':'manageFolders');
+ }
+ if(!required.size&&!sameJson(old,next))required.add('manageFolders');
+ return [...required];
+}
 async function authorizeDocWrite(u,path,data,operation='PUT'){
  if(!u)return false;
  const c=path.split('/')[0];
  if(u.role==='superadmin')return true;
  if(c==='userRoles'||c==='auditLogs')return false;
- if(c==='appConfig'){if(path==='appConfig/rolePermissions')return false;if(!data||typeof data!=='object')return false;const checks=[];const allowedMeta=['updatedBy','updatedAt','folderAdminPermission'];for(const key of Object.keys(data)){if(key==='folderAdmin'){const p=data.folderAdminPermission;checks.push(['manageFolders','renameFolders','deleteFolders','reorderFolders'].includes(p)&&can(u,p));}else if(key==='homeDesign')checks.push(can(u,'editHomeDesign'));else if(key==='visualSettings')checks.push(can(u,'editSettings'));else if(key==='scholarNames'||key==='scholarTaxonomy')checks.push(can(u,'editContent'));else if(!allowedMeta.includes(key))return false;}return checks.length>0&&checks.every(Boolean);}
+ if(c==='appConfig'){if(path==='appConfig/rolePermissions')return false;if(!data||typeof data!=='object')return false;const checks=[];const allowedMeta=['updatedBy','updatedAt','folderAdminPermission'];for(const key of Object.keys(data)){if(key==='folderAdmin'){const current=await docGetForAuth(path)||{};const required=folderAdminRequiredPermissions(current.folderAdmin||{},data.folderAdmin||{});checks.push(required.length>0&&required.every(permission=>can(u,permission)));}else if(key==='homeDesign')checks.push(can(u,'editHomeDesign'));else if(key==='visualSettings')checks.push(can(u,'editSettings'));else if(key==='scholarNames'||key==='scholarTaxonomy')checks.push(can(u,'manageFolders'));else if(!allowedMeta.includes(key))return false;}return checks.length>0&&checks.every(Boolean);}
  if(c==='library_sync_v1')return can(u,'manageLibrary');
  if(c==='publishedLessons')return operation==='DELETE'?can(u,'deleteContent'):(can(u,'publish')||can(u,'editContent'));
  if(c==='formalCourses')return operation==='DELETE'?can(u,'deleteContent'):(can(u,'createContent')||can(u,'editContent'));
@@ -574,8 +637,15 @@ await env.DB.prepare('CREATE TABLE IF NOT EXISTS qa_media_tickets(nonce TEXT PRI
   await env.DB.prepare('DELETE FROM qa_media_tickets WHERE expires_at<?').bind(Math.floor(Date.now()/1000)).run();
   const nonce=crypto.randomUUID(),expires=Math.floor(Date.now()/1000)+300;
   const ticket=await sign({qaMedia:true,sub:u.uid,mediaId,nonce,exp:expires},env.AUTH_SECRET);
-  return json({url:`/v1/qa-media/${encodeURIComponent(mediaId)}?ticket=${encodeURIComponent(ticket)}`});}if(name==='getScholarQASettings'){const settings=await docGet(env,'appConfig/scholarQASettings')||{};return json({maxUploadMB:Math.max(1,Math.min(100,Number(settings.maxUploadMB)||25)),allowedFileTypes:Array.isArray(settings.allowedFileTypes)?settings.allowedFileTypes:['audio','image','document'],allowGuestAttachments:settings.allowGuestAttachments!==false});}if(name==='setScholarQASettings'){if(!admin(u)||!can(u,'editSettings'))return json({error:'د فایلونو د تنظیم اجازه نشته.'},403);const maxUploadMB=Math.max(1,Math.min(100,Math.floor(Number(b.maxUploadMB)||25)));const allowedFileTypes=Array.isArray(b.allowedFileTypes)?b.allowedFileTypes.filter(x=>['audio','image','document'].includes(x)):['audio','image','document'];const currentSettings=await docGet(env,'appConfig/scholarQASettings')||{};const allowGuestAttachments=u.role==='superadmin'?(b.allowGuestAttachments!==false):(currentSettings.allowGuestAttachments!==false);await docPut(env,'appConfig/scholarQASettings',{maxUploadMB,allowedFileTypes,allowGuestAttachments,updatedBy:u.uid,updatedAt:new Date().toISOString()});return json({success:true,maxUploadMB,allowedFileTypes,allowGuestAttachments});}
-if(name==='listScholarQAGuests'){
+  return json({url:`/v1/qa-media/${encodeURIComponent(mediaId)}?ticket=${encodeURIComponent(ticket)}`});}if(name==='getScholarQASettings'){const settings=await docGet(env,'appConfig/scholarQASettings')||{};const maxUploadKB=Math.max(1,Math.min(100000,Math.floor(Number(settings.maxUploadKB)||(Number(settings.maxUploadMB)?Number(settings.maxUploadMB)*1024:25600))));return json({maxUploadKB,maxUploadMB:maxUploadKB/1024,allowedFileTypes:Array.isArray(settings.allowedFileTypes)?settings.allowedFileTypes:['audio','image','document'],allowGuestAttachments:settings.allowGuestAttachments!==false});}if(name==='setScholarQASettings'){if(!admin(u)||!can(u,'editSettings'))return json({error:'د فایلونو د تنظیم اجازه نشته.'},403);const rawKB=Number(b.maxUploadKB??(Number(b.maxUploadMB||25)*1024));if(!Number.isFinite(rawKB)||rawKB<1||rawKB>100000)return json({error:'د فایل اندازه باید له ۱ KB څخه تر ۱۰۰٬۰۰۰ KB پورې وي.'},400);const maxUploadKB=Math.floor(rawKB);const allowedFileTypes=Array.isArray(b.allowedFileTypes)?b.allowedFileTypes.filter(x=>['audio','image','document'].includes(x)):['audio','image','document'];const currentSettings=await docGet(env,'appConfig/scholarQASettings')||{};const allowGuestAttachments=u.role==='superadmin'?(b.allowGuestAttachments!==false):(currentSettings.allowGuestAttachments!==false);await docPut(env,'appConfig/scholarQASettings',{maxUploadKB,maxUploadMB:maxUploadKB/1024,allowedFileTypes,allowGuestAttachments,updatedBy:u.uid,updatedAt:new Date().toISOString()});return json({success:true,maxUploadKB,allowedFileTypes,allowGuestAttachments});}
+if(name==='deleteScholarQAHistory'){
+  if(!admin(u)||!can(u,'deleteContent'))return json({error:'د سوال او جواب د تاریخچې د حذف اجازه یوازې مجاز اډمین لري.'},403);
+  const ids=[...new Set((Array.isArray(b.questionIds)?b.questionIds:[]).map(x=>String(x||'').trim()).filter(x=>x&&!x.includes('/')))].slice(0,1000);
+  if(b.all===true){const rows=await env.DB.prepare("SELECT path FROM documents WHERE collection_name='scholarQuestions'").all();const paths=(rows.results||[]).map(r=>r.path);for(let i=0;i<paths.length;i+=50)await env.DB.batch(paths.slice(i,i+50).map(path=>env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path)));await logAction(env,u,'scholar_qa_history_deleted','all',{count:paths.length});return json({success:true,deleted:paths.length,all:true});}
+  if(!ids.length)return json({error:'د حذف لپاره پوښتنې وټاکئ.'},400);
+  const paths=ids.map(id=>`scholarQuestions/${id}`);await env.DB.batch(paths.map(path=>env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path)));await logAction(env,u,'scholar_qa_history_deleted','selected',{count:ids.length,ids:ids.slice(0,100)});return json({success:true,deleted:ids.length,all:false});
+ }
+ if(name==='listScholarQAGuests'){
   if(!admin(u))return json({error:'د مېلمنو د څار اجازه یوازې اډمین لري.'},403);
   const rows=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='scholarQuestions' ORDER BY updated_at DESC LIMIT 1000").all();
   const guests=new Map();
@@ -781,7 +851,7 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  }
  if(url.pathname.startsWith('/v1/qa-media/')){
   const u=await userFor(req,env);if(req.method==='PUT'&&!u)return json({error:'د پوښتنې مېلمه حساب فعال نه دی؛ بیا هڅه وکړئ.'},401);const id=decodeURIComponent(url.pathname.split('/').pop());
-  if(req.method==='PUT'){const qaSettings=await docGet(env,'appConfig/scholarQASettings')||{};const maxMB=Math.max(1,Math.min(100,Number(qaSettings.maxUploadMB)||25));const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);if(size<=0||size>maxMB*1024*1024)return json({error:`فایل باید تر ${maxMB} MB زیات نه وي.`},413);const mime=req.headers.get('Content-Type')||'audio/mpeg';const kinds=Array.isArray(qaSettings.allowedFileTypes)?qaSettings.allowedFileTypes:['audio','image','document'];const kind=/^audio\//i.test(mime)?'audio':/^image\//i.test(mime)?'image':(/^(application\/pdf|text\/|application\/msword|application\/vnd\.)/i.test(mime)?'document':'');if(!kind||!kinds.includes(kind))return json({error:'د دې ډول فایل لېږلو اجازه د اډمین له خوا فعاله نه ده.'},415);if(u.role==='guest'&&kind!=='audio'&&qaSettings.allowGuestAttachments===false)return json({error:'د مېلمه حساب لپاره د عکس او سند پورته کول د ستر اډمین له خوا بند دي.'},403);const key=`qa/${id}`;await env.MY_BUCKET.put(key,req.body,{httpMetadata:{contentType:mime}});const head=await env.MY_BUCKET.head(key);if(!head||Number(head.size)!==size){try{await env.MY_BUCKET.delete(key)}catch{}return json({error:'د غږیز فایل بشپړتیا تایید نه شوه.'},409);}await docPut(env,`scholarQAMedia/${id}`,{id,ownerUid:u.uid,mimeType:mime,size,uploadComplete:true,createdAt:new Date().toISOString()});return json({success:true,id,size});}
+  if(req.method==='PUT'){const qaSettings=await docGet(env,'appConfig/scholarQASettings')||{};const maxKB=Math.max(1,Math.min(100000,Math.floor(Number(qaSettings.maxUploadKB)||(Number(qaSettings.maxUploadMB)?Number(qaSettings.maxUploadMB)*1024:25600))));const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);if(size<=0||size>maxKB*1024)return json({error:`فایل باید تر ${maxKB} KB زیات نه وي.`},413);const mime=req.headers.get('Content-Type')||'audio/mpeg';const kinds=Array.isArray(qaSettings.allowedFileTypes)?qaSettings.allowedFileTypes:['audio','image','document'];const kind=/^audio\//i.test(mime)?'audio':/^image\//i.test(mime)?'image':(/^(application\/pdf|text\/|application\/msword|application\/vnd\.)/i.test(mime)?'document':'');if(!kind||!kinds.includes(kind))return json({error:'د دې ډول فایل لېږلو اجازه د اډمین له خوا فعاله نه ده.'},415);if(u.role==='guest'&&kind!=='audio'&&qaSettings.allowGuestAttachments===false)return json({error:'د مېلمه حساب لپاره د عکس او سند پورته کول د ستر اډمین له خوا بند دي.'},403);const key=`qa/${id}`;await env.MY_BUCKET.put(key,req.body,{httpMetadata:{contentType:mime}});const head=await env.MY_BUCKET.head(key);if(!head||Number(head.size)!==size){try{await env.MY_BUCKET.delete(key)}catch{}return json({error:'د غږیز فایل بشپړتیا تایید نه شوه.'},409);}await docPut(env,`scholarQAMedia/${id}`,{id,ownerUid:u.uid,mimeType:mime,size,uploadComplete:true,createdAt:new Date().toISOString()});return json({success:true,id,size});}
   if(req.method==='GET'){const media=await docGet(env,`scholarQAMedia/${id}`);if(!media)return json({error:'فایل ونه موندل شو.'},404);const ticket=await verify(new URL(req.url).searchParams.get('ticket')||'',env.AUTH_SECRET);const rows=await env.DB.prepare("SELECT data FROM documents WHERE collection_name='scholarQuestions'").all();const q=(rows.results||[]).map(x=>JSON.parse(x.data)).find(x=>x.voiceMediaId===id||(Array.isArray(x.attachments)&&x.attachments.some(f=>f.mediaId===id))||x.answer?.voiceMediaId===id||(Array.isArray(x.answer?.attachments)&&x.answer.attachments.some(f=>f.mediaId===id)));const profile=u?await docGet(env,`scholarQAProfiles/${u.uid}`):null;const validTicket=ticket?.qaMedia===true&&ticket.mediaId===id&&typeof ticket.sub==='string'&&!!ticket.sub&&!!ticket.nonce;
     if(!validTicket)return json({error:'د غږ د اورېدو خوندي ټکټ ناسم یا ختم شوی دی.'},403);
     await env.DB.prepare('CREATE TABLE IF NOT EXISTS qa_media_tickets(nonce TEXT PRIMARY KEY, uid TEXT NOT NULL, media_id TEXT NOT NULL, expires_at INTEGER NOT NULL)').run();
