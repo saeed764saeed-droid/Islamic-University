@@ -1,4 +1,4 @@
-name: Build Android APK (without EAS)
+name: Build Android APK
 
 on:
   workflow_dispatch:
@@ -6,7 +6,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -15,35 +14,60 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+      - name: Verify Expo token and project configuration
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "ERROR: GitHub repository secret EXPO_TOKEN is missing."
+            exit 1
+          fi
+          node - <<'NODE'
+          const app = require('./app.json').expo;
+          const expectedOwner = 'bajbajbaj221s-team';
+          const expectedSlug = 'meerass';
+          const expectedProjectId = '808a87ba-1d93-4353-8bec-b8e002b9a490';
+          if (app.owner !== expectedOwner || app.slug !== expectedSlug || app.extra?.eas?.projectId !== expectedProjectId) {
+            console.error('Expo owner/slug/projectId do not match the new Expo project.');
+            process.exit(1);
+          }
+          if (app.android?.package !== 'com.bookstore13579.mirathislam') {
+            console.error('Android package ID changed unexpectedly.');
+            process.exit(1);
+          }
+          console.log('Expo project and Android package configuration verified.');
+          NODE
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install JavaScript dependencies
+      - name: Install dependencies
         run: npm ci
 
-      - name: Generate Android native project
-        run: npx expo prebuild --platform android --no-install --clean
+      - name: Install EAS CLI
+        run: npm install --global eas-cli
+
+      - name: Build Android APK and wait for completion
+        run: eas build --platform android --profile preview --non-interactive --wait
         env:
-          CI: '1'
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
 
-      - name: Build installable debug APK locally
-        working-directory: android
+      - name: Find the completed APK build URL
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon
+          eas build:list --platform android --build-profile preview --distribution internal --status finished --limit 1 --json > latest-build.json
+          BUILD_URL=$(node -e "const fs=require('fs');const raw=JSON.parse(fs.readFileSync('latest-build.json','utf8'));const list=Array.isArray(raw)?raw:(raw.builds||raw.data||[]);const b=list.find(x=>x&&x.artifacts&&x.artifacts.buildUrl);if(!b){process.stderr.write(JSON.stringify(raw,null,2));process.exit(2)}process.stdout.write(b.artifacts.buildUrl)")
+          if [ -z "$BUILD_URL" ]; then
+            echo "ERROR: EAS did not return an APK download URL."
+            exit 1
+          fi
+          mkdir -p artifacts
+          curl --fail --location --retry 3 "$BUILD_URL" --output artifacts/mirath-islam.apk
+          test -s artifacts/mirath-islam.apk
 
-      - name: Upload APK
+      - name: Upload APK to GitHub Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: mirath-islam-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: mirath-islam-apk
+          path: artifacts/mirath-islam.apk
           if-no-files-found: error
           retention-days: 14
