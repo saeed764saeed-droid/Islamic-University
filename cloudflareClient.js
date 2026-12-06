@@ -159,4 +159,5 @@ export function httpsCallable(_functions,name){
 
 // Starts one server-authorized premium listening session; quota is enforced by Cloudflare D1.
 export async function startPremiumPlayback(data) { await loadSession(); return api('/v1/call/startPremiumPlayback', { method:'POST', body:JSON.stringify(data || {}) }); }
+export async function adminRequest(action, data = {}) { await loadSession(); return api(`/v1/admin/${encodeURIComponent(action)}`, { method:'POST', body:JSON.stringify(data || {}) }); }
 export async function getMediaAuthHeaders() { await loadSession(); if(!token) await ensureScholarGuestSession(); return (token||guestToken) ? { Authorization: `Bearer ${token||guestToken}` } : {}; }
