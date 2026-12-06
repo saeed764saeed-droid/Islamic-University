@@ -1,13 +1,14 @@
 {
   "expo": {
     "name": "اسلامي علمي کتابتون",
-    "slug": "meerass",
-    "owner": "bajbajbaj221s-team",
+    "slug": "islamic-university",
+    "owner": "cbcfcbcc",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.bookstore13579.mirathislam",
+      "versionCode": 1,
       "permissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
@@ -21,7 +22,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "808a87ba-1d93-4353-8bec-b8e002b9a490"
+        "projectId": "a20fc856-95cc-4462-b2bd-877c699a85ea"
       }
     },
     "description": "اسلامي علمي کتابتون",
