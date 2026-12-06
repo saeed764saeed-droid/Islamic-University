@@ -1,18 +1,17 @@
 {
   "expo": {
     "name": "اسلامي علمي کتابتون",
-    "slug": "nasnas",
-    "owner": "nasnas45s-team",
+    "slug": "meerass",
+    "owner": "bajbajbaj221s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
-      "package": "com.bookstore13579.mirathislam",
-      "versionCode": 1
+      "package": "com.bookstore13579.mirathislam"
     },
     "extra": {
       "eas": {
-        "projectId": "1109c517-7ec7-4d5d-98ba-6988f840b93c"
+        "projectId": "808a87ba-1d93-4353-8bec-b8e002b9a490"
       }
     },
     "description": "اسلامي علمي کتابتون"
