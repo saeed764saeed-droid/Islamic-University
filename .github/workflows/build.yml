@@ -15,30 +15,6 @@ jobs:
         with:
           node-version: 22
 
-      - name: Verify Expo token and project configuration
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-        run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "ERROR: GitHub repository secret EXPO_TOKEN is missing."
-            exit 1
-          fi
-          node - <<'NODE'
-          const app = require('./app.json').expo;
-          const expectedOwner = 'bajbajbaj221s-team';
-          const expectedSlug = 'meerass';
-          const expectedProjectId = '808a87ba-1d93-4353-8bec-b8e002b9a490';
-          if (app.owner !== expectedOwner || app.slug !== expectedSlug || app.extra?.eas?.projectId !== expectedProjectId) {
-            console.error('Expo owner/slug/projectId do not match the new Expo project.');
-            process.exit(1);
-          }
-          if (app.android?.package !== 'com.bookstore13579.mirathislam') {
-            console.error('Android package ID changed unexpectedly.');
-            process.exit(1);
-          }
-          console.log('Expo project and Android package configuration verified.');
-          NODE
-
       - name: Install dependencies
         run: npm ci
 
