@@ -1,8 +1,8 @@
 {
   "expo": {
     "name": "اسلامي علمي کتابتون",
-    "slug": "islamic-university",
-    "owner": "cbcfcbcc",
+    "slug": "meerass",
+    "owner": "bajbajbaj221s-team",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -22,7 +22,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "a20fc856-95cc-4462-b2bd-877c699a85ea"
+        "projectId": "808a87ba-1d93-4353-8bec-b8e002b9a490"
       }
     },
     "description": "اسلامي علمي کتابتون",
