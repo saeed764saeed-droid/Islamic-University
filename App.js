@@ -6574,32 +6574,21 @@ export default function App() {
   // دا یوازې د ښودلو لپاره normalize کوي؛ اصلي Cloudflare معلومات نه بدلوي.
   function getSectionFolders(section) {
     const canonical = canonicalSection(section);
-    const stored = folderAdmin.sectionFolders && typeof folderAdmin.sectionFolders === 'object'
-      ? Object.entries(folderAdmin.sectionFolders).filter(([key]) => canonicalSection(key) === canonical).map(([, value]) => value)
-      : [];
-    const candidates = [SECTION_FOLDER_TREE[canonical], ...stored].filter(value => value != null);
-    const normalizeRows = source => {
-      const sourceRows = Array.isArray(source) ? source : (source && typeof source === 'object'
-        ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value)
-          ? { ...value, name: getFolderNameValue(value) || key }
-          : { name: key, children: value })
-        : []);
-      return sourceRows.map((row, index) => {
-        const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
-        const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
-        let rawChildren = Array.isArray(raw.children) ? raw.children : [];
-        if (!Array.isArray(raw.children) && raw.children && typeof raw.children === 'object') {
-          const singleChildName = getFolderNameValue(raw.children);
-          rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) =>
-            value && typeof value === 'object' ? (getFolderNameValue(value) ? value : key) : (getFolderNameValue(value) || key));
-        }
-        const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
-        return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
-      }).filter(row => !!row.name);
-    };
-    let merged = [];
-    for (const candidate of candidates) merged = mergeFolderRowsForCloud(merged, normalizeRows(candidate));
-    return merged.length ? merged : [{ name: 'نور پخواني مواد', children: [] }];
+    const source = folderAdmin.sectionFolders?.[canonical] || SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }];
+    const sourceRows = Array.isArray(source) ? source : (source && typeof source === 'object'
+      ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) ? { ...value, name: getFolderNameValue(value) || key } : { name: key, children: value })
+      : [{ name: 'نور پخواني مواد' }]);
+    return sourceRows.map((row, index) => {
+      const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
+      const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
+      let rawChildren = Array.isArray(raw.children) ? raw.children : [];
+      if (!Array.isArray(raw.children) && raw.children && typeof raw.children === 'object') {
+        const singleChildName = getFolderNameValue(raw.children);
+        rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) => value && typeof value === 'object' ? (getFolderNameValue(value) ? value : key) : (getFolderNameValue(value) || key));
+      }
+      const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
+      return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
+    }).filter(row => !!row.name);
   }
 
   async function addCustomHomeCard() {
