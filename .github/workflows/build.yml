@@ -3,6 +3,9 @@ name: Build Android APK
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,6 +17,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
 
       - name: Install dependencies
         run: npm ci
@@ -21,26 +25,28 @@ jobs:
       - name: Install EAS CLI
         run: npm install --global eas-cli
 
-      - name: Build Android APK and wait for completion
+      - name: Verify Expo project access
+        run: eas whoami
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Build Android APK
         run: eas build --platform android --profile preview --non-interactive --wait
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
 
-      - name: Find the completed APK build URL
+      - name: Download completed APK
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
           eas build:list --platform android --build-profile preview --distribution internal --status finished --limit 1 --json > latest-build.json
           BUILD_URL=$(node -e "const fs=require('fs');const raw=JSON.parse(fs.readFileSync('latest-build.json','utf8'));const list=Array.isArray(raw)?raw:(raw.builds||raw.data||[]);const b=list.find(x=>x&&x.artifacts&&x.artifacts.buildUrl);if(!b){process.stderr.write(JSON.stringify(raw,null,2));process.exit(2)}process.stdout.write(b.artifacts.buildUrl)")
-          if [ -z "$BUILD_URL" ]; then
-            echo "ERROR: EAS did not return an APK download URL."
-            exit 1
-          fi
+          test -n "$BUILD_URL"
           mkdir -p artifacts
           curl --fail --location --retry 3 "$BUILD_URL" --output artifacts/mirath-islam.apk
           test -s artifacts/mirath-islam.apk
 
-      - name: Upload APK to GitHub Artifacts
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: mirath-islam-apk
