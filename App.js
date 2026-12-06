@@ -3310,13 +3310,51 @@ export default function App() {
   }
 
 
-  function ensureScholarTaxonomy(name) {
-    if (!name || scholarTaxonomy[name]) return;
+  // د عالم د کتابتون فولډرونه باید د علمي برخو له مرکزي جوړښت سره تل برابر وي.
+  // پخوانی کوډ یوازې د عالم د لومړي جوړېدو پر وخت دا نقشه جوړوله؛ وروسته نوي بابونه نه ورزیاتېدل.
+  function buildScholarTaxonomy(name, sourceFolderAdmin = folderAdmin, previousTree = {}) {
+    if (!name) return {};
     const tree = {};
-    SECTIONS.forEach((section, sectionIndex) => { tree[section] = getSectionFolders(section).map((folder, folderIndex) => ({ id: `sch-${encodeURIComponent(name)}-sec-${sectionIndex}-folder-${encodeURIComponent(folder.name)}`, name: folder.name, children: (folder.children || []).map(child => ({ id: `sch-${encodeURIComponent(name)}-sec-${sectionIndex}-child-${encodeURIComponent(folder.name)}-${encodeURIComponent(child)}`, name: child })) })); });
-    const updated = { ...scholarTaxonomy, [name]: tree };
+    SECTIONS.forEach((section, sectionIndex) => {
+      const canonical = canonicalSection(section);
+      const source = sourceFolderAdmin?.sectionFolders?.[canonical] || SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }];
+      const rows = Array.isArray(source) ? source : (source && typeof source === 'object' ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) ? { ...value, name: getFolderNameValue(value) || key } : { name: key, children: value }) : []);
+      const oldRows = previousTree?.[section] || previousTree?.[canonical] || [];
+      tree[section] = rows.map((row, folderIndex) => {
+        const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
+        const folderName = getFolderNameValue(raw.name ?? raw.folderName ?? raw.title ?? raw.label ?? raw);
+        if (!folderName) return null;
+        const oldRoot = oldRows.find?.(item => getFolderNameValue(item?.name ?? item) === folderName);
+        const rawChildren = Array.isArray(raw.children) ? raw.children : (raw.children && typeof raw.children === 'object' ? Object.values(raw.children) : []);
+        const children = rawChildren.map((child, childIndex) => {
+          const childName = getFolderNameValue(child);
+          if (!childName) return null;
+          const oldChild = (oldRoot?.children || []).find?.(item => getFolderNameValue(item?.name ?? item) === childName);
+          return { ...(oldChild?.id ? { id: oldChild.id } : {}), id: oldChild?.id || `sch-${encodeURIComponent(name)}-sec-${sectionIndex}-child-${encodeURIComponent(folderName)}-${encodeURIComponent(childName)}`, name: childName };
+        }).filter(Boolean);
+        return { ...(oldRoot?.id ? { id: oldRoot.id } : {}), id: oldRoot?.id || `sch-${encodeURIComponent(name)}-sec-${sectionIndex}-folder-${encodeURIComponent(folderName)}`, name: folderName, children };
+      }).filter(Boolean);
+    });
+    return tree;
+  }
+
+  function buildAllScholarTaxonomies(sourceFolderAdmin = folderAdmin, names = scholarNames) {
+    const allNames = [...new Set([...(Array.isArray(names) ? names : []), ...globalItems.map(item => String(item?.scholar || '').trim())].map(value => String(value || '').trim()).filter(Boolean))];
+    const result = {};
+    allNames.forEach(name => { result[name] = buildScholarTaxonomy(name, sourceFolderAdmin, scholarTaxonomy[name] || {}); });
+    return result;
+  }
+
+  function ensureScholarTaxonomy(name) {
+    if (!name) return;
+    const updated = { ...scholarTaxonomy, [name]: buildScholarTaxonomy(name, folderAdmin, scholarTaxonomy[name] || {}) };
     setScholarTaxonomy(updated);
     saveData(STORAGE.scholarTaxonomy, updated);
+    // نوی عالم چې د اډمین له خوا جوړېږي، د هغه د فولډر نقشه هم Cloudflare ته ولیږه.
+    if (cloudflareUser && hasPermission('manageFolders')) {
+      setDoc(doc(db, 'appConfig', 'public'), { scholarTaxonomy: updated, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true })
+        .catch(error => console.warn('Scholar taxonomy cloud sync skipped:', error?.message || error));
+    }
   }
 
   function getScholarTaxonomyPath(scholar, section, folder, child) {
@@ -6870,9 +6908,11 @@ export default function App() {
 
   async function saveFolderAdmin(next, permission = 'manageFolders') {
     if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
+    // د علمي برخې هر نوی/بدل شوی باب په هماغه نړیوال سند کې د ټولو مشایخو کتابتونونو ته هم ورزیاتېږي.
+    const nextScholarTaxonomy = buildAllScholarTaxonomies(next, scholarNames);
     if (cloudflareUser && hasPermission(permission)) {
       try {
-        const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+        const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, scholarTaxonomy: nextScholarTaxonomy, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
         // Online admin changes that are waiting for Super Admin approval must not appear locally as if published.
         if (result?.queued === true) {
           Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
@@ -6881,7 +6921,9 @@ export default function App() {
         // Offline writes remain locally available and are replayed by the existing sync queue.
         if (result?.queuedOffline !== true) {
           setFolderAdmin(next);
+          setScholarTaxonomy(nextScholarTaxonomy);
           await saveData(STORAGE.folderAdmin, next);
+          await saveData(STORAGE.scholarTaxonomy, nextScholarTaxonomy);
           return true;
         }
       } catch (error) {
@@ -6890,7 +6932,9 @@ export default function App() {
       }
     }
     setFolderAdmin(next);
+    setScholarTaxonomy(nextScholarTaxonomy);
     await saveData(STORAGE.folderAdmin, next);
+    await saveData(STORAGE.scholarTaxonomy, nextScholarTaxonomy);
     return true;
   }
 
