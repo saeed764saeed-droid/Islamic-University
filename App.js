@@ -2059,6 +2059,7 @@ export default function App() {
         return [section, { roots: [...new Set([...(r.roots || []), ...(l.roots || [])].map(getFolderNameValue).filter(Boolean))], children }];
       })),
       quranExtra,
+      deletedFolders: [...new Map([...(Array.isArray(local.deletedFolders) ? local.deletedFolders : []), ...(Array.isArray(remote.deletedFolders) ? remote.deletedFolders : [])].filter(x => x && x.id).map(x => [x.id, x])).values()],
       sectionOrder: { ...(local.sectionOrder || {}), ...(remote.sectionOrder || {}) },
       generalMaterialAssignments: { ...(local.generalMaterialAssignments || {}), ...(remote.generalMaterialAssignments || {}) }
     };
@@ -2264,6 +2265,17 @@ export default function App() {
   async function saveNotes(updated) {
     setNotes(updated);
     await saveData(STORAGE.notes, updated);
+  }
+
+  async function syncScholarFolderFromAcademicRecord(scholarName) {
+    const name = String(scholarName || '').trim();
+    if (!name || !cloudflareUser || !hasPermission('manageFolders')) return false;
+    const merged = [...new Set([...(Array.isArray(scholarNames) ? scholarNames : []), name])];
+    const result = await workerAdminCall('updateScholarFolders', { mode: 'sync', orderedNames: merged });
+    const canonical = Array.isArray(result.scholarNames) ? result.scholarNames : merged;
+    setScholarNames(canonical);
+    await saveData(STORAGE.scholarNames, canonical);
+    return true;
   }
 
   async function saveGlobalItems(updated) {
@@ -3648,10 +3660,13 @@ export default function App() {
       }
       await saveGlobalItems([...separateLessons, ...globalItems]);
       if (hasPermission('editContent') && newItem.scholar && !scholarTaxonomy[newItem.scholar]) ensureScholarTaxonomy(newItem.scholar);
-      if (hasPermission('editContent') && newItem.scholar && !scholarNames.includes(newItem.scholar)) {
-        const updatedScholarNames = [...scholarNames, newItem.scholar];
-        setScholarNames(updatedScholarNames);
-        await saveData(STORAGE.scholarNames, updatedScholarNames);
+      if (hasPermission('editContent') && newItem.scholar) {
+        if (!scholarNames.includes(newItem.scholar)) {
+          const updatedScholarNames = [...scholarNames, newItem.scholar];
+          setScholarNames(updatedScholarNames);
+          await saveData(STORAGE.scholarNames, updatedScholarNames);
+        }
+        try { await syncScholarFolderFromAcademicRecord(newItem.scholar); } catch (syncError) { console.warn('Scholar folder central sync failed:', syncError?.message || syncError); }
       }
       setEditingGlobalItemId('');
       clearForm();
@@ -3697,10 +3712,13 @@ export default function App() {
       }
     }
     if (hasPermission('editContent') && newItem.scholar && !scholarTaxonomy[newItem.scholar]) ensureScholarTaxonomy(newItem.scholar);
-    if (hasPermission('editContent') && newItem.scholar && !scholarNames.includes(newItem.scholar)) {
-      const updatedScholarNames = [...scholarNames, newItem.scholar];
-      setScholarNames(updatedScholarNames);
-      await saveData(STORAGE.scholarNames, updatedScholarNames);
+    if (hasPermission('editContent') && newItem.scholar) {
+      if (!scholarNames.includes(newItem.scholar)) {
+        const updatedScholarNames = [...scholarNames, newItem.scholar];
+        setScholarNames(updatedScholarNames);
+        await saveData(STORAGE.scholarNames, updatedScholarNames);
+      }
+      try { await syncScholarFolderFromAcademicRecord(newItem.scholar); } catch (syncError) { console.warn('Scholar folder central sync failed:', syncError?.message || syncError); }
     }
 
     setEditingGlobalItemId('');
@@ -6876,14 +6894,16 @@ export default function App() {
           if ((SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === name)) sectionDeleted.roots = [...new Set([...(sectionDeleted.roots || []), name])];
           deletedDefaultFolders[canonical] = sectionDeleted;
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: remaining };
+          const deletedFolderId = `deleted-folder-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+          const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, section: canonical, name, parent: '', children: [...childNames], level: 'root', isDefault: (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === name), deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           Object.keys(generalMaterialAssignments).forEach(key => { if (key.startsWith(`${canonicalSection(selectedSection)}::${name}::`)) delete generalMaterialAssignments[key]; });
-          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, deletedFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
             return belongsToRoot && (item.folder === name || childNames.includes(item.folder) || item.folderParent === name)
-              ? { ...item, folder: 'نور پخواني مواد', folderParent: '', generalParentFolder: '' }
+              ? { ...item, folder: 'نور پخواني مواد', folderParent: '', generalParentFolder: '', deletedFolderId }
               : item;
           });
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
@@ -6901,14 +6921,53 @@ export default function App() {
           }
           deletedDefaultFolders[canonical] = sectionDeleted;
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: rows };
+          const deletedFolderId = `deleted-folder-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+          const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, section: canonical, name, parent: parentFolderName, children: [], level: 'child', isDefault: (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === parentFolderName && (row.children || []).includes(name)), deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           delete generalMaterialAssignments[`${canonical}::${parentFolderName}::${name}`];
-          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
-          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '' } : item);
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, deletedFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
+          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '', deletedFolderId } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
         }
       }}
     ]);
+  }
+
+  async function restoreDeletedFolder(record) {
+    if (!record?.id || !requireCloudflarePermission('manageFolders', 'د حذف شوي فولډر د بېرته راوستلو اجازه نه لرئ.')) return;
+    const canonical = canonicalSection(record.section);
+    const rows = getSectionFolders(canonical).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : [] }));
+    const deletedDefaultFolders = { ...(folderAdmin.deletedDefaultFolders || {}) };
+    const sectionDeleted = { ...(deletedDefaultFolders[canonical] || {}) };
+    if (record.level === 'quranExtra') {
+      const list = [...(folderAdmin.quranExtra?.[record.academicType] || [])];
+      if (!list.includes(record.name)) list.push(record.name);
+      const nextDeleted = (folderAdmin.deletedFolders || []).filter(x => x.id !== record.id);
+      if (!(await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [record.academicType]: list }, deletedFolders: nextDeleted }, 'manageFolders'))) return;
+      const restoredItems = globalItems.map(item => { if (item.deletedFolderId !== record.id) return item; const next = { ...item, folder: record.name, folderParent: '' }; delete next.deletedFolderId; return next; });
+      if (restoredItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(restoredItems);
+      Alert.alert('فولډر بېرته راغی', `«${record.name}» بېرته فعال شو او اړوند درسونه خپل فولډر ته راوګرځېدل.`);
+      return;
+    } else if (record.level === 'root') {
+      if (!rows.some(row => row.name === record.name)) rows.push({ name: record.name, children: [...(record.children || [])] });
+      if (record.isDefault) sectionDeleted.roots = (sectionDeleted.roots || []).filter(x => x !== record.name);
+    } else {
+      let parent = rows.find(row => row.name === record.parent);
+      if (!parent) { parent = { name: record.parent, children: [] }; rows.push(parent); }
+      if (!(parent.children || []).includes(record.name)) parent.children = [...(parent.children || []), record.name];
+      if (record.isDefault) { const children = { ...(sectionDeleted.children || {}) }; children[record.parent] = (children[record.parent] || []).filter(x => x !== record.name); sectionDeleted.children = children; }
+    }
+    deletedDefaultFolders[canonical] = sectionDeleted;
+    const nextDeleted = (folderAdmin.deletedFolders || []).filter(x => x.id !== record.id);
+    if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [canonical]: rows }, deletedDefaultFolders, deletedFolders: nextDeleted }, 'manageFolders'))) return;
+    const restoredItems = globalItems.map(item => {
+      if (item.deletedFolderId !== record.id) return item;
+      const next = { ...item, folder: record.name, folderParent: record.parent || '' };
+      delete next.deletedFolderId;
+      return next;
+    });
+    if (restoredItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(restoredItems);
+    Alert.alert('فولډر بېرته راغی', `«${record.name}» بېرته فعال شو او اړوند درسونه خپل فولډر ته راوګرځېدل.`);
   }
 
   function getFolderItemCount(folder) {
@@ -7063,8 +7122,10 @@ export default function App() {
       { text: 'نه', style: 'cancel' },
       { text: 'هو', style: 'destructive', onPress: async () => {
         const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
-        await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) } }, 'deleteFolders');
-        const updated = globalItems.map(item => item.folder === name && canonicalSection(item.section) === selectedSection ? { ...item, folder: 'نور پخواني مواد' } : item);
+        const deletedFolderId = `deleted-folder-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+        const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, section: canonicalSection(selectedSection), name, parent: '', children: [], level: 'quranExtra', academicType: selectedAcademicType, deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
+        if (!(await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) }, deletedFolders }, 'deleteFolders'))) return;
+        const updated = globalItems.map(item => item.folder === name && canonicalSection(item.section) === selectedSection ? { ...item, folder: 'نور پخواني مواد', folderParent: '', deletedFolderId } : item);
         if (updated.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updated);
       }}
     ]);
@@ -10177,7 +10238,13 @@ export default function App() {
                 <GoldButton title={t("تل لپاره حذف")} secondary onPress={() => permanentlyDeleteLesson(row.id)} />
               </View>
             </View>)}
-            {!deletedLessons.length && !deletedLessonsBusy ? <Text style={styles.emptyText}>د بېرته راګرځولو لپاره حذف شوی درس نشته.</Text> : null}
+            {!deletedLessons.length && !deletedLessonsBusy ? <Text style={styles.emptyText}>حذف شوی درس نشته.</Text> : null}
+            <Text style={[styles.cardHeading, { marginTop: 18, color: settings.headingColor }]}>حذف شوي فولډرونه</Text>
+            {(folderAdmin.deletedFolders || []).map(row => <View key={row.id} style={styles.lessonCard}>
+              <View style={styles.flexText}><Text style={styles.lessonTitle}>{row.name}</Text><Text style={styles.smallMuted}>{row.section} · {row.parent ? `فرعي فولډر د ${row.parent}` : 'اصلي فولډر'}</Text><Text style={styles.smallMuted}>حذف: {row.deletedAt ? new Date(row.deletedAt).toLocaleString() : '—'}</Text></View>
+              {hasPermission('manageFolders') ? <GoldButton title="فولډر بېرته فعال کړه" onPress={() => restoreDeletedFolder(row)} /> : null}
+            </View>)}
+            {!(folderAdmin.deletedFolders || []).length ? <Text style={styles.emptyText}>حذف شوی فولډر نشته.</Text> : null}
           </ScrollView>
         )}
 
