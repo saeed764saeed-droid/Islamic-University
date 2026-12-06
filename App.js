@@ -2051,6 +2051,13 @@ export default function App() {
     return {
       ...local, ...remote, sectionFolders,
       allahNames: [...new Set([...(remote.allahNames || []), ...(local.allahNames || [])].map(getFolderNameValue).filter(Boolean))],
+      deletedDefaultAllahNames: [...new Set([...(remote.deletedDefaultAllahNames || []), ...(local.deletedDefaultAllahNames || [])].map(getFolderNameValue).filter(Boolean))],
+      deletedDefaultFolders: Object.fromEntries([...new Set([...Object.keys(remote.deletedDefaultFolders || {}), ...Object.keys(local.deletedDefaultFolders || {})])].map(section => {
+        const r = remote.deletedDefaultFolders?.[section] || {}, l = local.deletedDefaultFolders?.[section] || {};
+        const children = {};
+        for (const parent of new Set([...Object.keys(r.children || {}), ...Object.keys(l.children || {})])) children[parent] = [...new Set([...(r.children?.[parent] || []), ...(l.children?.[parent] || [])].map(getFolderNameValue).filter(Boolean))];
+        return [section, { roots: [...new Set([...(r.roots || []), ...(l.roots || [])].map(getFolderNameValue).filter(Boolean))], children }];
+      })),
       quranExtra,
       sectionOrder: { ...(local.sectionOrder || {}), ...(remote.sectionOrder || {}) },
       generalMaterialAssignments: { ...(local.generalMaterialAssignments || {}), ...(remote.generalMaterialAssignments || {}) }
@@ -6572,23 +6579,62 @@ export default function App() {
 
   // د پخوانیو/نویو ذخیره شویو دواړو جوړښتونو ملاتړ: child کېدای شي متن وي یا {name: ...} object.
   // دا یوازې د ښودلو لپاره normalize کوي؛ اصلي Cloudflare معلومات نه بدلوي.
-  function getSectionFolders(section) {
+  function getDeletedDefaultFolderMap(section) {
     const canonical = canonicalSection(section);
-    const source = folderAdmin.sectionFolders?.[canonical] || SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }];
+    const saved = folderAdmin.deletedDefaultFolders?.[canonical] || {};
+    return {
+      roots: new Set(Array.isArray(saved.roots) ? saved.roots.map(getFolderNameValue).filter(Boolean) : []),
+      children: saved.children && typeof saved.children === 'object' ? saved.children : {}
+    };
+  }
+
+  function normalizeFolderRows(source) {
     const sourceRows = Array.isArray(source) ? source : (source && typeof source === 'object'
       ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) ? { ...value, name: getFolderNameValue(value) || key } : { name: key, children: value })
-      : [{ name: 'نور پخواني مواد' }]);
+      : []);
     return sourceRows.map((row, index) => {
       const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
       const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
       let rawChildren = Array.isArray(raw.children) ? raw.children : [];
       if (!Array.isArray(raw.children) && raw.children && typeof raw.children === 'object') {
         const singleChildName = getFolderNameValue(raw.children);
-        rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) => value && typeof value === 'object' ? (getFolderNameValue(value) ? value : key) : (getFolderNameValue(value) || key));
+        rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) => value && typeof value === 'object' ? (getFolderNameValue(value) || key) : (getFolderNameValue(value) || key));
       }
       const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
       return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
     }).filter(row => !!row.name);
+  }
+
+  // د پخوانیو نیمګړو Cloud/Local لېستونو تر څنګ د سیستم اصلي فولډرونه هم ښکاره ساتي.
+  // قصداً حذف شوي اصلي فولډرونه د tombstone له لارې نه راګرځوي؛ درسونه او ترتیب نه حذفوي.
+  function getSectionFolders(section) {
+    const canonical = canonicalSection(section);
+    const defaults = normalizeFolderRows(SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }]);
+    const saved = normalizeFolderRows(folderAdmin.sectionFolders?.[canonical] || []);
+    const deleted = getDeletedDefaultFolderMap(canonical);
+    const savedByName = new Map(saved.map(row => [row.name, row]));
+    const merged = [];
+    for (const base of defaults) {
+      if (deleted.roots.has(base.name)) continue;
+      const override = savedByName.get(base.name);
+      const childDeleted = new Set(Array.isArray(deleted.children?.[base.name]) ? deleted.children[base.name].map(getFolderNameValue) : []);
+      const baseChildren = (base.children || []).filter(child => !childDeleted.has(child));
+      const overrideChildren = override?.children || [];
+      const children = [...baseChildren];
+      for (const child of overrideChildren) if (!childDeleted.has(child) && !children.includes(child)) children.push(child);
+      merged.push({ ...base, ...(override || {}), name: base.name, children });
+      savedByName.delete(base.name);
+    }
+    for (const row of saved) {
+      if (savedByName.has(row.name) && !deleted.roots.has(row.name)) merged.push(row);
+    }
+    return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
+  }
+
+  function getAllahNames() {
+    const deleted = new Set(Array.isArray(folderAdmin.deletedDefaultAllahNames) ? folderAdmin.deletedDefaultAllahNames.map(cleanAllahFolderName) : []);
+    const saved = Array.isArray(folderAdmin.allahNames) ? folderAdmin.allahNames.map(cleanAllahFolderName).filter(Boolean) : [];
+    return [...new Set([...ALLAH_NAMES.filter(name => !deleted.has(cleanAllahFolderName(name))), ...saved])];
   }
 
   async function addCustomHomeCard() {
@@ -6740,9 +6786,10 @@ export default function App() {
     if (!name) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
     if (name === oldName) { setEditingFolderKey(''); return; }
     if (level === 'allah') {
-      const current = folderAdmin.allahNames || ALLAH_NAMES;
+      const current = getAllahNames();
       if (current.some(existing => cleanAllahFolderName(existing) === name && existing !== oldName)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
-      if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.map(x => x === oldName ? name : x) }, 'renameFolders'))) return;
+      const deletedDefaultAllahNames = [...new Set([...(folderAdmin.deletedDefaultAllahNames || []), ...(ALLAH_NAMES.includes(oldName) ? [oldName] : [])])];
+      if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: [...current.filter(x => x !== oldName), name], deletedDefaultAllahNames }, 'renameFolders'))) return;
       const updatedItems = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === oldName ? { ...item, folder: name } : item);
       if (updatedItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updatedItems);
     } else {
@@ -6759,7 +6806,17 @@ export default function App() {
         if ((parent.children || []).includes(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
         parent.children = (parent.children || []).map(x => x === oldName ? name : x);
       }
-      const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
+      const canonical = canonicalSection(selectedSection);
+      const deletedDefaultFolders = { ...(folderAdmin.deletedDefaultFolders || {}) };
+      const sectionDeleted = { ...(deletedDefaultFolders[canonical] || {}) };
+      if (level === 'root' && (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === oldName)) {
+        sectionDeleted.roots = [...new Set([...(sectionDeleted.roots || []), oldName])];
+      }
+      if (level === 'child' && (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === parentFolderName && (row.children || []).includes(oldName))) {
+        sectionDeleted.children = { ...(sectionDeleted.children || {}), [parentFolderName]: [...new Set([...(sectionDeleted.children?.[parentFolderName] || []), oldName])] };
+      }
+      deletedDefaultFolders[canonical] = sectionDeleted;
+      const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: rows };
       const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
       const assignmentPrefix = `${canonicalSection(selectedSection)}::${level === 'root' ? oldName : parentFolderName}::`;
       Object.keys(generalMaterialAssignments).forEach(key => {
@@ -6771,7 +6828,7 @@ export default function App() {
           generalMaterialAssignments[nextKey] = generalMaterialAssignments[key]; delete generalMaterialAssignments[key];
         }
       });
-      if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'renameFolders'))) return;
+      if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'renameFolders'))) return;
       const updatedItems = globalItems.map(item => {
         if (canonicalSection(item.section) !== selectedSection) return item;
         if (level === 'root' && item.folder === oldName && !item.folderParent) return { ...item, folder: name };
@@ -6795,10 +6852,14 @@ export default function App() {
       { text: 'نه', style: 'cancel' },
       { text: 'هو، حذف یې کړه', style: 'destructive', onPress: async () => {
         if (level === 'allah') {
-          const current = folderAdmin.allahNames || ALLAH_NAMES;
-          if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name) }, 'deleteFolders'))) return;
+          const current = getAllahNames();
+          const deletedDefaultAllahNames = ALLAH_NAMES.includes(name)
+            ? [...new Set([...(folderAdmin.deletedDefaultAllahNames || []), name])]
+            : (folderAdmin.deletedDefaultAllahNames || []);
           const rows = getSectionFolders(selectedSection);
-          if (!rows.some(row => row.name === 'نور پخواني مواد')) await saveSectionFolderRows(selectedSection, [...rows, { name: 'نور پخواني مواد' }], 'deleteFolders');
+          if (!rows.some(row => row.name === 'نور پخواني مواد')) rows.push({ name: 'نور پخواني مواد' });
+          const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
+          if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name), deletedDefaultAllahNames, sectionFolders }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name ? { ...item, folder: 'نور پخواني مواد' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
           return;
@@ -6809,10 +6870,15 @@ export default function App() {
           const childNames = target?.children || [];
           const remaining = rows.filter(row => row.name !== name);
           if (!remaining.some(row => row.name === 'نور پخواني مواد')) remaining.push({ name: 'نور پخواني مواد' });
-          const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: remaining };
+          const canonical = canonicalSection(selectedSection);
+          const deletedDefaultFolders = { ...(folderAdmin.deletedDefaultFolders || {}) };
+          const sectionDeleted = { ...(deletedDefaultFolders[canonical] || {}) };
+          if ((SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === name)) sectionDeleted.roots = [...new Set([...(sectionDeleted.roots || []), name])];
+          deletedDefaultFolders[canonical] = sectionDeleted;
+          const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: remaining };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           Object.keys(generalMaterialAssignments).forEach(key => { if (key.startsWith(`${canonicalSection(selectedSection)}::${name}::`)) delete generalMaterialAssignments[key]; });
-          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
@@ -6827,10 +6893,17 @@ export default function App() {
           if (!parent) return;
           parent.children = (parent.children || []).filter(x => x !== name);
           if (!rows.some(row => row.name === 'نور پخواني مواد')) rows.push({ name: 'نور پخواني مواد' });
-          const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
+          const canonical = canonicalSection(selectedSection);
+          const deletedDefaultFolders = { ...(folderAdmin.deletedDefaultFolders || {}) };
+          const sectionDeleted = { ...(deletedDefaultFolders[canonical] || {}) };
+          if ((SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === parentFolderName && (row.children || []).includes(name))) {
+            sectionDeleted.children = { ...(sectionDeleted.children || {}), [parentFolderName]: [...new Set([...(sectionDeleted.children?.[parentFolderName] || []), name])] };
+          }
+          deletedDefaultFolders[canonical] = sectionDeleted;
+          const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: rows };
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
-          delete generalMaterialAssignments[`${canonicalSection(selectedSection)}::${parentFolderName}::${name}`];
-          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
+          delete generalMaterialAssignments[`${canonical}::${parentFolderName}::${name}`];
+          if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
           const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
         }
@@ -7001,7 +7074,7 @@ export default function App() {
     if (!requireCloudflarePermission('manageFolders')) return;
     const name = cleanAllahFolderName(newAllahName);
     if (!name) { Alert.alert('خبرتیا', 'د الله تعالی نوم ولیکئ.'); return; }
-    const current = folderAdmin.allahNames || ALLAH_NAMES;
+    const current = getAllahNames();
     if (current.some(existing => cleanAllahFolderName(existing) === name)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
     await saveFolderAdmin({ ...folderAdmin, allahNames: [...current, name] });
     setNewAllahName('');
@@ -7015,7 +7088,7 @@ export default function App() {
     const defaultRows = parentKey
       ? (activeRows.find(row => row.name === parentKey)?.children || [])
       : activeRows.map(row => row.name);
-    const savedOrder = isAllah ? (folderAdmin.allahNames || ALLAH_NAMES) : (folderAdmin.sectionOrder?.[listKey] || []);
+    const savedOrder = isAllah ? getAllahNames() : (folderAdmin.sectionOrder?.[listKey] || []);
     // د ثبت شوي ترتیب ترڅنګ نوي فولډرونه هم ورزیات کړه، څو هېڅ فولډر د حرکت له لېسته ونه وځي.
     const source = isAllah
       ? [...savedOrder]
@@ -7033,7 +7106,7 @@ export default function App() {
 
   function getOrderedSectionFolders(section) {
     const base = getSectionFolders(section);
-    const order = folderAdmin.sectionOrder?.[section];
+    const order = folderAdmin.sectionOrder?.[canonicalSection(section)] || folderAdmin.sectionOrder?.[section];
     if (!order?.length) return base;
     return [...base].sort((a, b) => {
       const ai = order.indexOf(a.name), bi = order.indexOf(b.name);
@@ -8395,7 +8468,7 @@ export default function App() {
               </View>
             )}
             {(selectedFolderParent === 'اسماء او صفات'
-              ? (folderAdmin.allahNames || ALLAH_NAMES)
+              ? getAllahNames()
               : getOrderedSubFolders(selectedSection, selectedFolderParent)
             ).map((child, index) => (
               <React.Fragment key={child}>
