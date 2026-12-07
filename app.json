@@ -3,12 +3,12 @@
     "name": "اسلامي علمي کتابتون",
     "slug": "meerass",
     "owner": "bajbajbaj221s-team",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.bookstore13579.mirathislam",
-      "versionCode": 2,
+      "versionCode": 3,
       "permissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",

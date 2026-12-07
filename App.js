@@ -1,5 +1,5 @@
       
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 
 import {
   View,
@@ -11,6 +11,7 @@ import {
   StyleSheet,
   StatusBar,
   Alert,
+  Modal,
   Share,
   Switch,
   Platform,
@@ -615,6 +616,8 @@ export default function App() {
   const [selectedSection, setSelectedSection] = useState('');
   const [selectedFolder, setSelectedFolder] = useState('');
   const [selectedFolderParent, setSelectedFolderParent] = useState('');
+  const [folderLessonVisibleLimit, setFolderLessonVisibleLimit] = useState(50);
+  const [subfolderVisibleLimit, setSubfolderVisibleLimit] = useState(30);
   const [selectedItem, setSelectedItem] = useState(null);
   const [editingGlobalItemId, setEditingGlobalItemId] = useState('');
   const [fileNameEdit, setFileNameEdit] = useState(null);
@@ -794,7 +797,10 @@ export default function App() {
   const [bulkMoveSearch, setBulkMoveSearch] = useState('');
   const [bulkMoveTargetSection, setBulkMoveTargetSection] = useState('');
   const [bulkMoveTargetFolder, setBulkMoveTargetFolder] = useState('');
+  const [bulkMoveTargetFolderParent, setBulkMoveTargetFolderParent] = useState('');
   const [bulkMoveBusy, setBulkMoveBusy] = useState(false);
+  const [showBulkActionModal, setShowBulkActionModal] = useState(false);
+  const [bulkActionMode, setBulkActionMode] = useState('move');
   const [reusePickerSection, setReusePickerSection] = useState('');
   const [reusePickerFolder, setReusePickerFolder] = useState('');
   const [reusePickerSubfolder, setReusePickerSubfolder] = useState('');
@@ -942,6 +948,8 @@ export default function App() {
   // یوازې ستر اډمین تل بشپړ واک لري؛ د نورو رولونو لپاره تش/ناټاکل شوی واک بند دی.
   const ROLE_PERMISSION_OPTIONS = [
     ['upload','آډیو فایلونه اپلوډول'],
+    ['courseUpload','رسمي کورسونه جوړول او اپلوډول'],
+    ['premiumCourseUpload','خصوصي/قیمتي کورسونه اپلوډول (د ستر اډمین تایید اړین دی)'],
     ['manageAudio','آډیو درسونه اداره کول'],
     ['createContent','نوي درسونه ثبتول'],
     ['editContent','موجود درسونه او معلومات اصلاح کول'],
@@ -7346,6 +7354,10 @@ export default function App() {
   }
 
   async function openFolder(folder, parent = '') {
+    setBulkMoveLessonIds([]);
+    setShowBulkActionModal(false);
+    setFolderLessonVisibleLimit(50);
+    setSubfolderVisibleLimit(30);
     setSelectedFolder(folder);
     setSelectedFolderParent(parent);
     // د قرآن کریم اصلي فولډر د اپلېکېشن پخوانی ۱۱۴ سورتونو سیستم پرانیزي.
@@ -7588,17 +7600,23 @@ export default function App() {
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
         (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType))
       );
+      // په پخوانیو قرآني ثبتونو کې folder/folderParent ځینې وخت تش وي؛ دا آیتونه د قرآن کریم په فولډر کې هم ښکاره ساتو.
+      const quranUnassignedFallback = sectionKey === canonicalSection('قرآن کریم او علوم القرآن')
+        && selectedName === 'قرآن کریم' && !itemFolder && !itemParent
+        && (item.resourceType === 'quran' || item.academicQuran === true || item.surahNumber || item.surah || item.surahName || item.ayah);
       // زاړه/ناسم جوړښت لرونکي درسونه پټ نه پرېږدو؛ په خوندي عمومي فولډر کې یې ښکاره کوو.
       const unassignedFallback = selectedName === 'نور پخواني مواد' &&
         (!itemFolder || (!knownNames.has(itemFolder) && itemFolder !== selectedName)) &&
         (selectedParent ? itemParent === selectedParent : !itemParent);
-      return directMatch || quranMatch || unassignedFallback;
+      return directMatch || quranMatch || unassignedFallback || quranUnassignedFallback;
     }).sort((a, b) => {
       const ao = Number.isFinite(Number(a.item.sortOrder)) ? Number(a.item.sortOrder) : Number.MAX_SAFE_INTEGER;
       const bo = Number.isFinite(Number(b.item.sortOrder)) ? Number(b.item.sortOrder) : Number.MAX_SAFE_INTEGER;
       return ao - bo || a.originalIndex - b.originalIndex;
     }).map(row => row.item);
   }
+
+  const visibleFolderItems = useMemo(() => getFolderItems(), [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, selectedAcademicType]);
 
   async function moveGlobalLesson(item, direction) {
     if (!requireCloudflarePermission('editContent', 'د درسونو د ترتیب بدلولو اجازه نه لرئ.')) return;
@@ -7712,17 +7730,44 @@ export default function App() {
       { text: 'هو، غوښتنه ولېږه', onPress: async () => {
         setBulkMoveBusy(true);
         try {
-          const result = await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: '' });
+          const result = await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent });
           if (result?.queued) Alert.alert('غوښتنه ثبت شوه', `${ids.length} درسونه د ستر اډمین د منظورۍ په تمه دي. تر منظورۍ مخکې نه انتقالېږي.`);
           else if (result?.success) Alert.alert('انتقال بشپړ شو', `${Number(result.moved || ids.length)} درسونه انتقال شول.`);
           setBulkMoveLessonIds([]);
-          setBulkMoveTargetSection(''); setBulkMoveTargetFolder('');
+          setBulkMoveTargetSection(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
         } catch (error) { Alert.alert('انتقال ناکام شو', error?.message || 'سرور غوښتنه ونه منله.'); }
         finally { setBulkMoveBusy(false); }
       }}
     ]);
   }
 
+
+  async function submitBulkFolderAction() {
+    const visibleIds = new Set(getFolderItems().map(row => String(row.id)));
+    const ids = [...new Set(bulkMoveLessonIds.map(String).filter(id => visibleIds.has(id)))];
+    if (!ids.length) { Alert.alert('درسونه وټاکئ', 'په همدې فولډر کې لږ تر لږه یو درس انتخاب کړئ.'); return; }
+    if (bulkActionMode === 'delete' ? !hasPermission('deleteContent') : (!hasPermission('editContent') || (bulkActionMode === 'copy' && !hasPermission('createContent')))) { Alert.alert('اجازه نشته', 'د دې عملیاتو اجازه نه لرئ.'); return; }
+    if (bulkActionMode === 'move' && (!bulkMoveTargetSection || !bulkMoveTargetFolder)) { Alert.alert('موخه وټاکئ', 'علمي برخه او فولډر دواړه وټاکئ.'); return; }
+    const actionLabel = bulkActionMode === 'move' ? 'انتقال' : bulkActionMode === 'copy' ? 'کاپي' : 'حذف';
+    Alert.alert(`د ${actionLabel} تایید`, `${ids.length} درسونه به ${bulkActionMode === 'delete' ? 'د حذف شوو درسونو خوندي لېست ته' : `«${bulkMoveTargetSection} / ${bulkMoveTargetFolder}» ته`} ولېږدول شي. دوام ورکوئ؟`, [
+      { text: 'لغوه', style: 'cancel' },
+      { text: 'هو', style: bulkActionMode === 'delete' ? 'destructive' : 'default', onPress: async () => {
+        setBulkMoveBusy(true);
+        try {
+          const payload = bulkActionMode === 'move'
+            ? await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: '' })
+            : bulkActionMode === 'copy'
+              ? await adminRequest('copyPublishedLessons', { lessonIds: ids })
+              : await adminRequest('softDeletePublishedLessons', { lessonIds: ids });
+          if (payload?.queued) Alert.alert('غوښتنه ثبت شوه', `${ids.length} درسونه د ستر اډمین د منظورۍ په تمه دي.`);
+          else Alert.alert('بریالی شو', `${Number(payload?.moved ?? payload?.copied ?? payload?.deleted ?? ids.length)} درسونه ${actionLabel} شول.`);
+          setBulkMoveLessonIds([]); setBulkMoveTargetSection(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
+          await syncAllPublishedLessons(true);
+        } catch (error) { Alert.alert(`${actionLabel} ناکام شو`, error?.message || 'سرور غوښتنه ونه منله.'); }
+        finally { setBulkMoveBusy(false); }
+      }}
+    ]);
+  }
 
   function ActionCard({
     title,
@@ -8017,7 +8062,7 @@ export default function App() {
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={homeFolderCardStyle('shortcut_3', styles.homeShortcutCard)}
-                  onPress={() => setScreen('learningPath')}
+                  onPress={() => { setLearningPathSection(''); setLearningPathFolder(''); setScreen('learningPath'); }}
                   activeOpacity={0.82}
                 >
                   <Ionicons name={homeDesign.homeIcons?.shortcut_3 || "school-outline"} color={getHomeFolderDesign('shortcut_3').folderIconColor} size={getHomeFolderDesign('shortcut_3').iconSize} />
@@ -8592,25 +8637,25 @@ export default function App() {
             {(selectedFolderParent === 'اسماء او صفات'
               ? getAllahNames()
               : getOrderedSubFolders(selectedSection, selectedFolderParent)
-            ).map((child, index) => (
+            ).slice(0, subfolderVisibleLimit).map((child, index) => (
               <React.Fragment key={child}>
               <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }]}>
-                <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8, flex: 1 }}>
-                    <View style={{ width: 32, height: 32, borderRadius: 9, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={19} color="#14251B" /></View>
-                    <View style={{ paddingHorizontal: 9, paddingVertical: 3, borderRadius: 15, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 11, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
+                <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
+                  <Text numberOfLines={1} style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || '#FFF4D0', fontSize: Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
+                </TouchableOpacity>
+                <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
+                  <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingHorizontal: 3 }}>
+                    <View style={{ width: 28, height: 28, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={17} color="#14251B" /></View>
+                    <View style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 15, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
                   </TouchableOpacity>
-                  {(hasPermission('reorderFolders') || hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) ? <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 13 }}>
-                  {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
+                  {(hasPermission('reorderFolders') || hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders')) ? <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'flex-end', gap: 12 }}>
+                  {hasPermission('reorderFolders') && <><TouchableOpacity accessibilityLabel="فولډر پورته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity accessibilityLabel="فولډر ښکته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
                   {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
                   {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}`); setEditingFolderName(selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
                   {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
                   </View> : null}
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} style={{ paddingHorizontal: 5 }}><Text style={[styles.lessonArrow, { marginTop: 0, fontSize: 19 }]}>‹</Text></TouchableOpacity>
                 </View>
-                <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} style={{ paddingTop: 4, paddingBottom: 1 }}>
-                  <Text numberOfLines={1} style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || '#FFF4D0', fontSize: Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
-                </TouchableOpacity>
               </View>
               {hasPermission('renameFolders') && editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
                 <View style={styles.formCard}>
@@ -8621,6 +8666,7 @@ export default function App() {
               )}
               </React.Fragment>
             ))}
+            {(selectedFolderParent === 'اسماء او صفات' ? getAllahNames() : getOrderedSubFolders(selectedSection, selectedFolderParent)).length > subfolderVisibleLimit && <GoldButton secondary title={`نور فولډرونه وښایئ (${(selectedFolderParent === 'اسماء او صفات' ? getAllahNames() : getOrderedSubFolders(selectedSection, selectedFolderParent)).length - subfolderVisibleLimit} پاتې)`} onPress={() => setSubfolderVisibleLimit(limit => limit + 30)} />}
           </ScrollView>
         )}
 
@@ -8768,7 +8814,7 @@ export default function App() {
               subtitle={selectedFolderParent ? `${localizeAcademicName(selectedSection, settings.language)} · ${localizeAcademicName(selectedFolderParent, settings.language)}` : localizeAcademicName(selectedSection, settings.language)}
               onBack={goBack}
             />
-            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې فولډر ټول درسونه ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(getFolderItems(), `${selectedSection}-${selectedFolder}`)} />
+            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې فولډر ټول درسونه ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(visibleFolderItems, `${selectedSection}-${selectedFolder}`)} />
 
             <GoldButton title={selectedFolderParent ? '▣ د دې فرعي فولډر عمومي مواد' : '▣ د دې اصلي فولډر عمومي مواد'} secondary onPress={openGeneralMaterials} />
 
@@ -8809,32 +8855,22 @@ export default function App() {
                   </TouchableOpacity>
                 ))}
                 {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && item.resourceType === 'arabicAcademicBook').length === 0 && <Text style={styles.emptyText}>تر اوسه کتاب نه دی جوړ شوی.</Text>}
-                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
-                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}<Text style={styles.lessonArrow}>‹</Text></View>)}
+                {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
+                {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook' && !item.bookId).map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}<Text style={styles.lessonArrow}>‹</Text></View>)}
               </>
             ) : (
               <>
                 {hasPermission('createContent') && <GoldButton title="＋ نوی درس اضافه کړئ" onPress={openAddLesson} />}
-                {hasPermission('editContent') && globalItems.some(item => item && !item.isGeneralMaterial && item.resourceType !== 'arabicAcademicBook' && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly) && <View style={styles.formCard}>
-                  <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د څو درسونو ډله‌ییز انتقال</Text>
-                  <Text style={styles.smallMuted}>له هرې علمي برخې څخه درسونه دلته ولټوئ او په یو ځل یې وټاکئ. د ستر اډمین له منظورۍ مخکې به هېڅ درس له اوسني ځایه نه خوځېږي.</Text>
-                  <TextInput value={bulkMoveSearch} onChangeText={setBulkMoveSearch} placeholder="د پخواني درس، عالم یا علمي برخې نوم ولټوئ..." placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { color: settings.textColor, marginTop: 8, textAlign: 'right' }]} />
-                  <View style={{ maxHeight: 230, marginTop: 5 }}><ScrollView nestedScrollEnabled keyboardShouldPersistTaps="always">
-                    {globalItems.filter(row => row && !row.isGeneralMaterial && row.resourceType !== 'arabicAcademicBook' && row.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && `${row.title || ''} ${row.scholar || ''} ${row.section || ''} ${row.folder || ''}`.toLocaleLowerCase().includes(bulkMoveSearch.trim().toLocaleLowerCase())).slice(0, 80).map(row => <TouchableOpacity key={`bulk-global-${row.id}`} onPress={() => setBulkMoveLessonIds(old => old.includes(String(row.id)) ? old.filter(id => id !== String(row.id)) : [...old, String(row.id)])} style={{ flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 7, borderBottomWidth: 1, borderColor: COLORS.border }}><Ionicons name={bulkMoveLessonIds.includes(String(row.id)) ? 'checkbox' : 'square-outline'} size={20} color={bulkMoveLessonIds.includes(String(row.id)) ? COLORS.gold : COLORS.muted} /><View style={{ flex: 1, marginRight: 8 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: '700' }}>{row.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{row.scholar || ''} · {row.section || ''} · {row.folder || ''}</Text></View></TouchableOpacity>)}
-                  </ScrollView></View>
-                  <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, marginVertical: 8 }}>
-                    <TouchableOpacity onPress={() => setBulkMoveLessonIds(globalItems.filter(row => row && !row.isGeneralMaterial && row.resourceType !== 'arabicAcademicBook' && row.cloudReviewStatus === 'approved' && !row.isPrivate && !row.isPremium && !row.premiumOnly && `${row.title || ''} ${row.scholar || ''} ${row.section || ''} ${row.folder || ''}`.toLocaleLowerCase().includes(bulkMoveSearch.trim().toLocaleLowerCase())).slice(0, 80).map(row => String(row.id)))} style={{ padding: 8, borderRadius: 8, backgroundColor: COLORS.card2 }}><Text style={{ color: COLORS.goldLight }}>ټول وټاکئ</Text></TouchableOpacity>
-                    <TouchableOpacity onPress={() => setBulkMoveLessonIds([])} style={{ padding: 8, borderRadius: 8, backgroundColor: COLORS.card2 }}><Text style={{ color: COLORS.goldLight }}>ټول لغوه</Text></TouchableOpacity>
-                    <Text style={[styles.smallMuted, { alignSelf: 'center' }]}>ټاکل شوي: {bulkMoveLessonIds.length}</Text>
+                {(hasPermission('editContent') || hasPermission('deleteContent')) && visibleFolderItems.some(item => item.resourceType !== 'arabicAcademicBook' && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly) && (
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', marginVertical: 7, padding: 9, borderRadius: 10, backgroundColor: COLORS.card2 }}>
+                    <Text style={{ color: COLORS.goldLight, fontWeight: '800' }}>ټاکل شوي: {bulkMoveLessonIds.filter(id => visibleFolderItems.some(row => String(row.id) === String(id))).length}</Text>
+                    <View style={{ flexDirection: 'row-reverse', gap: 7 }}>
+                      <TouchableOpacity onPress={() => { setBulkMoveLessonIds([]); setShowBulkActionModal(false); }} style={{ padding: 8 }}><Text style={{ color: COLORS.muted }}>پاکول</Text></TouchableOpacity>
+                      <TouchableOpacity onPress={() => { if (!hasPermission('editContent')) setBulkActionMode('delete'); setShowBulkActionModal(true); }} style={{ paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8, backgroundColor: COLORS.gold }}><Text style={{ color: COLORS.background, fontWeight: '900' }}>د ټاکلو درسونو اداره</Text></TouchableOpacity>
+                    </View>
                   </View>
-                  <Text style={[styles.smallMuted, { marginBottom: 5 }]}>د انتقال موخه – علمي برخه</Text>
-                  <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
-                    {SECTIONS.map(section => <TouchableOpacity key={`bulk-sec-${section}`} onPress={() => { setBulkMoveTargetSection(section); setBulkMoveTargetFolder(''); }} style={{ padding: 7, borderRadius: 8, borderWidth: 1, borderColor: bulkMoveTargetSection === section ? COLORS.gold : COLORS.border, backgroundColor: bulkMoveTargetSection === section ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{localizeAcademicName(section, settings.language)}</Text></TouchableOpacity>)}
-                  </View>
-                  {!!bulkMoveTargetSection && <><Text style={[styles.smallMuted, { marginTop: 9, marginBottom: 5 }]}>د انتقال موخه – فولډر</Text><View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>{getSectionFolders(bulkMoveTargetSection).map(folder => <TouchableOpacity key={`bulk-folder-${folder.name}`} onPress={() => setBulkMoveTargetFolder(folder.name)} style={{ padding: 7, borderRadius: 8, borderWidth: 1, borderColor: bulkMoveTargetFolder === folder.name ? COLORS.gold : COLORS.border, backgroundColor: bulkMoveTargetFolder === folder.name ? COLORS.card2 : COLORS.card }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{localizeAcademicName(folder.name, settings.language)}</Text></TouchableOpacity>)}</View></>}
-                  <GoldButton title={bulkMoveBusy ? 'غوښتنه لېږل کېږي...' : `ټاکل شوي ${bulkMoveLessonIds.length} درسونه انتقال کړئ`} onPress={submitBulkLessonMove} />
-                </View>}
-                {getFolderItems().filter(item => item.resourceType !== 'arabicAcademicBook').map((item, index) => (
+                )}
+                {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').slice(0, folderLessonVisibleLimit).map((item, index) => (
 
               <View
                 key={item.id}
@@ -8860,14 +8896,48 @@ export default function App() {
                 </TouchableOpacity>
 
                 {(hasPermission('editContent') || hasPermission('deleteContent')) && <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  {hasPermission('editContent') && <TouchableOpacity onPress={() => setBulkMoveLessonIds(old => old.includes(String(item.id)) ? old.filter(id => id !== String(item.id)) : [...old, String(item.id)])} accessibilityLabel="د ډله‌ییز انتقال لپاره انتخاب"><Ionicons name={bulkMoveLessonIds.includes(String(item.id)) ? 'checkbox' : 'square-outline'} size={21} color={bulkMoveLessonIds.includes(String(item.id)) ? COLORS.gold : COLORS.muted} /></TouchableOpacity>}
+                  {(hasPermission('editContent') || hasPermission('deleteContent')) && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly && <TouchableOpacity onPress={() => setBulkMoveLessonIds(old => old.includes(String(item.id)) ? old.filter(id => id !== String(item.id)) : [...old, String(item.id)])} accessibilityLabel="د ډله‌ییز عملیاتو لپاره انتخاب"><Ionicons name={bulkMoveLessonIds.includes(String(item.id)) ? 'checkbox' : 'square-outline'} size={21} color={bulkMoveLessonIds.includes(String(item.id)) ? COLORS.gold : COLORS.muted} /></TouchableOpacity>}
                   {hasPermission('editContent') && <><TouchableOpacity onPress={() => moveGlobalLesson(item, -1)} accessibilityLabel="درس پورته کړه"><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveGlobalLesson(item, 1)} accessibilityLabel="درس ښکته کړه"><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity><TouchableOpacity onPress={() => openEditGlobalItem(item)}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity></>}
                   {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
                 </View>}
               </View>
                 ))}
+                {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length > folderLessonVisibleLimit && <GoldButton secondary title={`نور درسونه وښایئ (${visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length - folderLessonVisibleLimit} پاتې)`} onPress={() => setFolderLessonVisibleLimit(limit => limit + 50)} />}
               </>
             )}
+            <Modal visible={showBulkActionModal} transparent animationType="fade" onRequestClose={() => setShowBulkActionModal(false)}>
+              <View style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 18 }}>
+                <View style={{ backgroundColor: COLORS.background2, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 16, padding: 14, maxHeight: '82%' }}>
+                  <Text style={{ color: COLORS.goldLight, fontSize: 18, fontWeight: '900', textAlign: 'center' }}>د فولډر د درسونو ډله‌ییز مدیریت</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'center', marginVertical: 7 }]}>یوازې د همدې فولډر انتخاب شوي درسونه: {bulkMoveLessonIds.filter(id => visibleFolderItems.some(row => String(row.id) === String(id))).length}</Text>
+                  <View style={{ flexDirection: 'row-reverse', gap: 6, marginBottom: 9 }}>
+                    {hasPermission('editContent') && <TouchableOpacity onPress={() => setBulkActionMode('move')} style={{ flex: 1, padding: 9, borderRadius: 8, backgroundColor: bulkActionMode === 'move' ? COLORS.gold : COLORS.card }}><Text style={{ color: bulkActionMode === 'move' ? COLORS.background : COLORS.white, textAlign: 'center', fontWeight: '800' }}>انتقال</Text></TouchableOpacity>}
+                    {hasPermission('editContent') && hasPermission('createContent') && <TouchableOpacity onPress={() => setBulkActionMode('copy')} style={{ flex: 1, padding: 9, borderRadius: 8, backgroundColor: bulkActionMode === 'copy' ? COLORS.gold : COLORS.card }}><Text style={{ color: bulkActionMode === 'copy' ? COLORS.background : COLORS.white, textAlign: 'center', fontWeight: '800' }}>کاپي</Text></TouchableOpacity>}
+                    {hasPermission('deleteContent') && <TouchableOpacity onPress={() => setBulkActionMode('delete')} style={{ flex: 1, padding: 9, borderRadius: 8, backgroundColor: bulkActionMode === 'delete' ? COLORS.red : COLORS.card }}><Text style={{ color: COLORS.white, textAlign: 'center', fontWeight: '800' }}>حذف</Text></TouchableOpacity>}
+                  </View>
+                  <ScrollView style={{ maxHeight: 180 }} nestedScrollEnabled>
+                    {visibleFolderItems.filter(row => bulkMoveLessonIds.includes(String(row.id))).map(row => <Text key={`bulk-selected-${row.id}`} style={{ color: COLORS.white, textAlign: 'right', paddingVertical: 4 }}>• {row.title || 'بې نومه درس'}</Text>)}
+                  </ScrollView>
+                  {bulkActionMode === 'move' ? <>
+                    <Text style={[styles.smallMuted, { marginTop: 8, marginBottom: 5 }]}>موخه – علمي برخه</Text>
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row-reverse', gap: 6, paddingVertical: 3 }}>
+                      {SECTIONS.map(section => <TouchableOpacity key={`bulk-sec-modal-${section}`} onPress={() => { setBulkMoveTargetSection(section); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); }} style={{ padding: 8, borderRadius: 8, backgroundColor: bulkMoveTargetSection === section ? COLORS.gold : COLORS.card, borderWidth: 1, borderColor: COLORS.border }}><Text style={{ color: bulkMoveTargetSection === section ? COLORS.background : COLORS.white, fontSize: 11 }}>{localizeAcademicName(section, settings.language)}</Text></TouchableOpacity>)}
+                    </ScrollView>
+                    {!!bulkMoveTargetSection && <>
+                      <Text style={[styles.smallMuted, { marginTop: 7, marginBottom: 4 }]}>موخه – فولډر</Text>
+                      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row-reverse', gap: 6, paddingVertical: 3 }}>
+                        {getSectionFolders(bulkMoveTargetSection).map(folder => <TouchableOpacity key={`bulk-folder-modal-${folder.name}`} onPress={() => { setBulkMoveTargetFolder(folder.name); setBulkMoveTargetFolderParent(''); }} style={{ padding: 8, borderRadius: 8, backgroundColor: bulkMoveTargetFolder === folder.name && !bulkMoveTargetFolderParent ? COLORS.gold : COLORS.card, borderWidth: 1, borderColor: COLORS.border }}><Text style={{ color: bulkMoveTargetFolder === folder.name && !bulkMoveTargetFolderParent ? COLORS.background : COLORS.white, fontSize: 11 }}>{localizeAcademicName(folder.name, settings.language)}</Text></TouchableOpacity>)}
+                      </ScrollView>
+                      {!!bulkMoveTargetFolder && (getSectionFolders(bulkMoveTargetSection).find(folder => folder.name === (bulkMoveTargetFolderParent || bulkMoveTargetFolder))?.children || []).length > 0 && <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row-reverse', gap: 6, paddingVertical: 3 }}>
+                        {(getSectionFolders(bulkMoveTargetSection).find(folder => folder.name === (bulkMoveTargetFolderParent || bulkMoveTargetFolder))?.children || []).map(child => <TouchableOpacity key={`bulk-child-modal-${child}`} onPress={() => { setBulkMoveTargetFolderParent(bulkMoveTargetFolderParent || bulkMoveTargetFolder); setBulkMoveTargetFolder(child); }} style={{ padding: 8, borderRadius: 8, backgroundColor: bulkMoveTargetFolderParent && bulkMoveTargetFolder === child ? COLORS.gold : COLORS.card, borderWidth: 1, borderColor: COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{localizeAcademicName(child, settings.language)}</Text></TouchableOpacity>)}
+                      </ScrollView>}
+                    </>}
+                  </> : bulkActionMode === 'copy' ? <Text style={[styles.smallMuted, { textAlign: 'right', marginVertical: 9 }]}>د هر ټاکل شوي درس یوه کاپي به په همدې فولډر کې جوړه شي؛ اصلي درس او رسنیز فایلونه به خوندي پاتې شي.</Text> : <Text style={[styles.smallMuted, { textAlign: 'right', marginVertical: 9 }]}>درسونه به د حذف شوو درسونو خوندي لېست ته ولېږدول شي؛ اصلي رسنیز فایلونه به نه ړنګېږي.</Text>}
+                  <TouchableOpacity disabled={bulkMoveBusy} onPress={submitBulkFolderAction} style={{ marginTop: 10, padding: 12, borderRadius: 9, backgroundColor: COLORS.gold, opacity: bulkMoveBusy ? 0.6 : 1 }}><Text style={{ color: COLORS.background, textAlign: 'center', fontWeight: '900' }}>{bulkMoveBusy ? 'غوښتنه روانه ده...' : 'غوښتنه ثبت کړه'}</Text></TouchableOpacity>
+                  <TouchableOpacity onPress={() => setShowBulkActionModal(false)} style={{ padding: 10, marginTop: 4 }}><Text style={{ color: COLORS.muted, textAlign: 'center' }}>بېرته</Text></TouchableOpacity>
+                </View>
+              </View>
+            </Modal>
           </ScrollView>
         )}
 
@@ -10967,7 +11037,9 @@ export default function App() {
           <FormalLearning
             user={cloudflareUser}
             role={cloudflareRole}
-            onBack={() => setScreen('learningPath')}
+            canUploadCourses={hasPermission('courseUpload')}
+            canUploadPremiumCourses={hasPermission('premiumCourseUpload') && hasPermission('upload')}
+            onBack={() => { setLearningPathSection(''); setLearningPathFolder(''); setScreen('learningPath'); }}
             onSettings={() => setScreen('settings')}
             onOpenLesson={item => openItem(item)}
           />
