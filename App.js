@@ -169,7 +169,7 @@ const SECTION_FOLDER_TREE = {
     { name: 'نور پخواني مواد' }
   ],
   'حدیث او علوم الحدیث': [
-    { name: 'کتب الحدیث', children: ['کتب تسعه', 'مشکاة المصابيح', 'نور حدیثي کتابونه'] },
+    { name: 'کتب الحدیث', children: ['ټول حدیثي کتابونه', 'نور حدیثي کتابونه'] },
     { name: 'علوم الحدیث', children: ['مصطلح الحدیث', 'علم الرجال', 'جرح او تعدیل', 'تخریج الحدیث', 'علل الحدیث', 'مختلف الحدیث', 'غریب الحدیث', 'شرح الحدیث'] },
     { name: 'نور پخواني مواد' }
   ],
@@ -617,7 +617,7 @@ export default function App() {
   const [selectedFolder, setSelectedFolder] = useState('');
   const [selectedFolderParent, setSelectedFolderParent] = useState('');
   const [folderLessonVisibleLimit, setFolderLessonVisibleLimit] = useState(50);
-  const [subfolderVisibleLimit, setSubfolderVisibleLimit] = useState(30);
+  const [subfolderVisibleLimit, setSubfolderVisibleLimit] = useState(100);
   const [selectedItem, setSelectedItem] = useState(null);
   const [editingGlobalItemId, setEditingGlobalItemId] = useState('');
   const [fileNameEdit, setFileNameEdit] = useState(null);
@@ -671,6 +671,8 @@ export default function App() {
   const [selectedSittaBook, setSelectedSittaBook] = useState(null);
   const [sittaCollection, setSittaCollection] = useState('kutubTisah');
   const [selectedSittaKitab, setSelectedSittaKitab] = useState('');
+  const [editingSittaKitabOriginal, setEditingSittaKitabOriginal] = useState('');
+  const [editingSittaKitabName, setEditingSittaKitabName] = useState('');
   const [selectedSittaBab, setSelectedSittaBab] = useState(null);
   const [sittaBabName, setSittaBabName] = useState('');
   const [sittaHadithNumber, setSittaHadithNumber] = useState('');
@@ -3392,12 +3394,86 @@ export default function App() {
     return { sectionId, sectionName: section, folderId: root?.id || `sch-${encodeURIComponent(scholar)}-sec-${Math.max(0, SECTIONS.indexOf(section))}-folder-${encodeURIComponent(folder || '')}`, folderName: folder || '', childId: childRow?.id || (child ? `sch-${encodeURIComponent(scholar)}-sec-${Math.max(0, SECTIONS.indexOf(section))}-child-${encodeURIComponent(folder || '')}-${encodeURIComponent(child)}` : ''), childName: child || '' };
   }
 
+  function getSittaBookAdminRecord(bookId) {
+    return customSittaBooks.find(row => row.id === bookId) || {};
+  }
+
+  function getSittaBooksForCollection(collection = sittaCollection) {
+    const builtins = collection === 'mishkat' ? [MISHKAT_BOOK]
+      : collection === 'kutubTisah' ? SIHAH_SITTA
+      : collection === 'all' ? [...SIHAH_SITTA, MISHKAT_BOOK] : [];
+    const systemRows = builtins.map(book => {
+      const override = getSittaBookAdminRecord(book.id);
+      return { ...book, ...override, id: book.id, systemBook: true, custom: false, collection: book.id === 'mishkat' ? 'mishkat' : 'kutubTisah' };
+    }).filter(book => !book.hidden);
+    const customRows = customSittaBooks.filter(book => !book.systemBookOverride && !book.hidden && (
+      collection === 'all' || (collection === 'mishkat' ? book.collection === 'mishkat' : book.collection !== 'mishkat')
+    ));
+    return [...systemRows, ...customRows];
+  }
+
+  async function saveSittaBookAdminRecord(bookId, patch) {
+    const existing = getSittaBookAdminRecord(bookId);
+    const isBuiltIn = SIHAH_SITTA.some(row => row.id === bookId) || MISHKAT_BOOK.id === bookId || !!existing.systemBookOverride;
+    const nextRecord = { ...existing, id: bookId, ...(isBuiltIn ? { systemBookOverride: true, custom: false } : { custom: true }), ...patch };
+    const updated = [...customSittaBooks.filter(row => row.id !== bookId), nextRecord];
+    setCustomSittaBooks(updated);
+    await saveData(STORAGE.customSittaBooks, updated);
+    return updated;
+  }
+
+  async function deleteSittaBook(book) {
+    if (book?.systemBook) {
+      if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د اصلي حدیثي کتابونو پټول یوازې ستر اډمین کولای شي.'); return; }
+      Alert.alert('د حدیثي کتاب پټول', `«${book.name}» له ګډ لېست څخه پټ شي؟ د کتاب بابونه، حدیثونه او فایلونه به نه حذف کېږي.`, [
+        { text: 'نه', style: 'cancel' },
+        { text: 'هو، پټ یې کړه', style: 'destructive', onPress: () => saveSittaBookAdminRecord(book.id, { hidden: true }) }
+      ]);
+      return;
+    }
+    if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د حدیثي کتاب حذف یا پټول یوازې ستر اډمین کولای شي.'); return; }
+    Alert.alert('د حدیثي کتاب پټول', `«${book.name}» له لېسته پټ شي؟ د کتاب اصلي معلومات او رسنۍ به خوندي پاتې شي.`, [
+      { text: 'نه', style: 'cancel' },
+      { text: 'هو، پټ یې کړه', style: 'destructive', onPress: async () => {
+        const updated = customSittaBooks.map(row => row.id === book.id ? { ...row, hidden: true } : row);
+        setCustomSittaBooks(updated); await saveData(STORAGE.customSittaBooks, updated);
+      } }
+    ]);
+  }
+
+  function getSittaKitabDisplayName(book, storageTitle) {
+    const override = getSittaBookAdminRecord(book?.id);
+    return override.kitabNames?.[storageTitle] || storageTitle;
+  }
+
+  async function renameSittaKitab(book, oldTitle, newTitle) {
+    if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د حدیثي کتابونو د داخلي فولډرونو نوم بدلول یوازې ستر اډمین کولای شي.'); return; }
+    const name = String(newTitle || '').trim();
+    if (!name) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
+    const currentTitles = getSittaKitabTitles(book).map(title => getSittaKitabDisplayName(book, title));
+    if (currentTitles.some(title => title === name && title !== getSittaKitabDisplayName(book, oldTitle))) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
+    const override = getSittaBookAdminRecord(book.id);
+    await saveSittaBookAdminRecord(book.id, { kitabNames: { ...(override.kitabNames || {}), [oldTitle]: name } });
+    setEditingSittaKitabOriginal(''); setEditingSittaKitabName('');
+  }
+
+  async function hideSittaKitab(book, storageTitle) {
+    if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د داخلي فولډر پټول یوازې ستر اډمین کولای شي.'); return; }
+    Alert.alert('د کتاب داخلي فولډر پټول', `«${getSittaKitabDisplayName(book, storageTitle)}» له لېسته پټ شي؟ د دې فولډر حدیثونه او فایلونه به خوندي پاتې شي.`, [
+      { text: 'نه', style: 'cancel' },
+      { text: 'هو، پټ یې کړه', style: 'destructive', onPress: async () => {
+        const override = getSittaBookAdminRecord(book.id);
+        await saveSittaBookAdminRecord(book.id, { hiddenKitabs: [...new Set([...(override.hiddenKitabs || []), storageTitle])] });
+      } }
+    ]);
+  }
+
   async function addCustomSittaBook() {
     if (!requireCloudflarePermission('createContent', 'د نوي حدیثي کتاب د جوړولو اجازه نه لرئ.')) return;
     const name = newSittaBookName.trim();
     if (!name) { Alert.alert('خبرتیا', 'د حدیثي کتاب نوم ولیکئ.'); return; }
     const kitabs = newSittaBookKitabs.split(/[\n،,;]+/).map(x => x.trim()).filter(Boolean);
-    const book = { id: `custom-hadith-${Date.now()}`, name, author: newSittaBookAuthor.trim() || 'مؤلف نه دی ثبت شوی', collection: sittaCollection, custom: true, kitabs };
+    const book = { id: `custom-hadith-${Date.now()}`, name, author: newSittaBookAuthor.trim() || 'مؤلف نه دی ثبت شوی', collection: sittaCollection === 'all' ? 'general' : sittaCollection, custom: true, kitabs };
     const updated = [book, ...customSittaBooks];
     setCustomSittaBooks(updated);
     await saveData(STORAGE.customSittaBooks, updated);
@@ -3406,10 +3482,10 @@ export default function App() {
   }
 
   async function copySittaBook(book) {
-    if (!requireCloudflarePermission('createContent', 'د حدیثي کتاب د کاپي کولو اجازه نه لرئ.')) return;
+    if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د اصلي حدیثي کتابونو کاپي کول یوازې ستر اډمین کولای شي.'); return; }
     if (!book?.id) return;
     const copyId = `custom-hadith-copy-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const siblings = [...SIHAH_SITTA, MISHKAT_BOOK, ...customSittaBooks].filter(row => row.collection === book.collection).map(row => row.name);
+    const siblings = getSittaBooksForCollection(book.collection === 'mishkat' ? 'mishkat' : 'kutubTisah').map(row => row.name);
     const copiedBook = { ...JSON.parse(JSON.stringify(book)), id: copyId, name: makeCopyName(book.name, siblings), custom: true, collection: book.collection, kitabs: [...getSittaKitabTitles(book)] };
     const dataCopy = JSON.parse(JSON.stringify(sittaData?.[book.id] || {}));
     const reIdMedia = record => {
@@ -3438,19 +3514,28 @@ export default function App() {
   }
 
   async function saveSittaBookRename(book) {
-    if (!requireCloudflarePermission('editContent', 'د حدیثي کتاب د نوم بدلولو اجازه نه لرئ.')) return;
     const newName = editingSittaBookName.trim();
     if (!newName) { Alert.alert('خبرتیا', 'نوی نوم ولیکئ.'); return; }
-    if (customSittaBooks.some(row => row.id !== book.id && row.name === newName && row.collection === book.collection)) { Alert.alert('خبرتیا', 'دا نوم په همدې ټولګه کې له مخکې شته.'); return; }
-    const updated = customSittaBooks.map(row => row.id === book.id ? { ...row, name: newName } : row);
-    setCustomSittaBooks(updated); await saveData(STORAGE.customSittaBooks, updated);
+    if (book.systemBook) {
+      if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د اصلي حدیثي کتاب نوم یوازې ستر اډمین بدلولای شي.'); return; }
+      const siblings = getSittaBooksForCollection(sittaCollection).filter(row => row.id !== book.id);
+      if (siblings.some(row => row.name === newName)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
+      await saveSittaBookAdminRecord(book.id, { name: newName });
+    } else {
+      if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'د حدیثي کتاب نوم یوازې ستر اډمین بدلولای شي.'); return; }
+      if (customSittaBooks.some(row => row.id !== book.id && row.name === newName && row.collection === book.collection)) { Alert.alert('خبرتیا', 'دا نوم په همدې ټولګه کې له مخکې شته.'); return; }
+      const updated = customSittaBooks.map(row => row.id === book.id ? { ...row, name: newName } : row);
+      setCustomSittaBooks(updated); await saveData(STORAGE.customSittaBooks, updated);
+    }
     setEditingSittaBookId(''); setEditingSittaBookName('');
   }
 
   function getSittaKitabTitles(book) {
     if (!book) return [];
-    if (book.custom) return Array.isArray(book.kitabs) ? book.kitabs : [];
-    return book.id === 'mishkat' ? MISHKAT_KITAB_TITLES : (SIHAH_SITTA_KITAB_TITLES[book.id] || []);
+    const titles = book.custom ? (Array.isArray(book.kitabs) ? book.kitabs : [])
+      : (book.id === 'mishkat' ? MISHKAT_KITAB_TITLES : (SIHAH_SITTA_KITAB_TITLES[book.id] || []));
+    const hidden = getSittaBookAdminRecord(book.id).hiddenKitabs || [];
+    return titles.filter(title => !hidden.includes(title));
   }
 
   async function addGlobalItem() {
@@ -6690,6 +6775,18 @@ export default function App() {
     for (const row of saved) {
       if (savedByName.has(row.name) && !deleted.roots.has(row.name)) merged.push(row);
     }
+    // د حدیثي کتابونو پخوانۍ درې جلا کټګورۍ په یوه ګډ کتابتون کې ښیو؛
+    // د پخوانیو فولډرونو او sittaData اصلي ثبتونه نه حذفېږي.
+    if (canonical === canonicalSection('حدیث او علوم الحدیث')) {
+      const hadithRoot = merged.find(row => row.name === 'کتب الحدیث');
+      if (hadithRoot) {
+        const legacy = new Set(['کتب تسعه', 'مشکاة المصابيح', 'مشكاة المصابيح']);
+        const children = (hadithRoot.children || []).filter(name => !legacy.has(getFolderNameValue(name)));
+        if (!children.includes('ټول حدیثي کتابونه')) children.unshift('ټول حدیثي کتابونه');
+        if (!children.includes('نور حدیثي کتابونه')) children.push('نور حدیثي کتابونه');
+        hadithRoot.children = children;
+      }
+    }
     return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
   }
 
@@ -7028,7 +7125,7 @@ export default function App() {
     return globalItems.filter(item => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
       const itemFolder = getFolderNameValue(item.folder);
-      const itemParent = getFolderNameValue(item.folderParent);
+      const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName || itemParent === folderName);
       const rootWithChildrenMatch = childNames.length > 0 && (
         (itemFolder === folderName && (!itemParent || itemParent === folderName)) ||
@@ -7224,10 +7321,22 @@ export default function App() {
   }
 
   function getOrderedSubFolders(section, parent) {
-    const base = getFolderNameValue(parent) === 'اسماء او صفات'
+    const parentName = getFolderNameValue(parent);
+    const configured = parentName === 'اسماء او صفات'
       ? getAllahNames()
-      : (getSectionFolders(section).find(row => getFolderNameValue(row.name) === getFolderNameValue(parent))?.children || []).map(getFolderNameValue).filter(Boolean);
-    const key = `${canonicalSection(section)}::${parent}`;
+      : (getSectionFolders(section).find(row => getFolderNameValue(row.name) === parentName)?.children || []).map(getFolderNameValue).filter(Boolean);
+    // زاړه ثبتونه کله ناکله د folderAdmin په children کې نه وي؛ له درسونو څخه یې هم راوباسو
+    // څو د قرآن د لفظي ژباړې ۳۰ پخواني فولډرونه او نور میراثي فولډرونه ورک نه شي.
+    const inferred = globalItems
+      .filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(section))
+      .filter(item => {
+        const storedParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+        return storedParent === parentName;
+      })
+      .map(item => getFolderNameValue(item.folder))
+      .filter(name => name && name !== parentName);
+    const base = [...new Set([...configured, ...inferred])];
+    const key = `${canonicalSection(section)}::${parentName}`;
     const order = folderAdmin.sectionOrder?.[key];
     if (!order?.length) return base;
     return [...base].sort((a, b) => {
@@ -7518,7 +7627,7 @@ export default function App() {
     // زاړه درسونه کله ناکله folderParent نه لري؛ که د فرعي فولډر نوم یوازې د یوه اصلي فولډر لاندې وي، هماغه ته یې وتړو.
     const sameFolder = item => {
       if (!sameSection(item) || getFolderNameValue(item.folder) !== folderName) return false;
-      const itemParent = getFolderNameValue(item.folderParent);
+      const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       if (!parentName) return !itemParent;
       return itemParent === parentName || (!itemParent && childParents.length === 1 && childParents[0] === parentName);
     };
@@ -7592,7 +7701,7 @@ export default function App() {
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
       const itemFolder = getFolderNameValue(item.folder);
-      const itemParent = getFolderNameValue(item.folderParent);
+      const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
       const directMatch = acceptedFolderNames.includes(itemFolder) &&
         (selectedParent ? (itemParent === selectedParent || (!itemParent && matchingParents.length === 1 && matchingParents[0] === selectedParent)) : (!itemParent || itemParent === selectedName));
@@ -8286,12 +8395,18 @@ export default function App() {
                   const scholarChildNames = getOrderedSubFolders(section, rootFolderName).map(getFolderNameValue);
                   const childCount = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && (getFolderNameValue(item.folderParent) === rootFolderName || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder))))).length;
                   return <View key={folderKey}>
-                    <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ marginRight: 14, marginTop: 7, paddingVertical: 12, paddingHorizontal: 13, minHeight: 56, borderRadius: 13, borderWidth: 1.3, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30', flexDirection: 'row-reverse', alignItems: 'center' }}>
-                      <Ionicons name="folder-open-outline" size={23} color={COLORS.gold} />
-                      <Text style={{ color: homeDesign.subFolderTextColor || COLORS.goldLight, flex: 1, textAlign: 'right', marginRight: 9, fontSize: 17, fontWeight: '800' }}>{localizeAcademicName(folder.name, settings.language)}</Text>
-                      <View style={{ backgroundColor: '#31533F', borderRadius: 16, borderWidth: 1, borderColor: '#6E8C6F', paddingHorizontal: 10, paddingVertical: 4 }}><Text style={{ color: '#FFF0B4', fontSize: 13, fontWeight: '800' }}>{subCount + childCount}</Text></View>
-                      <Text style={{ color: COLORS.gold, marginRight: 8, fontSize: 20 }}>{isFolderOpen ? '⌄' : '‹'}</Text>
-                    </TouchableOpacity>
+                    <View style={{ marginRight: 14, marginTop: 7, paddingVertical: 7, paddingHorizontal: 12, minHeight: 54, borderRadius: 12, borderWidth: 1.2, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30' }}>
+                      <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 5 }}>
+                        <Text numberOfLines={1} style={{ color: homeDesign.subFolderTextColor || COLORS.goldLight, width: '100%', textAlign: 'center', fontSize: 16, fontWeight: '800' }}>{localizeAcademicName(folder.name, settings.language)}</Text>
+                      </TouchableOpacity>
+                      <View style={{ borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
+                          <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
+                          <View style={{ backgroundColor: '#31533F', borderRadius: 16, borderWidth: 1, borderColor: '#6E8C6F', paddingHorizontal: 9, paddingVertical: 3 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{subCount + childCount}</Text></View>
+                        </TouchableOpacity>
+                        <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))}><Text style={{ color: COLORS.gold, fontSize: 19 }}>{isFolderOpen ? '⌄' : '‹'}</Text></TouchableOpacity>
+                      </View>
+                    </View>
                     {isFolderOpen ? <>
                       {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ marginRight: 30, marginTop: 5, marginBottom: 3, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'flex-start', gap: 14 }}>
                         <TouchableOpacity onPress={() => moveAdminFolder(orderedSection, folderIndex, -1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↑ اصلي فولډر مخکې</Text></TouchableOpacity>
@@ -8567,25 +8682,27 @@ export default function App() {
               const hasChildren = Array.isArray(folder.children) && folder.children.length > 0;
               return (
                 <React.Fragment key={folder.name}>
-                <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch' }]}>
-                  <TouchableOpacity style={{ flexDirection: 'column', alignItems: 'center', width: '100%', paddingBottom: 8 }} onPress={() => {
-                    if (hasChildren) { setSelectedFolderParent(folder.name); setScreen('sectionSubFolders'); }
+                <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 8, paddingHorizontal: 12, minHeight: 62 }]}>
+                  <TouchableOpacity style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 5 }} onPress={() => {
+                    if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(100); setScreen('sectionSubFolders'); }
                     else openFolder(folder.name);
                   }}>
-                    <Ionicons name={hasChildren ? 'folder-open-outline' : ['book-outline','school-outline','library-outline','albums-outline','document-text-outline','bookmark-outline'][index % 6]} size={22} color={COLORS.gold} style={{ marginBottom: 5 }} />
-                    <View style={{ width: '100%', minWidth: 0, alignItems: 'center' }}>
-                      <Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'center', width: '100%' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
-                      <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
-                    </View>
+                    <Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
+                    <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
                   </TouchableOpacity>
-                  {hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders') ? <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 12, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 8 }}>
-                    {hasPermission('manageLibrary') && <TouchableOpacity onPress={() => { setSelectedFolder(folder.name); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }}><Ionicons name="library-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                    {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
-                    {hasPermission('manageFolders') && <><TouchableOpacity onPress={() => { setSelectedFolderParent(folder.name); setScreen('sectionSubFolders'); }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity></>}
-                    {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`root:${folder.name}`); setEditingFolderName(folder.name); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                    {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
-                  </View> : null}
-                  <Text style={styles.lessonArrow}>‹</Text>
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 28 }}>
+                    <TouchableOpacity onPress={() => { if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(100); setScreen('sectionSubFolders'); } else openFolder(folder.name); }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name={hasChildren ? 'folder-open-outline' : ['book-outline','school-outline','library-outline','albums-outline','document-text-outline','bookmark-outline'][index % 6]} size={19} color={COLORS.gold} />
+                      <Text style={styles.lessonArrow}>‹</Text>
+                    </TouchableOpacity>
+                    {hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders') || hasPermission('manageLibrary') ? <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 13 }}>
+                      {hasPermission('manageLibrary') && <TouchableOpacity onPress={() => { setSelectedFolder(folder.name); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }}><Ionicons name="library-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                      {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, -1)}><Ionicons name="arrow-up-outline" size={17} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, 1)}><Ionicons name="arrow-down-outline" size={17} color={COLORS.gold} /></TouchableOpacity></>}
+                      {hasPermission('manageFolders') && <><TouchableOpacity onPress={() => { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(100); setScreen('sectionSubFolders'); }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
+                      {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`root:${folder.name}`); setEditingFolderName(folder.name); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                      {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
+                    </View> : null}
+                  </View>
                 </View>
                 {hasPermission('renameFolders') && editingFolderKey === `root:${folder.name}` && (
                   <View style={styles.formCard}>
@@ -8822,16 +8939,31 @@ export default function App() {
               <View style={styles.formCard}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د دې اصلي فولډر فرعي فولډرونه")}</Text>
                 {hasPermission('manageFolders') && <><Field textColor={settings.textColor} label={t("نوی فرعي فولډر")} value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="د فرعي فولډر نوم" /><GoldButton title={t("＋ فرعي فولډر اضافه کړئ")} onPress={addSubFolder} /></>}
-                {(getSectionFolders(selectedSection).find(row => row.name === selectedFolder)?.children || []).map((child, index) => (
-                  <View key={child} style={[styles.lessonCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 14, minHeight: 66, paddingVertical: 13, paddingHorizontal: 12 }]}>
-                    <TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => openFolder(child, selectedFolder)}>
-                      <Ionicons name="folder-open" size={25} color={COLORS.gold} />
-                      <Text style={[styles.lessonTitle, { flex: 1, marginRight: 10, fontSize: 18, fontWeight: '800', color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{localizeAcademicName(child, settings.language)}</Text>
+                {getOrderedSubFolders(selectedSection, selectedFolder).map((child, index) => (
+                  <View key={child} style={{ backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.2, borderRadius: 12, minHeight: 58, paddingVertical: 6, paddingHorizontal: 10, marginBottom: 7 }}>
+                    <TouchableOpacity style={{ width: '100%', minHeight: 27, justifyContent: 'center', alignItems: 'center' }} onPress={() => {
+                      if (selectedSection === 'حدیث او علوم الحدیث' && selectedFolder === 'کتب الحدیث' && child === 'ټول حدیثي کتابونه') {
+                        setSittaCollection('all'); setScreen('sittaBooks');
+                      } else openFolder(child, selectedFolder);
+                    }}>
+                      <Text numberOfLines={1} style={[styles.lessonTitle, { width: '100%', textAlign: 'center', fontSize: 16, fontWeight: '800', color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{localizeAcademicName(child, settings.language)}</Text>
                     </TouchableOpacity>
-                    {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Text style={styles.deleteIcon}>↑</Text></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Text style={styles.deleteIcon}>↓</Text></TouchableOpacity></>}
-                    {hasPermission('manageFolders') && <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                    {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                    {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
+                    <View style={{ minHeight: 27, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <TouchableOpacity onPress={() => {
+                        if (selectedSection === 'حدیث او علوم الحدیث' && selectedFolder === 'کتب الحدیث' && child === 'ټول حدیثي کتابونه') {
+                          setSittaCollection('all'); setScreen('sittaBooks');
+                        } else openFolder(child, selectedFolder);
+                      }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
+                        <Ionicons name="folder-open" size={19} color={COLORS.gold} />
+                        <Text style={styles.smallMuted}>{getFolderItemCount({ name: child, parentName: selectedFolder })} {t("مواد")}</Text>
+                      </TouchableOpacity>
+                      <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 13 }}>
+                        {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Ionicons name="arrow-up-outline" size={17} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Ionicons name="arrow-down-outline" size={17} color={COLORS.gold} /></TouchableOpacity></>}
+                        {hasPermission('manageFolders') && <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                        {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                        {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
+                      </View>
+                    </View>
                   </View>
                 ))}
                 {hasPermission('renameFolders') && editingFolderKey.startsWith('child:') && (
@@ -8844,7 +8976,7 @@ export default function App() {
               </View>
             )}
 
-            {(selectedFolder === 'کتب تسعه' || selectedFolder === 'صحاح سته' || selectedFolder === 'مشکاة المصابيح') ? <GoldButton title={selectedFolder === 'مشکاة المصابيح' ? '📚 مشکاة المصابيح پرانیزئ' : '📚 د کتب تسعه کتابونه پرانیزئ'} secondary onPress={() => { setSittaCollection(selectedFolder === 'مشکاة المصابيح' ? 'mishkat' : 'kutubTisah'); setScreen('sittaBooks'); }} /> : null}
+            {(selectedFolder === 'ټول حدیثي کتابونه' || selectedFolder === 'کتب تسعه' || selectedFolder === 'صحاح سته' || selectedFolder === 'مشکاة المصابيح') ? <GoldButton title="📚 ټول حدیثي کتابونه پرانیزئ" secondary onPress={() => { setSittaCollection('all'); setScreen('sittaBooks'); }} /> : null}
 
             {selectedSection === 'عربي ژبه او ادبیات' && selectedFolder !== 'نور پخواني مواد' ? (
               <>
@@ -9963,10 +10095,10 @@ export default function App() {
 
         {screen === 'sittaBooks' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title={sittaCollection === 'mishkat' ? 'مشكاة المصابيح' : 'کتب تسعه'} subtitle={sittaCollection === 'mishkat' ? 'د مشکاة المصابيح کتابونه' : 'نه مشهور حدیثي ټولګې'} onBack={goBack} />
+            <PageHeader title={sittaCollection === 'all' ? 'ټول حدیثي کتابونه' : (sittaCollection === 'mishkat' ? 'مشكاة المصابيح' : 'کتب تسعه')} subtitle={sittaCollection === 'all' ? 'نه حدیثي کتابونه، مشکاة المصابيح او نور ثبت شوي کتابونه په یوه ځای کې' : (sittaCollection === 'mishkat' ? 'د مشکاة المصابيح کتابونه' : 'نه مشهور حدیثي ټولګې')} onBack={goBack} />
             {hasPermission('createContent') && <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>نوی حدیثي کتاب جوړ کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaBookName} onChangeText={setNewSittaBookName} placeholder="لکه: مسند أبي يعلى" /><Field textColor={settings.textColor} label="مؤلف" value={newSittaBookAuthor} onChangeText={setNewSittaBookAuthor} placeholder="د مؤلف نوم" /><Field textColor={settings.textColor} label="د کتابونو / Kitab نومونه (هر نوم په نوې کرښه)" value={newSittaBookKitabs} onChangeText={setNewSittaBookKitabs} placeholder="كتاب الإيمان\nكتاب العلم\nكتاب الصلاة" multiline /><GoldButton title="＋ نوی حدیثي کتاب جوړ کړه" onPress={addCustomSittaBook} /></View>}
             {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
-            {(sittaCollection === 'mishkat' ? [MISHKAT_BOOK, ...customSittaBooks.filter(book => book.collection === 'mishkat')] : [...SIHAH_SITTA, ...customSittaBooks.filter(book => book.collection !== 'mishkat')]).map(book => <React.Fragment key={book.id}><View style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{book.name}</Text><Text style={styles.smallMuted}>{book.author} · {getSittaKitabTitles(book).length} کتابونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{hasPermission('createContent') && <TouchableOpacity style={{ padding: 8 }} onPress={() => copySittaBook(book)}><Ionicons name="copy-outline" color={COLORS.gold} size={19} /></TouchableOpacity>}{book.custom && hasPermission('editContent') ? <TouchableOpacity style={{ padding: 8 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null} {book.custom && hasPermission('deleteContent') ? <TouchableOpacity onPress={() => Alert.alert('کتاب حذف', `«${book.name}» له لېسته لرې شي؟ په دې کتاب کې ثبت شوي فایلونه به هم ورسره لرې شي.`, [{text:'نه',style:'cancel'},{text:'هو، حذف',style:'destructive',onPress:async()=>{const next=customSittaBooks.filter(row=>row.id!==book.id);setCustomSittaBooks(next);await saveData(STORAGE.customSittaBooks,next);}}])} style={{ padding: 8 }}><Ionicons name="trash-outline" color={COLORS.muted} size={19} /></TouchableOpacity> : null}</View>{hasPermission('editContent') && editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}</React.Fragment>)}
+            {getSittaBooksForCollection(sittaCollection).map(book => <React.Fragment key={book.id}><View style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{book.name}</Text><Text style={styles.smallMuted}>{book.author} · {getSittaKitabTitles(book).length} کتابونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{cloudflareRole === 'superadmin' && <TouchableOpacity style={{ padding: 8 }} onPress={() => copySittaBook(book)}><Ionicons name="copy-outline" color={COLORS.gold} size={19} /></TouchableOpacity>}{cloudflareRole === 'superadmin' ? <TouchableOpacity style={{ padding: 8 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null}{cloudflareRole === 'superadmin' ? <TouchableOpacity onPress={() => deleteSittaBook(book)} style={{ padding: 8 }}><Ionicons name="trash-outline" color={COLORS.red} size={19} /></TouchableOpacity> : null}</View>{cloudflareRole === 'superadmin' && editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="د کتاب نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}</React.Fragment>)}
           </ScrollView>
         )}
 
@@ -9990,7 +10122,7 @@ export default function App() {
               </View>))}
             </View>
             {selectedSittaBook.custom && hasPermission('createContent') ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>دې کتاب ته نوی Kitab / کتاب اضافه کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaKitabName} onChangeText={setNewSittaKitabName} placeholder="كتاب التوحيد" /><GoldButton title="＋ کتاب اضافه کړئ" onPress={addCustomSittaKitab} /></View> : null}
-            {getSittaKitabTitles(selectedSittaBook).map((title, index) => <TouchableOpacity key={`${selectedSittaBook.id}-${index}`} style={styles.listCard} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'right' }]}>{title}</Text><Text style={styles.smallMuted}>کتاب {index + 1}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>)}
+            {getSittaKitabTitles(selectedSittaBook).map((title, index) => <View key={`${selectedSittaBook.id}-${index}`} style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'right' }]}>{getSittaKitabDisplayName(selectedSittaBook, title)}</Text><Text style={styles.smallMuted}>کتاب {index + 1}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{cloudflareRole === 'superadmin' ? <><TouchableOpacity style={{ padding: 7 }} onPress={() => { setEditingSittaKitabOriginal(title); setEditingSittaKitabName(getSittaKitabDisplayName(selectedSittaBook, title)); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity><TouchableOpacity style={{ padding: 7 }} onPress={() => hideSittaKitab(selectedSittaBook, title)}><Ionicons name="trash-outline" color={COLORS.red} size={19} /></TouchableOpacity></> : null}</View>)}{cloudflareRole === 'superadmin' && !!editingSittaKitabOriginal ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د داخلي فولډر نوی نوم" value={editingSittaKitabName} onChangeText={setEditingSittaKitabName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => renameSittaKitab(selectedSittaBook, editingSittaKitabOriginal, editingSittaKitabName)} /><GoldButton title="لغوه" secondary onPress={() => { setEditingSittaKitabOriginal(''); setEditingSittaKitabName(''); }} /></View> : null}
           </ScrollView>
         )}
 
