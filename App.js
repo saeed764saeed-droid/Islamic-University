@@ -9029,20 +9029,15 @@ export default function App() {
                   >
                     {item.title || 'بې نومه درس'}
                   </Text>
-                  {!!item.description && (
-                    <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>
-                      {item.description}
+                  {!!item.scholar && (
+                    <Text style={[styles.smallMuted, { width: '100%', textAlign: 'center', marginTop: 2, fontWeight: '700' }]} numberOfLines={1}>
+                      {item.scholar}
                     </Text>
                   )}
                 </TouchableOpacity>
 
                 {/* رسنیزې او د اډمین تڼۍ په یوه افقي قطار کې */}
-                <View style={{ borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 7, flexDirection: 'row-reverse', alignItems: 'center', minHeight: 43 }}>
-                  <View style={{ width: 48, minHeight: 42, borderRadius: 10, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center', marginLeft: 7 }}>
-                    <Text style={{ color: COLORS.goldLight, fontSize: 17, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text>
-                    <Text style={{ color: COLORS.goldLight, fontSize: 8, fontWeight: '700' }}>درس</Text>
-                  </View>
-
+                <View style={{ borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, flexDirection: 'row-reverse', alignItems: 'center', minHeight: 36 }}>
                   <ScrollView
                     horizontal
                     showsHorizontalScrollIndicator={false}
@@ -9050,6 +9045,10 @@ export default function App() {
                     contentContainerStyle={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingHorizontal: 2, flexGrow: 1 }}
                     style={{ flex: 1 }}
                   >
+                    {!!item.description && <Text style={[styles.smallMuted, { maxWidth: 115, fontSize: 10 }]} numberOfLines={1}>{item.description}</Text>}
+                    <View style={{ minWidth: 36, paddingHorizontal: 5, height: 27, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text>
+                    </View>
                     {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && (
                       <>
                         <TouchableOpacity
@@ -10192,7 +10191,24 @@ export default function App() {
             <PageHeader title={sittaCollection === 'all' ? 'ټول حدیثي کتابونه' : (sittaCollection === 'mishkat' ? 'مشكاة المصابيح' : 'کتب تسعه')} subtitle={sittaCollection === 'all' ? 'نه حدیثي کتابونه، مشکاة المصابيح او نور ثبت شوي کتابونه په یوه ځای کې' : (sittaCollection === 'mishkat' ? 'د مشکاة المصابيح کتابونه' : 'نه مشهور حدیثي ټولګې')} onBack={goBack} />
             {hasPermission('createContent') && <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>نوی حدیثي کتاب جوړ کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaBookName} onChangeText={setNewSittaBookName} placeholder="لکه: مسند أبي يعلى" /><Field textColor={settings.textColor} label="مؤلف" value={newSittaBookAuthor} onChangeText={setNewSittaBookAuthor} placeholder="د مؤلف نوم" /><Field textColor={settings.textColor} label="د کتابونو / Kitab نومونه (هر نوم په نوې کرښه)" value={newSittaBookKitabs} onChangeText={setNewSittaBookKitabs} placeholder="كتاب الإيمان\nكتاب العلم\nكتاب الصلاة" multiline /><GoldButton title="＋ نوی حدیثي کتاب جوړ کړه" onPress={addCustomSittaBook} /></View>}
             {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
-            {getSittaBooksForCollection(sittaCollection).map(book => <React.Fragment key={book.id}><View style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{book.name}</Text><Text style={styles.smallMuted}>{book.author} · {getSittaKitabTitles(book).length} کتابونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{cloudflareRole === 'superadmin' && <TouchableOpacity style={{ padding: 8 }} onPress={() => copySittaBook(book)}><Ionicons name="copy-outline" color={COLORS.gold} size={19} /></TouchableOpacity>}{cloudflareRole === 'superadmin' ? <TouchableOpacity style={{ padding: 8 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity> : null}{cloudflareRole === 'superadmin' ? <TouchableOpacity onPress={() => deleteSittaBook(book)} style={{ padding: 8 }}><Ionicons name="trash-outline" color={COLORS.red} size={19} /></TouchableOpacity> : null}</View>{cloudflareRole === 'superadmin' && editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="د کتاب نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}</React.Fragment>)}
+            {getSittaBooksForCollection(sittaCollection).map(book => <React.Fragment key={book.id}>
+              <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 11, paddingHorizontal: 12 }]}>
+                <TouchableOpacity onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }}>
+                  <Text style={[styles.listCardTitle, { width: '100%', color: settings.textColor, textAlign: 'center', fontWeight: '900' }]} numberOfLines={2}>{book.name}</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 3 }]} numberOfLines={1}>{book.author || 'مؤلف نه دی ټاکل شوی'}</Text>
+                </TouchableOpacity>
+                <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', minHeight: 34 }}>
+                  <Text style={[styles.smallMuted, { fontSize: 11 }]}>{getSittaKitabTitles(book).length} کتابونه</Text>
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 18 }}>
+                  <TouchableOpacity onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }} accessibilityLabel="کتاب پرانیزئ" style={{ padding: 4 }}><Ionicons name="folder-open-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
+                  {cloudflareRole === 'superadmin' && <TouchableOpacity style={{ padding: 5 }} onPress={() => copySittaBook(book)} accessibilityLabel="کتاب کاپي کړئ"><Ionicons name="copy-outline" color={COLORS.gold} size={20} /></TouchableOpacity>}
+                  {cloudflareRole === 'superadmin' ? <TouchableOpacity style={{ padding: 5 }} onPress={() => { setEditingSittaBookId(book.id); setEditingSittaBookName(book.name); }} accessibilityLabel="کتاب نوم اصلاح کړئ"><Ionicons name="create-outline" color={COLORS.gold} size={21} /></TouchableOpacity> : null}
+                  {cloudflareRole === 'superadmin' ? <TouchableOpacity onPress={() => deleteSittaBook(book)} style={{ padding: 4 }} accessibilityLabel="کتاب حذف کړئ"><Ionicons name="trash-outline" color={COLORS.red} size={20} /></TouchableOpacity> : null}
+                  </View>
+                </View>
+              </View>
+              {cloudflareRole === 'superadmin' && editingSittaBookId === book.id ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د حدیثي کتاب نوی نوم" value={editingSittaBookName} onChangeText={setEditingSittaBookName} placeholder="د کتاب نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => saveSittaBookRename(book)} /><GoldButton title="لغوه" secondary onPress={() => setEditingSittaBookId('')} /></View> : null}
+            </React.Fragment>)}
           </ScrollView>
         )}
 
@@ -11347,13 +11363,20 @@ export default function App() {
             {getAllBookLessons()
               .filter(row => !allLessonsSearch.trim() || `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()))
               .map(row => (
-                <TouchableOpacity key={`${row.bookGroup}-${row.id}`} style={styles.lessonCard} onPress={() => openCatalogLesson(row)}>
-                  <Text style={styles.lessonTitle}>{row.title}</Text>
-                  <Text style={styles.smallMuted}>{row.scholar} · {row.section}</Text>
-                  <Text style={styles.smallMuted}>{row.bookTitle} ← {row.chapterTitle}</Text>
-                  <Text style={styles.smallMuted}>د باب شمېره: {row.chapterSequence} · د کتاب شمېره: {row.bookSequence}</Text>
-                  <Text style={styles.smallMuted}>{(row.lesson?.audio || row.lesson?.audioTracks?.length || row.item?.audio || row.item?.audioTracks?.length) ? 'آډیو لري' : 'آډیو نشته'} · {(row.lesson?.pdf || row.item?.pdf) ? 'PDF لري' : 'PDF نشته'}</Text>
-                </TouchableOpacity>
+                <View key={`${row.bookGroup}-${row.id}`} style={[styles.lessonCard, { paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
+                  <TouchableOpacity onPress={() => openCatalogLesson(row)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 6 }}>
+                    <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{row.title || 'بې نومه درس'}</Text>
+                    <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{row.scholar || 'عالم نه دی ټاکل شوی'}</Text>
+                  </TouchableOpacity>
+                  <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                    <Text style={[styles.smallMuted, { flex: 1, fontSize: 10 }]} numberOfLines={1}>{row.bookTitle} ← {row.chapterTitle} · باب {row.chapterSequence} · کتاب {row.bookSequence}</Text>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 10 }}>
+                      <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="درس پرانیزئ" style={{ padding: 3 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                      {(row.lesson?.audio || row.lesson?.audioTracks?.length || row.item?.audio || row.item?.audioTracks?.length) ? <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="آډیو واورئ" style={{ padding: 3 }}><Ionicons name="play-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity> : null}
+                      {(row.lesson?.pdf || row.item?.pdf) ? <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 3 }}><Ionicons name="document-text-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                    </View>
+                  </View>
+                </View>
               ))}
             {getAllBookLessons().length === 0 && <Text style={styles.emptyText}>تر اوسه په کتابونو کې درسونه نه دي ثبت شوي.</Text>}
             {getAllBookLessons().length > 0 && allLessonsSearch.trim() && getAllBookLessons().filter(row => `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).length === 0 && <Text style={styles.emptyText}>د لټون پایله ونه موندل شوه.</Text>}
@@ -11371,18 +11394,18 @@ export default function App() {
                   {visibleAudioItems.map((item, index) => {
                     const firstTrack = item.audioTracks?.find(track => track?.uri || track?.downloadUrl || track?.mediaId);
                     const audioUri = firstTrack?.uri || firstTrack?.downloadUrl || (firstTrack?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(firstTrack.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
-                    return <View key={item.id || `public-audio-${index}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 9, paddingVertical: 11 }]}>
-                      <View style={{ width: 38, height: 38, borderRadius: 11, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="musical-notes" size={20} color={COLORS.gold} />
-                      </View>
-                      <TouchableOpacity style={[styles.flexText, { alignItems: 'flex-end' }]} onPress={() => openItem(item)}>
-                        <Text style={[styles.lessonTitle, { textAlign: 'right' }]} numberOfLines={2}>{index + 1}. {item.title || 'بې نومه درس'}</Text>
-                        <Text style={styles.smallMuted}>{item.scholar || '—'} · {item.section || ''}</Text>
-                        <Text style={styles.smallMuted}>{item.folder || item.bookTitle || 'عمومي کتابتون'}</Text>
+                    return <View key={item.id || `public-audio-${index}`} style={[styles.lessonCard, { paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
+                      <TouchableOpacity onPress={() => openItem(item)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }}>
+                        <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{item.title || 'بې نومه درس'}</Text>
+                        <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{item.scholar || 'عالم نه دی ټاکل شوی'}</Text>
                       </TouchableOpacity>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-                        <TouchableOpacity accessibilityLabel="آډیو واورئ" onPress={() => startAudio({ ...item, audio: audioUri }, 0)}><Ionicons name="play-circle" size={29} color={COLORS.gold} /></TouchableOpacity>
-                        <TouchableOpacity accessibilityLabel="آډیو آف‌لاین خوندي کړئ" onPress={() => downloadLessonAudioOffline(item)}><Ionicons name="download-outline" size={23} color={COLORS.gold} /></TouchableOpacity>
+                      <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                        <Text style={[styles.smallMuted, { flex: 1, fontSize: 10 }]} numberOfLines={1}>{item.section || ''} · {item.folder || item.bookTitle || 'عمومي کتابتون'}</Text>
+                        <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }}>
+                          <TouchableOpacity accessibilityLabel="آډیو واورئ" onPress={() => startAudio({ ...item, audio: audioUri }, 0)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle" size={21} color={COLORS.gold} /></TouchableOpacity>
+                          <TouchableOpacity accessibilityLabel="آډیو آف‌لاین خوندي کړئ" onPress={() => downloadLessonAudioOffline(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                          <TouchableOpacity accessibilityLabel="د درس معلومات پرانیزئ" onPress={() => openItem(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
+                        </View>
                       </View>
                     </View>;
                   })}
