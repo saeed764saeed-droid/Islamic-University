@@ -4152,6 +4152,17 @@ export default function App() {
     for (let i = 0; i < available.length; i++) await downloadMediaForOffline(available[i].uri, `${String(i + 1).padStart(2, '0')}-${available[i].name}.mp3`, 'audio/mpeg');
   }
 
+  async function downloadLessonPdfOffline(item) {
+    if (!item || item.isPrivate || item.isPremium || item.premiumOnly) {
+      Alert.alert('خصوصي درس', 'دا PDF د عام آف‌لاین ډاونلوډ برخه نه ده.');
+      return;
+    }
+    const uri = item.remotePdfUri || item.pdf || item.pdfUrl;
+    if (!uri) { Alert.alert('PDF نشته', 'د دې درس لپاره د ډاونلوډ وړ PDF فایل نشته.'); return; }
+    const name = item.pdfName || item.pdfDisplayName || item.title || 'کتاب';
+    await downloadMediaForOffline(uri, `${name}.pdf`, 'application/pdf', item.pdfCoverUri || '');
+  }
+
   async function downloadAllPublicAudioOffline() {
     if (bulkDownloadBusy) return;
     const candidates = [];
@@ -8468,21 +8479,22 @@ export default function App() {
                   const sectionNo = numbering.sectionNumbers.get(String(item.id)) || 0;
                   const folderNo = numbering.folderNumbers.get(String(item.id)) || 0;
                   const scholarNo = numbering.scholarNumbers.get(String(item.id)) || 0;
-                  return <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', paddingVertical: 13, borderColor: COLORS.gold + '88' }]}>
-                    <View style={{ minWidth: 48, height: 48, borderRadius: 13, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center', marginLeft: 11, borderWidth: 1, borderColor: '#F5D982' }}>
-                      <Text style={{ color: '#14251B', fontSize: 22, fontWeight: '900' }}>{String(scholarNo).padStart(2, '0')}</Text>
-                    </View>
-                    <TouchableOpacity style={[styles.flexText, { alignItems: 'center' }]} onPress={() => openItem(item)}>
+                  return <View key={item.id} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 11, paddingHorizontal: 12, borderColor: COLORS.gold + '88' }]}>
+                    <TouchableOpacity style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }} onPress={() => openItem(item)}>
                       <Text style={[styles.lessonTitle, { textAlign: 'center', width: '100%', fontSize: 17 }]}>{item.title}</Text>
-                      <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 6 }]}>{localizeAcademicName(item.folder || 'عمومي', settings.language)} · {item.audio || item.audioTracks?.length ? t('آډیو') + ' ' : ''}{item.pdf ? 'PDF' : ''}</Text>
-                      <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', justifyContent: 'center', gap: 5, marginTop: 8 }}>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د برخې نمبر:")} {sectionNo}/{numbering.sectionTotal}</Text>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د کتاب نمبر:")} {folderNo}/{numbering.folderTotal}</Text>
-                        <Text style={{ color: '#F4D77B', backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 9, fontSize: 12, fontWeight: '800', borderWidth: 1, borderColor: '#9DB58B' }}>{t("د عالم نمبر:")} {scholarNo}/{numbering.scholarTotal}</Text>
-                      </View>
+                      <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 4 }]}>{selectedScholar} · {localizeAcademicName(item.folder || 'عمومي', settings.language)}{item.description ? ` · ${item.description}` : ''}</Text>
                     </TouchableOpacity>
-                    {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 8 }}><Ionicons name="create-outline" size={21} color={COLORS.gold} /></TouchableOpacity>}
-                    {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 8 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+                    <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={[styles.smallMuted, { flex: 1, minWidth: 0, fontSize: 9 }]} numberOfLines={1}>{t("برخه:")} {sectionNo}/{numbering.sectionTotal} · {t("کتاب:")} {folderNo}/{numbering.folderTotal} · {t("عالم:")} {scholarNo}/{numbering.scholarTotal}</Text>
+                      <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5 }}>
+                        {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <><TouchableOpacity onPress={() => { const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''); if (uri) startAudio({ ...item, audio: uri }, 0); }} accessibilityLabel="آډیو واورئ" style={{ padding: 4 }}><Ionicons name="play-circle-outline" size={20} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ padding: 4 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity></>}
+                        {!!(item.pdf || item.pdfUrl) && <><TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 4 }}><Ionicons name="document-text-outline" size={19} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonPdfOffline(item)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ padding: 4 }}><Ionicons name="download-outline" size={18} color={COLORS.goldLight} /></TouchableOpacity></>}
+                        {!item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && <TouchableOpacity onPress={() => shareLessonLink(item)} accessibilityLabel="درس شریک کړئ" style={{ padding: 4 }}><Ionicons name="share-social-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                        <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="درس پرانیزئ" style={{ padding: 4 }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
+                        {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} accessibilityLabel="درس اصلاح کړئ" style={{ padding: 4 }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                        {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} accessibilityLabel="درس حذف کړئ" style={{ padding: 4 }}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
+                      </View>
+                    </View>
                   </View>;
                 })}
                 {rows.length === 0 ? <Text style={styles.smallMuted}>په دې علمي برخه کې د دې عالم مواد نشته.</Text> : null}
@@ -8734,13 +8746,18 @@ export default function App() {
             {getRootFolderDirectItems().length > 0 && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اصلي فولډر مستقیم درسونه ({getRootFolderDirectItems().length})</Text>
               <Text style={styles.smallMuted}>دا درسونه په اصلي فولډر کې ثبت شوي، نه په فرعي فولډرونو کې؛ پخوانۍ نسخه یې نه ښودل.</Text>
-              {getRootFolderDirectItems().map((item, index) => <View key={`root-direct-${item.id}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}>
-                <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}>
-                  <Text style={styles.lessonTitle}>{index + 1}. {item.title || 'بې نومه درس'}</Text>
-                  <Text style={styles.smallMuted}>{item.scholar || ''} {item.resourceCategory || item.resourceType || 'درس'}</Text>
+              {getRootFolderDirectItems().map((item, index) => <View key={`root-direct-${item.id}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', gap: 5 }]}>
+                <TouchableOpacity style={{ width: '100%', alignItems: 'center' }} onPress={() => openItem(item)}>
+                  <Text style={[styles.lessonTitle, { textAlign: 'center' }]}>{index + 1}. {item.title || 'بې نومه درس'}</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'center' }]}>{item.scholar || ''} {item.resourceCategory || item.resourceType || 'درس'}</Text>
                 </TouchableOpacity>
-                {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}
-                {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}
+                <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 9, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
+                  {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <><TouchableOpacity onPress={() => startAudio(item, 0)} accessibilityLabel="آډیو واورئ" style={{ padding: 5 }}><Ionicons name="play-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ padding: 5 }}><Ionicons name="download-outline" size={20} color={COLORS.gold} /></TouchableOpacity></>}
+                  {!item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && <TouchableOpacity onPress={() => shareLessonLink(item)} accessibilityLabel="درس شریک کړئ" style={{ padding: 5 }}><Ionicons name="share-social-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                  <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="درس پرانیزئ" style={{ padding: 5 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                  {hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} accessibilityLabel="درس اصلاح کړئ" style={{ padding: 5 }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                  {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} accessibilityLabel="درس حذف کړئ" style={{ padding: 5 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
+                </View>
               </View>)}
             </View>}
             {hasPermission('createContent') && <GoldButton title="＋ په اصلي فولډر کې نوی درس ثبت کړئ" onPress={() => { clearForm(); setEditingGlobalItemId(''); setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setFormFolderParentChoice(''); setSelectedAcademicType(''); setQuranMode(false); setScreen('lessonEditor'); }} />}
@@ -8838,7 +8855,7 @@ export default function App() {
               return <TouchableOpacity key={surah.number} style={styles.listCard} onPress={() => openQuranAcademicSurah(surah)}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{surah.number}. سورة {surah.name}</Text><Text style={styles.smallMuted}>{surah.ayahCount} آیتونه · {count} نوي ثبت شوي درسونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>;
             })}
             {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && !item.academicQuran && item.resourceType !== 'quran').length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
-            {globalItems.filter(item => canonicalSection(item.section) === canonicalSection(selectedSection) && getFolderNameValue(item.folder) === getFolderNameValue(selectedFolder) && !item.academicQuran && item.resourceType !== 'quran').map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }]}><TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{item.title}</Text><Text style={styles.smallMuted}>{item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 7 }}><Text style={styles.deleteIcon}>{t("حذف")}</Text></TouchableOpacity>}</View>)}
+            {globalItems.filter(item => canonicalSection(item.section) === canonicalSection(selectedSection) && getFolderNameValue(item.folder) === getFolderNameValue(selectedFolder) && !item.academicQuran && item.resourceType !== 'quran').map(item => <View key={item.id} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', gap: 5 }]}><TouchableOpacity style={{ width: '100%', alignItems: 'center' }} onPress={() => openItem(item)}><Text style={[styles.lessonTitle, { textAlign: 'center' }]}>{item.title}</Text><Text style={[styles.smallMuted, { textAlign: 'center' }]}>{item.scholar || item.resourceCategory || item.resourceType || 'مواد'}</Text></TouchableOpacity><View style={{ width: '100%', flexDirection: 'row-reverse', justifyContent: 'center', alignItems: 'center', gap: 10, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>{!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <><TouchableOpacity onPress={() => startAudio(item, 0)} accessibilityLabel="آډیو واورئ" style={{ padding: 5 }}><Ionicons name="play-circle-outline" size={20} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ padding: 5 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity></>}<TouchableOpacity onPress={() => shareLessonLink(item)} accessibilityLabel="درس شریک کړئ" style={{ padding: 5 }}><Ionicons name="share-social-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="درس پرانیزئ" style={{ padding: 5 }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity>{hasPermission('editContent') && <TouchableOpacity onPress={() => openEditGlobalItem(item)} style={{ padding: 5 }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}{hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} style={{ padding: 5 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}</View></View>)}
           </ScrollView>
         )}
 
@@ -9014,7 +9031,7 @@ export default function App() {
                 key={item.id}
                 style={[
                   styles.lessonCard,
-                  { paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: COLORS.border, borderRadius: 13, marginBottom: 10 },
+                  { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 10, paddingHorizontal: 12, borderWidth: 1, borderColor: COLORS.border, borderRadius: 13, marginBottom: 10 },
                 ]}
               >
                 {/* د درس نوم تل په پاسني قطار کې وي */}
@@ -9036,93 +9053,27 @@ export default function App() {
                   )}
                 </TouchableOpacity>
 
-                {/* رسنیزې او د اډمین تڼۍ په یوه افقي قطار کې */}
-                <View style={{ borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, flexDirection: 'row-reverse', alignItems: 'center', minHeight: 36 }}>
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    nestedScrollEnabled
-                    contentContainerStyle={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingHorizontal: 2, flexGrow: 1 }}
-                    style={{ flex: 1 }}
-                  >
-                    {!!item.description && <Text style={[styles.smallMuted, { maxWidth: 115, fontSize: 10 }]} numberOfLines={1}>{item.description}</Text>}
-                    <View style={{ minWidth: 36, paddingHorizontal: 5, height: 27, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
-                      <Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text>
-                    </View>
-                    {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && (
-                      <>
-                        <TouchableOpacity
-                          onPress={() => {
-                            const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId);
-                            const uri = track?.uri || track?.downloadUrl ||
-                              (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') ||
-                              item.audio || item.audioUrl ||
-                              (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
-                            if (uri) startAudio({ ...item, audio: uri }, 0);
-                            else openItem(item);
-                          }}
-                          accessibilityLabel="آډیو واورئ"
-                          style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}
-                        ><Ionicons name="headset-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                        <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو آف‌لاین خوندي کړئ" style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                          <Ionicons name="download-outline" size={19} color={COLORS.gold} />
-                        </TouchableOpacity>
-                      </>
-                    )}
-
-                    {!!(item.pdf || item.pdfUrl || item.attachments?.some(file => String(file.type || file.mimeType || '').toLowerCase().includes('pdf'))) && (
-                      <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="PDF پرانیزئ" style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="document-text-outline" size={19} color={COLORS.gold} />
-                      </TouchableOpacity>
-                    )}
-
-                    <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="د درس معلومات پرانیزئ" style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                      <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      onPress={() => {
-                        const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId);
-                        const uri = track?.uri || track?.downloadUrl ||
-                          (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') ||
-                          item.audio || item.audioUrl ||
-                          (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
-                        if (uri) startAudio({ ...item, audio: uri }, 0);
-                        else openItem(item);
-                      }}
-                      accessibilityLabel="درس واورئ یا پرانیزئ"
-                      style={{ width: 34, height: 34, borderRadius: 17, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center' }}
-                    ><Ionicons name="play" size={18} color={COLORS.white} /></TouchableOpacity>
-
-                    {(hasPermission('editContent') || hasPermission('deleteContent')) && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly && (
-                      <TouchableOpacity onPress={() => setBulkMoveLessonIds(old => old.includes(String(item.id)) ? old.filter(id => id !== String(item.id)) : [...old, String(item.id)])} accessibilityLabel="د ډله‌ییزو عملیاتو لپاره انتخاب" style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name={bulkMoveLessonIds.includes(String(item.id)) ? 'checkbox' : 'square-outline'} size={19} color={bulkMoveLessonIds.includes(String(item.id)) ? COLORS.gold : COLORS.muted} />
-                      </TouchableOpacity>
-                    )}
-
-                    {hasPermission('editContent') && <>
-                      <TouchableOpacity onPress={() => moveGlobalLesson(item, -1)} accessibilityLabel="درس پورته کړه" style={{ width: 30, height: 32, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-up" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      <TouchableOpacity onPress={() => moveGlobalLesson(item, 1)} accessibilityLabel="درس ښکته کړه" style={{ width: 30, height: 32, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-down" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      <TouchableOpacity onPress={() => openEditGlobalItem(item)} accessibilityLabel="درس اصلاح کړئ" style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="create-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                {/* د کاروونکي او اډمین ټولې تڼۍ په یوه ښکاره افقي قطار کې */}
+                <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, minHeight: 36, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexShrink: 1, gap: 1 }}>
+                    <View style={{ minWidth: 29, height: 26, paddingHorizontal: 3, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text></View>
+                    {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <>
+                      <TouchableOpacity onPress={() => { const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''); if (uri) startAudio({ ...item, audio: uri }, 0); else openItem(item); }} accessibilityLabel="آډیو واورئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
                     </>}
-
-                    {hasPermission('editContent') && hasPermission('createContent') && (
-                      <TouchableOpacity onPress={() => { setBulkMoveLessonIds([String(item.id)]); setBulkActionMode('copy'); setShowBulkActionModal(true); }} accessibilityLabel="درس کاپي کړئ" style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="copy-outline" size={18} color={COLORS.gold} />
-                      </TouchableOpacity>
-                    )}
-
-                    {hasPermission('editContent') && (
-                      <TouchableOpacity onPress={() => { setBulkMoveLessonIds([String(item.id)]); setBulkActionMode('move'); setShowBulkActionModal(true); }} accessibilityLabel="درس بل فولډر ته انتقال کړئ" style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="swap-horizontal-outline" size={18} color={COLORS.gold} />
-                      </TouchableOpacity>
-                    )}
-
-                    {hasPermission('deleteContent') && (
-                      <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} accessibilityLabel="درس حذف کړئ" style={{ width: 32, height: 32, borderRadius: 8, backgroundColor: '#3A2925', alignItems: 'center', justifyContent: 'center' }}>
-                        <Ionicons name="trash-outline" size={18} color={COLORS.red} />
-                      </TouchableOpacity>
-                    )}
-                  </ScrollView>
+                    {!!(item.pdf || item.pdfUrl || item.attachments?.some(file => String(file.type || file.mimeType || '').toLowerCase().includes('pdf'))) && <><TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="PDF پرانیزئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="document-text-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonPdfOffline(item)} accessibilityLabel="PDF آف‌لاین ډاونلوډ کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={17} color={COLORS.goldLight} /></TouchableOpacity></>}
+                    <TouchableOpacity onPress={() => shareLessonLink(item)} accessibilityLabel="درس شریک کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="share-social-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="درس پرانیزئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
+                    {(hasPermission('editContent') || hasPermission('deleteContent')) && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly && <TouchableOpacity onPress={() => setBulkMoveLessonIds(old => old.includes(String(item.id)) ? old.filter(id => id !== String(item.id)) : [...old, String(item.id)])} accessibilityLabel="درس انتخاب کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={bulkMoveLessonIds.includes(String(item.id)) ? 'checkbox' : 'square-outline'} size={17} color={bulkMoveLessonIds.includes(String(item.id)) ? COLORS.gold : COLORS.muted} /></TouchableOpacity>}
+                    {hasPermission('editContent') && <>
+                      <TouchableOpacity onPress={() => moveGlobalLesson(item, -1)} accessibilityLabel="درس پورته کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 24, height: 29, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-up-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => moveGlobalLesson(item, 1)} accessibilityLabel="درس ښکته کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 24, height: 29, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="arrow-down-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => openEditGlobalItem(item)} accessibilityLabel="درس اصلاح کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, borderRadius: 6, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="create-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
+                    </>}
+                    {hasPermission('editContent') && hasPermission('createContent') && <TouchableOpacity onPress={() => { setBulkMoveLessonIds([String(item.id)]); setBulkActionMode('copy'); setShowBulkActionModal(true); }} accessibilityLabel="درس کاپي کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, borderRadius: 6, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="copy-outline" size={16} color={COLORS.gold} /></TouchableOpacity>}
+                    {hasPermission('editContent') && <TouchableOpacity onPress={() => { setBulkMoveLessonIds([String(item.id)]); setBulkActionMode('move'); setShowBulkActionModal(true); }} accessibilityLabel="درس انتقال کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, borderRadius: 6, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="swap-horizontal-outline" size={16} color={COLORS.gold} /></TouchableOpacity>}
+                    {hasPermission('deleteContent') && <TouchableOpacity onPress={() => deleteGlobalItem(item.id)} accessibilityLabel="درس حذف کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, borderRadius: 6, backgroundColor: '#3A2925', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="trash-outline" size={16} color={COLORS.red} /></TouchableOpacity>}
+                  </View>
                 </View>
               </View>
                 ))}
@@ -11363,17 +11314,21 @@ export default function App() {
             {getAllBookLessons()
               .filter(row => !allLessonsSearch.trim() || `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()))
               .map(row => (
-                <View key={`${row.bookGroup}-${row.id}`} style={[styles.lessonCard, { paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
+                <View key={`${row.bookGroup}-${row.id}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
                   <TouchableOpacity onPress={() => openCatalogLesson(row)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 6 }}>
                     <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{row.title || 'بې نومه درس'}</Text>
                     <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{row.scholar || 'عالم نه دی ټاکل شوی'}</Text>
                   </TouchableOpacity>
                   <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
                     <Text style={[styles.smallMuted, { flex: 1, fontSize: 10 }]} numberOfLines={1}>{row.bookTitle} ← {row.chapterTitle} · باب {row.chapterSequence} · کتاب {row.bookSequence}</Text>
-                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 10 }}>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
                       <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="درس پرانیزئ" style={{ padding: 3 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      {(row.lesson?.audio || row.lesson?.audioTracks?.length || row.item?.audio || row.item?.audioTracks?.length) ? <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="آډیو واورئ" style={{ padding: 3 }}><Ionicons name="play-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity> : null}
+                      {(row.lesson?.audio || row.lesson?.audioUrl || row.lesson?.audioMediaId || row.lesson?.audioTracks?.length || row.item?.audio || row.item?.audioUrl || row.item?.audioMediaId || row.item?.audioTracks?.length) ? <>
+                        <TouchableOpacity onPress={() => { const lesson = row.lesson || row.item || row; const track = lesson.audioTracks?.find(t => t?.uri || t?.downloadUrl || t?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || lesson.audio || lesson.audioUrl || (lesson.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(lesson.audioMediaId)}` : ''); if (uri) startAudio({ ...lesson, audio: uri }, 0); else openCatalogLesson(row); }} accessibilityLabel="آډیو واورئ" style={{ padding: 3 }}><Ionicons name="play-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => downloadLessonAudioOffline(row.lesson || row.item || row)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ padding: 3 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                      </> : null}
                       {(row.lesson?.pdf || row.item?.pdf) ? <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 3 }}><Ionicons name="document-text-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
+                      {!(row.lesson || row.item || row).isPrivate && !(row.lesson || row.item || row).isPremium && !(row.lesson || row.item || row).premiumOnly && !(row.lesson || row.item || row).premiumCourseId && <TouchableOpacity onPress={() => shareLessonLink(row.lesson || row.item || row)} accessibilityLabel="درس شریک کړئ" style={{ padding: 3 }}><Ionicons name="share-social-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
                     </View>
                   </View>
                 </View>
@@ -11394,7 +11349,7 @@ export default function App() {
                   {visibleAudioItems.map((item, index) => {
                     const firstTrack = item.audioTracks?.find(track => track?.uri || track?.downloadUrl || track?.mediaId);
                     const audioUri = firstTrack?.uri || firstTrack?.downloadUrl || (firstTrack?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(firstTrack.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
-                    return <View key={item.id || `public-audio-${index}`} style={[styles.lessonCard, { paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
+                    return <View key={item.id || `public-audio-${index}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
                       <TouchableOpacity onPress={() => openItem(item)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }}>
                         <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{item.title || 'بې نومه درس'}</Text>
                         <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{item.scholar || 'عالم نه دی ټاکل شوی'}</Text>
@@ -11404,6 +11359,7 @@ export default function App() {
                         <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }}>
                           <TouchableOpacity accessibilityLabel="آډیو واورئ" onPress={() => startAudio({ ...item, audio: audioUri }, 0)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle" size={21} color={COLORS.gold} /></TouchableOpacity>
                           <TouchableOpacity accessibilityLabel="آډیو آف‌لاین خوندي کړئ" onPress={() => downloadLessonAudioOffline(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                          <TouchableOpacity accessibilityLabel="درس شریک کړئ" onPress={() => shareLessonLink(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="share-social-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
                           <TouchableOpacity accessibilityLabel="د درس معلومات پرانیزئ" onPress={() => openItem(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
                         </View>
                       </View>
