@@ -321,7 +321,25 @@ async function queryDocs(req, env, u) {
     }
   }
   docs = docs.slice(0, maxRows);
-  let visibleDocs=docs;if(path==='publishedLessons'&&!admin(u)){const grants=u?await env.DB.prepare('SELECT course_id,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>g.course_id));visibleDocs=docs.filter(d=>{const privateRow=d.data?.isPrivate||d.data?.item?.isPrivate;if(!privateRow)return true;const courseId=d.data?.premiumCourseId||d.data?.item?.premiumCourseId;return !!courseId&&allowed.has(courseId);});}if(path==='formalCourses'&&!admin(u)){const grants=u?await env.DB.prepare('SELECT course_id,active,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>g.course_id));visibleDocs=docs.filter(d=>!d.data?.isPremium||allowed.has(d.path.split('/').pop()));}return json({docs:visibleDocs});
+  let visibleDocs=docs;
+  // د عام درسونو په ټولګه کې خصوصي او قیمتي اسناد یوازې د فعالې اجازې لرونکو زده کوونکو ته ښکاره کېږي.
+  if(path==='publishedLessons'&&!admin(u)){
+   const grants=u?await env.DB.prepare('SELECT course_id,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};
+   const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>String(g.course_id)));
+   visibleDocs=docs.filter(d=>{
+    const data=d.data||{},item=data.item||{};
+    const protectedRow=!!(data.isPrivate||data.isPremium||item.isPrivate||item.isPremium);
+    if(!protectedRow)return true;
+    const courseId=String(data.premiumCourseId||item.premiumCourseId||'');
+    return !!u&&!!courseId&&allowed.has(courseId);
+   });
+  }
+  if(path==='formalCourses'&&!admin(u)){
+   const grants=u?await env.DB.prepare('SELECT course_id,expires_at,max_plays,play_count FROM premium_course_access WHERE uid=? AND active=1').bind(u.uid).all():{results:[]};
+   const allowed=new Set((grants.results||[]).filter(g=>(!g.expires_at||Number(g.expires_at)>Date.now())&&(Number(g.max_plays)===-1||Number(g.play_count)<Number(g.max_plays))).map(g=>String(g.course_id)));
+   visibleDocs=docs.filter(d=>!d.data?.isPremium||(!!u&&allowed.has(String(d.path.split('/').pop()))));
+  }
+  return json({docs:visibleDocs});
 }
 async function approvalFingerprint(value){const bytes=enc(JSON.stringify(value??null));const digest=await crypto.subtle.digest('SHA-256',bytes);return b64u(digest);}
 async function approvalState(env,kind,payload){
