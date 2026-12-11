@@ -1291,12 +1291,16 @@ export default function App() {
     const originalExt = String(file.originalName || file.name || '').match(/\.[^.]+$/)?.[0] || '';
     const approvedWithExt = /\.[^.]+$/.test(sourceName) ? sourceName : `${sourceName}${originalExt}`;
     const fileName = suggestCorrectedMediaFilename(approvedWithExt).replace(/[\/\\]/g, '_').slice(-120) || `${mediaType}.bin`;
-    const mediaId = `m_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
     const uid = auth.currentUser.uid;
+    // د هماغه فایل د بیا انتخاب پر مهال ثابت mediaId، څو نیمګړی multipart اپلوډ وموندل او بشپړ شي.
+    const uploadIdentity = `${uid}|${String(itemId)}|${section}|${folder}|${fileName}|${Number(file.size || 0)}`;
+    const uploadHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, uploadIdentity);
+    const mediaId = `m_${uploadHash.slice(0, 32)}`;
     const storagePath = `pending/${uid}/${mediaId}/${fileName}`;
     const mediaRef = doc(db, 'mediaAssets', mediaId);
     let blob = null;
     let metadataCreated = false;
+    let resumableMultipart = false;
     let uploadStage = 'د موبایل له حافظې څخه د فایل لوستل';
     try {
       const response = await fetch(file.uri);
@@ -1307,25 +1311,40 @@ export default function App() {
       if (size > 5 * 1024 * 1024 * 1024) throw new Error('د فایل اندازه له ۵ GB څخه زیاته ده.');
       const mimeType = file.mimeType || 'application/octet-stream';
       uploadStage = 'په Cloudflare D1 کې د فایل معلومات ثبتول';
-      await setDoc(mediaRef, {
-        mediaId, ownerUid: uid, itemId: String(itemId), section, folder, mediaType,
-        fileName, mimeType, size, storagePath, status: 'uploading', uploadComplete: false,
-        createdAt: serverTimestamp(), reviewedBy: null, storageProvider: 'cloudflare-r2'
-      });
+      const existingMedia = await getDoc(mediaRef);
+      if (existingMedia.exists()) {
+        const existingData = existingMedia.data() || {};
+        if (Number(existingData.size || 0) !== size || existingData.ownerUid !== uid) throw new Error('د همدې فایل د اپلوډ پېژندنه له بل فایل سره ټکر لري؛ د فایل نوم یا اړوند درس تایید کړئ.');
+        if (existingData.uploadComplete === true) return { ...file, mediaId, storagePath: existingData.storagePath || storagePath, storageProvider: 'cloudflare-r2' };
+      } else {
+        await setDoc(mediaRef, {
+          mediaId, ownerUid: uid, itemId: String(itemId), section, folder, mediaType,
+          fileName, mimeType, size, storagePath, status: 'uploading', uploadComplete: false,
+          createdAt: serverTimestamp(), reviewedBy: null, storageProvider: 'cloudflare-r2'
+        });
+      }
       metadataCreated = true;
       uploadStage = 'Cloudflare R2 ته د فایل اصلي معلومات پورته کول';
       const token = await auth.currentUser.getIdToken();
       let uploadResponse, uploadResult;
       if (size > 90 * 1024 * 1024) {
         const multipartBase = `${MEDIA_WORKER_URL}/upload-multipart/${encodeURIComponent(mediaId)}`;
+        const resumeKey = `mirath_multipart_resume_v1_${mediaId}`;
+        const savedResume = await AsyncStorage.getItem(resumeKey).then(raw => raw ? JSON.parse(raw) : null).catch(() => null);
         const initResponse = await fetch(`${multipartBase}/init`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
         const initResult = await initResponse.json().catch(() => ({}));
         if (!initResponse.ok || !initResult.uploadId) throw new Error(initResult.error || 'د لوی فایل multipart اپلوډ پیل نه شو.');
+        resumableMultipart = true;
         const chunkSize = 8 * 1024 * 1024;
+        const sameUpload = savedResume?.uploadId === initResult.uploadId && Number(savedResume?.size) === size && Number(savedResume?.chunkSize) === chunkSize;
+        const partsByNumber = new Map((sameUpload && Array.isArray(savedResume.parts) ? savedResume.parts : []).map(part => [Number(part.partNumber), part]));
         const parts = [];
         try {
-          let partNumber = 1;
-          for (let offset = 0; offset < size; offset += chunkSize, partNumber++) {
+          const totalParts = Math.ceil(size / chunkSize);
+          for (let partNumber = 1; partNumber <= totalParts; partNumber++) {
+            const savedPart = partsByNumber.get(partNumber);
+            if (savedPart?.etag) { parts.push({ partNumber, etag: savedPart.etag }); continue; }
+            const offset = (partNumber - 1) * chunkSize;
             const chunk = blob.slice(offset, Math.min(offset + chunkSize, size));
             const partResponse = await fetch(`${multipartBase}/part/${encodeURIComponent(initResult.uploadId)}/${partNumber}`, {
               method: 'PUT',
@@ -1334,7 +1353,10 @@ export default function App() {
             });
             const partResult = await partResponse.json().catch(() => ({}));
             if (!partResponse.ok || !partResult.etag) throw new Error(partResult.error || `د فایل ${partNumber} برخه پورته نه شوه.`);
-            parts.push({ partNumber, etag: partResult.etag });
+            const completedPart = { partNumber, etag: partResult.etag };
+            parts.push(completedPart);
+            partsByNumber.set(partNumber, completedPart);
+            await AsyncStorage.setItem(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] }));
           }
           uploadResponse = await fetch(`${multipartBase}/complete`, {
             method: 'POST',
@@ -1342,8 +1364,10 @@ export default function App() {
             body: JSON.stringify({ uploadId: initResult.uploadId, parts })
           });
           uploadResult = await uploadResponse.json().catch(() => ({}));
+          if (uploadResponse.ok && uploadResult.success) await AsyncStorage.removeItem(resumeKey);
         } catch (multipartError) {
-          try { await fetch(`${multipartBase}/abort`, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ uploadId: initResult.uploadId }) }); } catch (abortError) {}
+          // د انټرنېټ لنډمهاله پرې کېدو پر مهال multipart مه لغوه کوئ؛ په بل ځل له ثبت شوو برخو دوام کوي.
+          await AsyncStorage.setItem(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] })).catch(() => {});
           throw multipartError;
         }
       } else {
@@ -1361,7 +1385,7 @@ export default function App() {
       try { blob.close?.(); } catch (error) {}
       return { ...file, storagePath, mediaId, reviewStatus: 'pending', storageProvider: 'cloudflare-r2' };
     } catch (error) {
-      if (metadataCreated) {
+      if (metadataCreated && !resumableMultipart) {
         try {
           const token = await auth.currentUser.getIdToken();
           await fetch(`${MEDIA_WORKER_URL}/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
@@ -7428,9 +7452,10 @@ export default function App() {
     const currentIndex = siblings.indexOf(name);
     if (currentIndex < 0) { Alert.alert('فولډر ونه موندل شو', 'فولډر په اوسني علمي جوړښت کې ونه موندل شو.'); return; }
     const next = siblings.filter(value => value !== name);
-    // د هدف مسلسل نمبر ته نږدې د همدې parent د فولډرونو ځای پیدا کېږي؛ د اصلي/فرعي اړیکه نه ماتیږي.
-    const insertAt = next.filter(value => getFolderSequenceNumber(canonical, value, parent) < targetNumber).length;
-    next.splice(Math.min(insertAt, next.length), 0, name);
+    // هدف نمبر د ایستل شوي فولډر له حذف وروسته د نوي لېست مستقیم موقعیت دی.
+    // بېلګه: [۱،۲،۳،۴] کې ۱ په ۳ انتقالول باید [۲،۳،۱،۴] جوړ کړي.
+    const insertAt = Math.max(0, Math.min(targetNumber - 1, next.length));
+    next.splice(insertAt, 0, name);
     const listKey = parent ? `${canonical}::${parent}` : canonical;
     const nextAdmin = { ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: next } };
     const saved = await saveFolderAdmin(nextAdmin, 'reorderFolders');
