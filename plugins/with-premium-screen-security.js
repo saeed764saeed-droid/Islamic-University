@@ -2,6 +2,7 @@
 const {
   withDangerousMod,
   withMainApplication,
+  withAndroidManifest,
 } = require('@expo/config-plugins');
 
 const fs = require('fs');
@@ -11,6 +12,15 @@ const PACKAGE_NAME =
   'com.bookstore13579.mirathislam.security';
 
 function withPremiumScreenSecurity(config) {
+  config = withAndroidManifest(config, (mod) => {
+    const manifest = mod.modResults.manifest;
+    const permissions = manifest['uses-permission'] || [];
+    const required = ['android.permission.MODIFY_AUDIO_SETTINGS', 'android.permission.BLUETOOTH_CONNECT'];
+    required.forEach(name => { if (!permissions.some(item => item.$?.['android:name'] === name)) permissions.push({ $: { 'android:name': name } }); });
+    manifest['uses-permission'] = permissions;
+    return mod;
+  });
+
   config = withMainApplication(config, (mod) => {
     const file = mod.modResults;
 
@@ -85,6 +95,10 @@ function withPremiumScreenSecurity(config) {
       const source = `package ${PACKAGE_NAME}
 
 import android.view.WindowManager
+import android.content.Context
+import android.media.AudioManager
+import android.media.AudioDeviceInfo
+import android.os.Build
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
 import com.facebook.react.bridge.Promise
@@ -129,6 +143,63 @@ class PremiumScreenSecurityModule(
           "SECURE_MODE_FAILED",
           error
         )
+      }
+    }
+  }
+
+  @ReactMethod
+  fun setAudioOutputRoute(route: String, promise: Promise) {
+    val activity = reactApplicationContext.currentActivity
+    if (activity == null) {
+      promise.reject("NO_ACTIVITY", "No active Android activity is available")
+      return
+    }
+    activity.runOnUiThread {
+      try {
+        val audioManager = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        when (route.lowercase()) {
+          "default" -> {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+            try { audioManager.stopBluetoothSco() } catch (_: Exception) {}
+            audioManager.isSpeakerphoneOn = false
+            audioManager.mode = AudioManager.MODE_NORMAL
+            promise.resolve(true)
+          }
+          "speaker" -> {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+              if (device == null || !audioManager.setCommunicationDevice(device)) throw IllegalStateException("د موبایل سپیکر د غږ مسیر په توګه ونه ټاکل شو.")
+            } else {
+              audioManager.isSpeakerphoneOn = true
+            }
+            promise.resolve(true)
+          }
+          "earpiece" -> {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+              if (device == null || !audioManager.setCommunicationDevice(device)) throw IllegalStateException("دا موبایل د غوږ داخلي سپیکر نه لري یا مسیر یې ونه ټاکل شو.")
+            } else {
+              audioManager.isSpeakerphoneOn = false
+            }
+            promise.resolve(true)
+          }
+          "bluetooth" -> {
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+              val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+              if (device == null || !audioManager.setCommunicationDevice(device)) throw IllegalStateException("Bluetooth غږیز وسیله نه ده نښلول شوې یا اجازه نه لري.")
+            } else {
+              audioManager.startBluetoothSco()
+              audioManager.isBluetoothScoOn = true
+            }
+            promise.resolve(true)
+          }
+          else -> promise.reject("INVALID_AUDIO_ROUTE", "Unsupported audio output route: $route")
+        }
+      } catch (error: Exception) {
+        promise.reject("AUDIO_ROUTE_FAILED", error.message ?: "د غږ مسیر بدل نه شو.", error)
       }
     }
   }
