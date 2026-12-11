@@ -7553,19 +7553,22 @@ export default function App() {
     catch (error) { Alert.alert('د نړیوال ترتیب ستونزه', error?.message || 'ترتیب په سرور کې خوندي نه شو؛ محلي ترتیب خوندي پاتې شو.'); }
   }
 
-  // د یوې علمي برخې د اصلي او ټولو فرعي فولډرونو ګډ مسلسل نمبر.
-  // نمبرونه یوازې د ښودلو لپاره محاسبه کېږي؛ د پخوانیو فولډرونو نومونه/ID نه بدلوي.
+  // د فولډر مسلسل نمبر د هرې کچې لپاره جلا محاسبه کېږي:
+  // د علمي برخې اصلي فولډرونه له ۱ پیلېږي؛ د هر اصلي فولډر فرعي فولډرونه هم له ۱ پیلېږي.
+  // د فرعي فولډر شمېر هېڅکله د اصلي فولډرونو له شمېر سره نه جمع کېږي.
   function getFolderSequenceNumber(section, folderName, parentName = '') {
-    const roots = getOrderedSectionFolders(section);
-    const sequence = [];
-    for (const root of roots) {
-      sequence.push({ name: getFolderNameValue(root.name), parent: '' });
-      const children = getOrderedSubFolders(section, root.name);
-      for (const child of children) sequence.push({ name: getFolderNameValue(child), parent: getFolderNameValue(root.name) });
-    }
     const targetName = getFolderNameValue(folderName);
     const targetParent = getFolderNameValue(parentName);
-    const index = sequence.findIndex(row => row.name === targetName && row.parent === targetParent);
+    if (!targetName) return 0;
+
+    if (targetParent) {
+      const siblings = getOrderedSubFolders(section, targetParent).map(getFolderNameValue);
+      const index = siblings.findIndex(name => name === targetName);
+      return index >= 0 ? index + 1 : 0;
+    }
+
+    const roots = getOrderedSectionFolders(section).map(row => getFolderNameValue(row.name));
+    const index = roots.findIndex(name => name === targetName);
     return index >= 0 ? index + 1 : 0;
   }
 
@@ -8571,6 +8574,7 @@ export default function App() {
                       <View style={{ borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
                         <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
                           <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
+                          <View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(folderIndex + 1).padStart(2, '0')}</Text></View>
                           <View style={{ backgroundColor: '#31533F', borderRadius: 16, borderWidth: 1, borderColor: '#6E8C6F', paddingHorizontal: 9, paddingVertical: 3 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{subCount + childCount}</Text></View>
                         </TouchableOpacity>
                         <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))}><Text style={{ color: COLORS.gold, fontSize: 19 }}>{isFolderOpen ? '⌄' : '‹'}</Text></TouchableOpacity>
@@ -8585,7 +8589,7 @@ export default function App() {
                       {getOrderedSubFolders(orderedSection, folder.name).map((child, childIndex) => {
                         const childRows = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName));
                         return <View key={`${folderKey}::${child}`} style={{ marginRight: 43, marginTop: 5 }}>
-                          <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
+                          <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(childIndex + 1).padStart(2, '0')}</Text></View><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
                           {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: 14, paddingVertical: 5, paddingHorizontal: 8 }}>
                             <TouchableOpacity onPress={() => moveAdminFolder(`${orderedSection}::${folder.name}`, childIndex, -1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↑ مخکې</Text></TouchableOpacity>
                             <TouchableOpacity onPress={() => moveAdminFolder(`${orderedSection}::${folder.name}`, childIndex, 1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↓ وروسته</Text></TouchableOpacity>
@@ -8995,7 +8999,7 @@ export default function App() {
               <Field textColor={settings.textColor} label="د نوي فولډر نوم" value={newAdminFolderName} onChangeText={setNewAdminFolderName} placeholder="د بېلګې په توګه: موضوعي تفسیرونه" />
               <GoldButton title="＋ فولډر اضافه کړئ" onPress={addQuranExtraFolder} />
             </View>}
-            {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean).map(name => (
+            {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean).map((name, index) => (
               <View key={name}>
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground }]}>
                   <TouchableOpacity style={styles.flexText} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }}>
