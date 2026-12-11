@@ -35,6 +35,7 @@ import * as Notifications from 'expo-notifications';
 import * as Location from 'expo-location';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
+import ReactNativeBlobUtil from 'react-native-blob-util';
 import * as Crypto from 'expo-crypto';
 import { zip, unzip } from 'react-native-zip-archive';
 import Pdf from 'react-native-pdf';
@@ -127,7 +128,8 @@ const STORAGE = {
   sharedResources: 'shared_academic_resources_v1',
   customSittaBooks: 'custom_hadith_books_v1',
   scholarTaxonomy: 'scholar_taxonomy_v1',
-  offlineMedia: 'offline_media_v1'
+  offlineMedia: 'offline_media_v1',
+  offlineDownloadResume: 'offline_download_resume_v1'
 };
 
 // د علماوو فولډرونه د اډمین له خوا جوړېږي او د اپلوډ شوو درسونو له نومونو سره په اتومات ډول زیاتېږي.
@@ -567,6 +569,7 @@ export default function App() {
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
   const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(null);
+  const offlineDownloadTasksRef = useRef(new Map());
   const [learningPathSection, setLearningPathSection] = useState('');
   const [learningPathFolder, setLearningPathFolder] = useState('');
 
@@ -4069,83 +4072,147 @@ export default function App() {
     } catch (error) { console.warn('Offline files cleanup skipped:', error?.message || error); }
   }
 
-  async function downloadMediaForOffline(remoteUri, displayName, mimeType, companionCoverUri = '') {
+  async function downloadMediaForOffline(remoteUri, displayName, mimeType, companionCoverUri = '', options = {}) {
     if (!remoteUri || !/^https?:\/\//i.test(remoteUri)) {
       Alert.alert('فایل نشته', 'دا فایل آنلاین URI نه لري؛ افلاین کاپي نه شي ډاونلوډ کېدای.');
       return null;
     }
-    try {
-      const existingOffline = await getOfflineMediaUri(remoteUri);
-      if (existingOffline && !companionCoverUri) {
-        Alert.alert('مخکې ډاونلوډ شوی', 'دا فایل له مخکې په موبایل کې د افلاین کارونې لپاره خوندي دی.');
-        return existingOffline;
-      }
-      const existingCoverOffline = companionCoverUri ? await getOfflineMediaUri(`${remoteUri}::cover`) : null;
-      if (existingOffline && existingCoverOffline) {
-        Alert.alert('مخکې ډاونلوډ شوی', 'آډیو او پوښ دواړه له مخکې په موبایل کې خوندي دي.');
-        return existingOffline;
-      }
-      const directory = `${FileSystem.documentDirectory}offline-media/`;
-      const dirInfo = await FileSystem.getInfoAsync(directory);
-      if (!dirInfo.exists) await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
-      const safeName = String(displayName || 'media-file').normalize('NFC').replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(-100);
-      const extension = mimeType === 'application/pdf' ? (/\.pdf$/i.test(safeName) ? '' : '.pdf') : (/\.[a-z0-9]{2,5}$/i.test(safeName) ? '' : '.mp3');
-      let destination = `${directory}${safeName}${extension}`;
-      const destinationInfo = await FileSystem.getInfoAsync(destination);
-      if (destinationInfo.exists && !existingOffline) {
-        const cleanBase = safeName.replace(/\.[^.]+$/, '');
-        destination = `${directory}${cleanBase}_${Date.now()}${extension}`;
-      }
-      setCloudflareStatus('فایل د افلاین کارونې لپاره ډاونلوډ کېږي...');
-      const resumable = !existingOffline ? FileSystem.createDownloadResumable(
-        remoteUri,
-        destination,
-        {},
-        progress => {
-          const expected = Number(progress.totalBytesExpectedToWrite || 0);
-          const written = Number(progress.totalBytesWritten || 0);
-          setOfflineDownloadProgress({
-            name: safeName,
-            written,
-            expected,
-            percent: expected > 0 ? Math.min(100, Math.floor((written / expected) * 100)) : null
-          });
+    const silent = options?.silent === true;
+    const mediaKey = getOfflineMediaKey(remoteUri);
+    const activeTask = offlineDownloadTasksRef.current.get(mediaKey);
+    if (activeTask) return activeTask;
+    const task = (async () => {
+      let destination = '';
+      let tempChunk = '';
+      try {
+        const existingOffline = await getOfflineMediaUri(remoteUri);
+        if (existingOffline && !companionCoverUri) {
+          if (!silent) Alert.alert('مخکې ډاونلوډ شوی', 'دا فایل له مخکې په موبایل کې د افلاین کارونې لپاره خوندي دی.');
+          return existingOffline;
         }
-      ) : null;
-      const result = existingOffline ? { uri: existingOffline, status: 200 } : await resumable.downloadAsync();
-      if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
-      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
-      const saved = raw ? JSON.parse(raw) : {};
-      saved[getOfflineMediaKey(remoteUri)] = result.uri;
-      // زړې نسخې او پخواني لینکونه هم د همدې محلي فایل موندلو وړ پاتې کېږي.
-      saved[remoteUri] = result.uri;
-      saved[`${getOfflineMediaKey(remoteUri)}::filename`] = `${safeName}${extension}`;
-      saved[`${remoteUri}::filename`] = `${safeName}${extension}`;
-      let offlineCoverUri = '';
-      if (companionCoverUri && !existingCoverOffline) {
-        try {
-          const coverDestination = `${directory}${Date.now()}_${safeName.replace(/\.[^.]+$/, '')}_cover.jpg`;
-          if (/^https?:\/\//i.test(companionCoverUri)) {
-            const coverResult = await FileSystem.downloadAsync(companionCoverUri, coverDestination);
-            if (coverResult.status >= 200 && coverResult.status < 300) offlineCoverUri = coverResult.uri;
+        const existingCoverOffline = companionCoverUri ? await getOfflineMediaUri(`${remoteUri}::cover`) : null;
+        if (existingOffline && existingCoverOffline) {
+          if (!silent) Alert.alert('مخکې ډاونلوډ شوی', 'آډیو او پوښ دواړه له مخکې په موبایل کې خوندي دي.');
+          return existingOffline;
+        }
+        const directory = `${FileSystem.documentDirectory}offline-media/`;
+        const dirInfo = await FileSystem.getInfoAsync(directory);
+        if (!dirInfo.exists) await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
+        const safeName = String(displayName || 'media-file').normalize('NFC').replace(/[\/\\:*?"<>|\u0000-\u001f]/g, '_').replace(/\s+/g, ' ').trim().slice(-100);
+        const extension = mimeType === 'application/pdf' ? (/\.pdf$/i.test(safeName) ? '' : '.pdf') : (/\.[a-z0-9]{2,5}$/i.test(safeName) ? '' : '.mp3');
+        const stableId = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, mediaKey);
+        destination = `${directory}${stableId}${extension}`;
+        tempChunk = `${directory}${stableId}.download-part`;
+        const existingPart = await FileSystem.getInfoAsync(destination);
+        let offset = existingPart.exists ? Number(existingPart.size || 0) : 0;
+        const resumeRaw = await AsyncStorage.getItem(STORAGE.offlineDownloadResume);
+        const resumeStore = resumeRaw ? JSON.parse(resumeRaw) : {};
+        const savedResume = resumeStore[mediaKey] || {};
+        let totalBytes = Number(savedResume.totalBytes || 0);
+        if (totalBytes > 0 && offset > totalBytes) {
+          // د سرچینې فایل بدل شوی یا پخوانۍ نیمګړې کاپي ناسمه ده؛ ناسمه tail نه ورزیاتوو.
+          await FileSystem.deleteAsync(destination, { idempotent: true });
+          offset = 0;
+          totalBytes = 0;
+        }
+        const chunkSize = 1024 * 1024; // هره برخه ۱ MB؛ د پرې کېدو پر مهال یوازې روانه برخه بیا غوښتل کېږي.
+        const destinationPath = destination.replace(/^file:\/\//, '');
+
+        // که اپ د وروستي chunk له لیکلو وروسته، خو د manifest له ثبت مخکې بند شوی وي، فایل بشپړ پېژنو.
+        if (totalBytes > 0 && offset === totalBytes) {
+          const rawOffline = await AsyncStorage.getItem(STORAGE.offlineMedia);
+          const offlineMap = rawOffline ? JSON.parse(rawOffline) : {};
+          offlineMap[mediaKey] = destination;
+          offlineMap[remoteUri] = destination;
+          offlineMap[`${mediaKey}::filename`] = `${safeName}${extension}`;
+          offlineMap[`${remoteUri}::filename`] = `${safeName}${extension}`;
+          await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(offlineMap));
+          delete resumeStore[mediaKey];
+          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          return destination;
+        }
+
+        setCloudflareStatus(offset > 0 ? `ډاونلوډ له ${formatFileSize(offset)} څخه دوام کوي...` : 'فایل د افلاین کارونې لپاره ډاونلوډ کېږي...');
+        setOfflineDownloadProgress({ mediaKey, name: safeName, written: offset, expected: totalBytes, percent: totalBytes > 0 ? Math.floor(offset / totalBytes * 100) : null, complete: false, resumed: offset > 0 });
+
+        if (!existingOffline) while (totalBytes === 0 || offset < totalBytes) {
+          await FileSystem.deleteAsync(tempChunk, { idempotent: true }).catch(() => {});
+          const end = totalBytes > 0 ? Math.min(offset + chunkSize - 1, totalBytes - 1) : offset + chunkSize - 1;
+          const chunkResult = await FileSystem.downloadAsync(remoteUri, tempChunk, { headers: { Range: `bytes=${offset}-${end}` } });
+          if (!chunkResult || chunkResult.status < 200 || chunkResult.status >= 300) throw new Error(`HTTP ${chunkResult?.status || 'unknown'}`);
+          const headerEntries = Object.entries(chunkResult.headers || {}).map(([key, value]) => [String(key).toLowerCase(), String(value)]);
+          const responseHeaders = Object.fromEntries(headerEntries);
+          const contentRange = responseHeaders['content-range'] || '';
+          const rangeMatch = contentRange.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+          if (chunkResult.status === 206 && rangeMatch) {
+            const responseStart = Number(rangeMatch[1]);
+            const responseEnd = Number(rangeMatch[2]);
+            totalBytes = Number(rangeMatch[3]);
+            if (responseStart !== offset || responseEnd < responseStart || responseEnd > end || !Number.isFinite(totalBytes)) throw new Error('د سرور Range ځواب ناسم دی.');
+          } else if (chunkResult.status === 200 && offset === 0) {
+            totalBytes = Number(responseHeaders['content-length'] || (await FileSystem.getInfoAsync(tempChunk)).size || 0);
           } else {
-            const coverInfo = await FileSystem.getInfoAsync(companionCoverUri);
-            if (coverInfo.exists) { await FileSystem.copyAsync({ from: companionCoverUri, to: coverDestination }); offlineCoverUri = coverDestination; }
+            throw new Error('سرور د نیمګړي فایل د دوام Range غوښتنه ونه منله؛ د فایل بشپړتیا خوندي وساتل شوه.');
           }
-          if (offlineCoverUri) saved[`${remoteUri}::cover`] = offlineCoverUri;
-        } catch (coverError) { console.warn('Offline cover download skipped:', coverError?.message || coverError); }
+          const tempInfo = await FileSystem.getInfoAsync(tempChunk);
+          if (!tempInfo.exists || !Number(tempInfo.size)) throw new Error('د ډاونلوډ برخه تشه ده.');
+          // د فایل ټولیزه اندازه تر append مخکې خوندي کوو؛ که برېښنا د append پر مهال پرې شي، په بل ځل به offset له فایل څخه ولوستل شي.
+          resumeStore[mediaKey] = { fileUri: destination, totalBytes, downloadedBytes: offset, displayName: safeName, mimeType, updatedAt: Date.now() };
+          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          const base64Chunk = await FileSystem.readAsStringAsync(tempChunk, { encoding: FileSystem.EncodingType.Base64 });
+          await ReactNativeBlobUtil.fs.appendFile(destinationPath, base64Chunk, 'base64');
+          offset += Number(tempInfo.size || 0);
+          await FileSystem.deleteAsync(tempChunk, { idempotent: true }).catch(() => {});
+          if (totalBytes > 0 && offset > totalBytes) throw new Error('د فایل اندازه له ټاکل شوې اندازې زیاته شوه؛ ډاونلوډ ودرول شو.');
+          const percent = totalBytes > 0 ? Math.min(100, Math.floor(offset / totalBytes * 100)) : null;
+          setOfflineDownloadProgress({ mediaKey, name: safeName, written: offset, expected: totalBytes, percent, complete: false, resumed: offset > Number(tempInfo.size || 0) });
+          resumeStore[mediaKey] = { fileUri: destination, totalBytes, downloadedBytes: offset, displayName: safeName, mimeType, updatedAt: Date.now() };
+          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          if (chunkResult.status === 200) break; // سرور ټول فایل په یوه ځواب کې ورکړی.
+          if (!tempInfo.size || tempInfo.size < chunkSize) break;
+        }
+
+        const finalUri = existingOffline || destination;
+        const finalInfo = await FileSystem.getInfoAsync(finalUri);
+        if (!finalInfo.exists || !Number(finalInfo.size) || (!existingOffline && totalBytes > 0 && Number(finalInfo.size) !== totalBytes)) throw new Error('فایل لا بشپړ نه دی؛ پاتې برخه به د بلې هڅې پر مهال دوام وکړي.');
+        const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+        const saved = raw ? JSON.parse(raw) : {};
+        saved[mediaKey] = finalUri;
+        saved[remoteUri] = finalUri;
+        saved[`${mediaKey}::filename`] = `${safeName}${extension}`;
+        saved[`${remoteUri}::filename`] = `${safeName}${extension}`;
+        let offlineCoverUri = '';
+        if (companionCoverUri && !existingCoverOffline) {
+          try {
+            const coverDestination = `${directory}${stableId}_cover.jpg`;
+            if (/^https?:\/\//i.test(companionCoverUri)) {
+              const coverResult = await FileSystem.downloadAsync(companionCoverUri, coverDestination);
+              if (coverResult.status >= 200 && coverResult.status < 300) offlineCoverUri = coverResult.uri;
+            } else {
+              const coverInfo = await FileSystem.getInfoAsync(companionCoverUri);
+              if (coverInfo.exists) { await FileSystem.copyAsync({ from: companionCoverUri, to: coverDestination }); offlineCoverUri = coverDestination; }
+            }
+            if (offlineCoverUri) saved[`${remoteUri}::cover`] = offlineCoverUri;
+          } catch (coverError) { console.warn('Offline cover download skipped:', coverError?.message || coverError); }
+        }
+        await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+        delete resumeStore[mediaKey];
+        await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+        setOfflineDownloadProgress({ mediaKey, name: safeName, written: totalBytes || finalInfo.size, expected: totalBytes || finalInfo.size, percent: 100, complete: true });
+        setTimeout(() => setOfflineDownloadProgress(current => current?.mediaKey === mediaKey ? null : current), 2500);
+        setCloudflareStatus('فایل په دې موبایل کې د افلاین کارونې لپاره خوندي شو.');
+        if (!silent) Alert.alert('ډاونلوډ بشپړ شو', 'فایل بشپړ او د افلاین کارونې لپاره خوندي شو.');
+        return finalUri;
+      } catch (error) {
+        if (tempChunk) await FileSystem.deleteAsync(tempChunk, { idempotent: true }).catch(() => {});
+        console.error('Offline chunk download error:', error);
+        setCloudflareStatus('ډاونلوډ ودرېد؛ نیمګړی فایل ساتل شوی. له انټرنېټ بېرته وصلېدو وروسته هماغه تڼۍ کېکاږئ.');
+        if (!silent) Alert.alert('ډاونلوډ ودرېد', 'د فایل بشپړې شوې برخې په موبایل کې خوندي دي. انټرنېټ بېرته وصل کړئ او هماغه ډاونلوډ تڼۍ کېکاږئ؛ یوازې پاتې برخه به ښکته شي.');
+        return null;
       }
-      await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
-      setOfflineDownloadProgress({ name: safeName, written: 1, expected: 1, percent: 100, complete: true });
-      setTimeout(() => setOfflineDownloadProgress(null), 1800);
-      setCloudflareStatus('فایل په دې موبایل کې د افلاین کارونې لپاره خوندي شو.');
-      Alert.alert('ډاونلوډ بشپړ شو', 'دا فایل اوس له انټرنېټ پرته هم پرانیستل کېدای شي.');
-      return result.uri;
-    } catch (error) {
-      console.error('Offline media download error:', error);
-      Alert.alert('ډاونلوډ ناکام شو', 'فایل ډاونلوډ نه شو. انټرنېټ، د فایل اجازه او د موبایل خالي ځای وګورئ.');
-      return null;
-    }
+    })();
+    offlineDownloadTasksRef.current.set(mediaKey, task);
+    try { return await task; } finally { offlineDownloadTasksRef.current.delete(mediaKey); }
   }
 
   async function downloadCurrentAudioOffline() {
@@ -4205,24 +4272,18 @@ export default function App() {
         try {
           const directory = `${FileSystem.documentDirectory}offline-media/`;
           await FileSystem.makeDirectoryAsync(directory, { intermediates: true });
-          const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
-          const saved = raw ? JSON.parse(raw) : {};
           for (let i = 0; i < candidates.length; i++) {
             const row = candidates[i];
             try {
-              const existing = saved[row.uri];
-              if (existing && (await FileSystem.getInfoAsync(existing)).exists) { success++; continue; }
+              const existing = await getOfflineMediaUri(row.uri);
+              if (existing) { success++; continue; }
               const safe = `${String(row.name || row.title).normalize('NFC').replace(/[\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 90) || `audio-${i + 1}`}.mp3`;
-              const destination = `${directory}${Date.now()}-${i}-${safe}`;
-              const result = await FileSystem.downloadAsync(row.uri, destination);
-              if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
-              saved[row.uri] = result.uri;
+              const localUri = await downloadMediaForOffline(row.uri, safe, 'audio/mpeg', '', { silent: true });
+              if (!localUri) throw new Error('ډاونلوډ نیمګړی پاتې شو؛ په بل ځل به له هماغه ځایه دوام وکړي.');
               success++;
-              if (success % 5 === 0) await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
             } catch (error) { failed++; console.warn('Offline bulk audio download failed:', row.uri, error?.message || error); }
             setBulkDownloadStatus(`آف‌لاین خوندي کېږي: ${i + 1}/${candidates.length} · بریالي ${success} · ناکام ${failed}`);
           }
-          await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
           Alert.alert('ډاونلوډ بشپړ شو', `${success} آډیو فایلونه په موبایل کې خوندي شول.${failed ? ` ${failed} فایلونه د شبکې یا سرور د ستونزې له امله پاتې شول.` : ''}`);
         } catch (error) { Alert.alert('ډاونلوډ ناکام شو', error?.message || 'آف‌لاین فایلونه خوندي نه شول.'); }
         finally { setBulkDownloadBusy(false); setBulkDownloadStatus(''); }
@@ -4383,8 +4444,9 @@ export default function App() {
             try {
               if (/^(file|content):\/\//i.test(file.uri)) await FileSystem.copyAsync({ from: file.uri, to: destination });
               else {
-                const result = await FileSystem.downloadAsync(file.uri, destination);
-                if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
+                const offlineUri = await downloadMediaForOffline(file.uri, finalName, file.mimeType || 'application/octet-stream', '', { silent: true });
+                if (!offlineUri) throw new Error('فایل بشپړ نه شو؛ پاتې برخه به په بل ځل دوام وکړي.');
+                await FileSystem.copyAsync({ from: offlineUri, to: destination });
               }
               downloaded++;
             } catch (error) { failed++; console.warn('Bulk file skipped:', file.uri, error?.message || error); }
@@ -8096,7 +8158,7 @@ export default function App() {
         <View style={{ backgroundColor: COLORS.card2, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
           <Text style={{ color: COLORS.white, textAlign: 'right', fontSize: 12 }} numberOfLines={1}>
             {offlineDownloadProgress.complete ? 'ډاونلوډ بشپړ شو' : `ډاونلوډ کېږي: ${offlineDownloadProgress.name}`}
-            {offlineDownloadProgress.percent != null ? ` · ${offlineDownloadProgress.percent}%` : ''}
+            {offlineDownloadProgress.percent != null ? ` · ${offlineDownloadProgress.percent}%` : ''}{offlineDownloadProgress.resumed ? ' · له پخواني ځایه دوام' : ''}
           </Text>
           <View style={{ height: 5, backgroundColor: COLORS.background, borderRadius: 5, overflow: 'hidden', marginTop: 6 }}>
             <View style={{ height: 5, width: `${offlineDownloadProgress.percent || 0}%`, backgroundColor: COLORS.gold, borderRadius: 5 }} />
@@ -8884,6 +8946,7 @@ export default function App() {
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
+                    <View style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></View>
                     <View style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 14, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
                   </TouchableOpacity>
                   {hasPermission('reorderFolders') && <><TouchableOpacity accessibilityLabel="فولډر پورته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Ionicons name="arrow-up-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity accessibilityLabel="فولډر ښکته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Ionicons name="arrow-down-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
@@ -8892,6 +8955,11 @@ export default function App() {
                   {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} style={{ paddingHorizontal: 3 }}><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>
                 </View>
+                {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 6 }}>
+                  <Text style={styles.smallMuted}>مسلسل نمبر</Text>
+                  <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} placeholderTextColor={COLORS.muted} style={{ minWidth: 58, maxWidth: 75, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 3, textAlign: 'center' }} />
+                  <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, child, selectedFolderParent, folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`] || getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '800' }}>ثبت ترتیب</Text></TouchableOpacity>
+                </View>}
               </View>
               {hasPermission('renameFolders') && editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
                 <View style={styles.formCard}>
@@ -8932,6 +9000,7 @@ export default function App() {
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground }]}>
                   <TouchableOpacity style={styles.flexText} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }}>
                     <Ionicons name="folder-open-outline" size={22} color={COLORS.gold} />
+                    <View style={{ minWidth: 27, height: 24, paddingHorizontal: 5, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text></View>
                     <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{name}</Text>
                   </TouchableOpacity>
                   {hasPermission('reorderFolders') && <>
@@ -8943,6 +9012,11 @@ export default function App() {
                   {hasPermission('deleteFolders') && <TouchableOpacity accessibilityLabel={`${name} حذفول`} onPress={() => deleteQuranExtraFolder(name)} style={{ padding: 5 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
                   <Text style={styles.lessonArrow}>‹</Text>
                 </View>
+                {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 5 }}>
+                  <Text style={styles.smallMuted}>مسلسل نمبر</Text>
+                  <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`quranExtra::${selectedAcademicType}::${name}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`quranExtra::${selectedAcademicType}::${name}`]: value }))} placeholder={String(index + 1)} placeholderTextColor={COLORS.muted} style={{ minWidth: 58, maxWidth: 75, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 3, textAlign: 'center' }} />
+                  <TouchableOpacity onPress={async () => { if (!requireCloudflarePermission('reorderFolders')) return; const target = Number(folderSequenceDrafts[`quranExtra::${selectedAcademicType}::${name}`] || index + 1); if (!Number.isInteger(target) || target < 1) { Alert.alert('ناسم نمبر', 'له ۱ څخه پورته مسلسل نمبر ولیکئ.'); return; } const list = [...(folderAdmin.quranExtra?.[selectedAcademicType] || [])].map(getFolderNameValue).filter(Boolean); const at = list.indexOf(name); if (at < 0) return; list.splice(at, 1); list.splice(Math.min(target - 1, list.length), 0, name); const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: list } }, 'reorderFolders'); if (saved) setFolderSequenceDrafts(old => ({ ...old, [`quranExtra::${selectedAcademicType}::${name}`]: '' })); }} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '800' }}>ثبت ترتیب</Text></TouchableOpacity>
+                </View>}
                 {hasPermission('renameFolders') && editingFolderKey === `quran:${name}` && <View style={styles.formCard}><Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړئ" onPress={() => renameQuranExtraFolder(name)} /><GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} /></View>}
               </View>
             ))}
@@ -9163,9 +9237,12 @@ export default function App() {
                     <View style={{ minWidth: 29, height: 26, paddingHorizontal: 3, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text></View>
                     {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <>
                       <TouchableOpacity onPress={() => { const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''); if (uri) startAudio({ ...item, audio: uri }, 0); else openItem(item); }} accessibilityLabel="آډیو واورئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                        <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ minWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
+                        {offlineDownloadProgress?.mediaKey && (item.audioTracks?.some(row => getOfflineMediaKey(row?.uri || row?.downloadUrl || (row?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(row.mediaId)}` : '')) === offlineDownloadProgress.mediaKey) || getOfflineMediaKey(item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '')) === offlineDownloadProgress.mediaKey) && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
+                      </View>
                     </>}
-                    {!!(item.pdf || item.pdfUrl || item.attachments?.some(file => String(file.type || file.mimeType || '').toLowerCase().includes('pdf'))) && <><TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="PDF پرانیزئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="document-text-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => downloadLessonPdfOffline(item)} accessibilityLabel="PDF آف‌لاین ډاونلوډ کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={17} color={COLORS.goldLight} /></TouchableOpacity></>}
+                    {!!(item.pdf || item.pdfUrl || item.attachments?.some(file => String(file.type || file.mimeType || '').toLowerCase().includes('pdf'))) && <><TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="PDF پرانیزئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="document-text-outline" size={18} color={COLORS.gold} /></TouchableOpacity><View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}><TouchableOpacity onPress={() => downloadLessonPdfOffline(item)} accessibilityLabel="PDF آف‌لاین ډاونلوډ کړئ" style={{ minWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={17} color={COLORS.goldLight} /></TouchableOpacity>{offlineDownloadProgress?.mediaKey === getOfflineMediaKey(item.remotePdfUri || item.pdf || item.pdfUrl || '') && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}</View></>}
                     <TouchableOpacity onPress={() => shareLessonLink(item)} accessibilityLabel="درس شریک کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="share-social-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
                     <TouchableOpacity onPress={() => openItem(item)} accessibilityLabel="درس پرانیزئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={17} color={COLORS.gold} /></TouchableOpacity>
                     {(hasPermission('editContent') || hasPermission('deleteContent')) && item.cloudReviewStatus === 'approved' && !item.isPrivate && !item.isPremium && !item.premiumOnly && <TouchableOpacity onPress={() => setBulkMoveLessonIds(old => old.includes(String(item.id)) ? old.filter(id => id !== String(item.id)) : [...old, String(item.id)])} accessibilityLabel="درس انتخاب کړئ" style={{ flex: 1, minWidth: 18, maxWidth: 26, height: 29, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={bulkMoveLessonIds.includes(String(item.id)) ? 'checkbox' : 'square-outline'} size={17} color={bulkMoveLessonIds.includes(String(item.id)) ? COLORS.gold : COLORS.muted} /></TouchableOpacity>}
@@ -9638,24 +9715,15 @@ export default function App() {
               {!!selectedItem?.source && <Text style={styles.smallMuted}>سرچینه: {selectedItem.source}</Text>}
               {!!selectedItem?.permission && <Text style={styles.smallMuted}>اجازه: {selectedItem.permission}</Text>}
             </View>
-            <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, paddingVertical: 7, paddingHorizontal: 8, marginBottom: 8, borderBottomWidth: 1, borderColor: COLORS.border }}>
-              <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="link-outline" size={22} color={COLORS.gold} />
-                <Text style={{ color: COLORS.muted, fontSize: 9 }}>لینک</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} />
-                <Text style={{ color: COLORS.muted, fontSize: 9 }}>خوښول</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => shareText(selectedItem?.title, selectedItem?.text || selectedItem?.description)} accessibilityLabel="درس شریکول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="share-social-outline" size={22} color={COLORS.gold} />
-                <Text style={{ color: COLORS.muted, fontSize: 9 }}>شریکول</Text>
-              </TouchableOpacity>
-              <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\\n${selectedItem?.scholar || ''}\\n${selectedItem?.section || ''}\\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
-                <Ionicons name="information-circle-outline" size={22} color={COLORS.gold} />
-                <Text style={{ color: COLORS.muted, fontSize: 9 }}>معلومات</Text>
-              </TouchableOpacity>
-            </View>
+            {/* د فایل لرونکي درس لپاره عمومي آیکنونه د فایل له نوم سره یوځای راځي؛ تش/تکراري جلا قطار نه جوړېږي. */}
+            {!(selectedItem?.audioTracks?.length || selectedItem?.audio || selectedItem?.pdf || selectedItem?.video) ? (
+              <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, paddingVertical: 7, marginBottom: 8, borderBottomWidth: 1, borderColor: COLORS.border }}>
+                <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => shareText(selectedItem?.title, selectedItem?.text || selectedItem?.description)} accessibilityLabel="درس شریکول" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+              </View>
+            ) : null}
 
             {(selectedItem?.linkedAudioMaterialId || selectedItem?.linkedPdfMaterialId || selectedItem?.linkedGeneralMaterialId) ? (() => {
               const audioSourceId = selectedItem.linkedAudioMaterialId || selectedItem.linkedGeneralMaterialId || '';
@@ -9737,9 +9805,16 @@ export default function App() {
                     <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(track.size)}{track.durationSeconds ? ` · ${formatDuration(track.durationSeconds * 1000)}` : ''}</Text>
                     <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 6, marginTop: 5 }}>
                       <TouchableOpacity onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={23} color={COLORS.gold} /></TouchableOpacity>
-                      <TouchableOpacity onPress={() => downloadLessonAudioOffline({ ...selectedItem, audioTracks: [], audio: track.uri, title: track.name || selectedItem.title })} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                        <TouchableOpacity onPress={() => downloadLessonAudioOffline({ ...selectedItem, audioTracks: [], audio: track.uri, title: track.name || selectedItem.title })} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                        {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(track.uri || '') && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
+                      </View>
                       <TouchableOpacity onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                      <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={21} color={COLORS.gold} /></TouchableOpacity>
+                      {index === 0 && <>
+                        <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={20} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
+                      </>}
                       {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'audio', fileId: track.id || String(index), value: track.name || '' })} accessibilityLabel="نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
                       {hasPermission('deleteContent') && selectedItem.id && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => Alert.alert('کلیپ حذف', `«${track.name || 'غږیز کلیپ'}» حذف شي؟`, [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSavedAudioTrack(selectedItem, track.id) }])} accessibilityLabel="حذف" style={{ padding: 7 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
                     </View>
@@ -9762,9 +9837,14 @@ export default function App() {
                 <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.audioSize)}{selectedItem.audioDurationSeconds ? ` · ${formatDuration(selectedItem.audioDurationSeconds * 1000)}` : ''}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
                   <TouchableOpacity onPress={() => startAudio(selectedItem, selectedItem.audioStartSeconds != null ? Number(selectedItem.audioStartSeconds) * 1000 : undefined)} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={24} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => downloadLessonAudioOffline(selectedItem)} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                    <TouchableOpacity onPress={() => downloadLessonAudioOffline(selectedItem)} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                    {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(selectedItem.audio || selectedItem.audioUrl || (selectedItem.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(selectedItem.audioMediaId)}` : '')) && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
+                  </View>
                   <TouchableOpacity onPress={() => shareFile(selectedItem.audio, 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                   <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                 </View>
               </View>
             ) : null}
@@ -9775,9 +9855,16 @@ export default function App() {
                 <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.pdfSize)}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
                   <TouchableOpacity onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 7 }}><Ionicons name="eye-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => downloadLessonPdfOffline(selectedItem)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                    <TouchableOpacity onPress={() => downloadLessonPdfOffline(selectedItem)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                    {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(selectedItem.remotePdfUri || selectedItem.pdf || selectedItem.pdfUrl || '') && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
+                  </View>
                   <TouchableOpacity onPress={() => shareFile(selectedItem.pdf, 'application/pdf')} accessibilityLabel="PDF شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                  {!selectedItem?.audio && !selectedItem?.audioTracks?.length && <>
+                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  </>}
                   {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'pdf', fileId: 'pdf', value: selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل' })} accessibilityLabel="د PDF نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
                 </View>
                 {hasPermission('editContent') && fileNameEdit?.type === 'pdf' ? (
@@ -9796,7 +9883,11 @@ export default function App() {
                 <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.videoDisplayName || 'ویډیويي فایل'}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around' }}>
                   <TouchableOpacity onPress={() => shareFile(selectedItem.video, 'video/*')} accessibilityLabel="ویډیو شریکول" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                  {!selectedItem?.audio && !selectedItem?.audioTracks?.length && !selectedItem?.pdf && <>
+                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  </>}
                 </View>
               </View>
             ) : null}
