@@ -565,6 +565,7 @@ export default function App() {
   const [cloudflareLoginExpanded, setCloudflareLoginExpanded] = useState(false);
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
+  const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(null);
   const [learningPathSection, setLearningPathSection] = useState('');
   const [learningPathFolder, setLearningPathFolder] = useState('');
 
@@ -4092,7 +4093,22 @@ export default function App() {
         destination = `${directory}${cleanBase}_${Date.now()}${extension}`;
       }
       setCloudflareStatus('فایل د افلاین کارونې لپاره ډاونلوډ کېږي...');
-      const result = existingOffline ? { uri: existingOffline, status: 200 } : await FileSystem.downloadAsync(remoteUri, destination);
+      const resumable = !existingOffline ? FileSystem.createDownloadResumable(
+        remoteUri,
+        destination,
+        {},
+        progress => {
+          const expected = Number(progress.totalBytesExpectedToWrite || 0);
+          const written = Number(progress.totalBytesWritten || 0);
+          setOfflineDownloadProgress({
+            name: safeName,
+            written,
+            expected,
+            percent: expected > 0 ? Math.min(100, Math.floor((written / expected) * 100)) : null
+          });
+        }
+      ) : null;
+      const result = existingOffline ? { uri: existingOffline, status: 200 } : await resumable.downloadAsync();
       if (result.status < 200 || result.status >= 300) throw new Error(`HTTP ${result.status}`);
       const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
@@ -4116,6 +4132,8 @@ export default function App() {
         } catch (coverError) { console.warn('Offline cover download skipped:', coverError?.message || coverError); }
       }
       await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+      setOfflineDownloadProgress({ name: safeName, written: 1, expected: 1, percent: 100, complete: true });
+      setTimeout(() => setOfflineDownloadProgress(null), 1800);
       setCloudflareStatus('فایل په دې موبایل کې د افلاین کارونې لپاره خوندي شو.');
       Alert.alert('ډاونلوډ بشپړ شو', 'دا فایل اوس له انټرنېټ پرته هم پرانیستل کېدای شي.');
       return result.uri;
@@ -8015,6 +8033,17 @@ export default function App() {
         backgroundColor={COLORS.background}
         barStyle="light-content"
       />
+      {offlineDownloadProgress ? (
+        <View style={{ backgroundColor: COLORS.card2, paddingHorizontal: 14, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+          <Text style={{ color: COLORS.white, textAlign: 'right', fontSize: 12 }} numberOfLines={1}>
+            {offlineDownloadProgress.complete ? 'ډاونلوډ بشپړ شو' : `ډاونلوډ کېږي: ${offlineDownloadProgress.name}`}
+            {offlineDownloadProgress.percent != null ? ` · ${offlineDownloadProgress.percent}%` : ''}
+          </Text>
+          <View style={{ height: 5, backgroundColor: COLORS.background, borderRadius: 5, overflow: 'hidden', marginTop: 6 }}>
+            <View style={{ height: 5, width: `${offlineDownloadProgress.percent || 0}%`, backgroundColor: COLORS.gold, borderRadius: 5 }} />
+          </View>
+        </View>
+      ) : null}
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
@@ -9543,17 +9572,17 @@ export default function App() {
               const selectedAudioTrack = audioSource?.audioTracks?.find(track => track.id === selectedItem.linkedAudioTrackId) || null;
               const pdfSource = pdfSourceId ? globalItems.find(row => row.id === pdfSourceId) : null;
               return (
-                <View style={styles.formCard}>
+                <View style={{ marginBottom: 8, paddingVertical: 5 }}>
                   <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د درس تړلي عمومي مواد</Text>
                   {!!audioSourceId && audioSource && (
-                    <View style={{ marginBottom: 10 }}>
+                    <View style={{ marginBottom: 5, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
                       <Text style={styles.smallMuted}>♫ آډیو: {audioSource.title}{selectedAudioTrack ? ` · ${selectedAudioTrack.name || 'ټاکلی کلیپ'}` : ''} · {audioSource.generalScope === 'subfolder' ? 'فرعي فولډر' : 'اصلي فولډر'}</Text>
                       <GoldButton title="♫ ټاکلی آډیو واوره" onPress={() => startAudio({ ...audioSource, audio: selectedAudioTrack?.uri || audioSource.audio }, selectedItem.linkedAudioStartSeconds != null ? selectedItem.linkedAudioStartSeconds * 1000 : (audioSource.audioStartSeconds != null ? audioSource.audioStartSeconds * 1000 : 0))} />
                     </View>
                   )}
                   {!!audioSourceId && !audioSource && <Text style={styles.smallMuted}>د آډیو ټاکل شوې سرچینه ونه موندل شوه.</Text>}
                   {!!pdfSourceId && pdfSource && (
-                    <View style={{ marginBottom: 10 }}>
+                    <View style={{ marginBottom: 5, paddingBottom: 5, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
                       <Text style={styles.smallMuted}>▤ PDF: {pdfSource.title} · {pdfSource.generalScope === 'subfolder' ? 'فرعي فولډر' : 'اصلي فولډر'}</Text>
                       <GoldButton title="▤ ټاکلی PDF مخ پرانیزه" secondary onPress={() => openPdf(pdfSource, selectedItem.linkedPdfPage || pdfSource.pdfPage || 1)} />
                     </View>
@@ -9564,7 +9593,7 @@ export default function App() {
               );
             })() : null}
 
-            {((selectedItem?.linkedSharedResources || []).length > 0 || (selectedItem?.sharedResourceIds || []).length > 0) ? <View style={styles.formCard}>
+            {((selectedItem?.linkedSharedResources || []).length > 0 || (selectedItem?.sharedResourceIds || []).length > 0) ? <View style={{ marginBottom: 8, paddingVertical: 5 }}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې درس اړوند فایلونه</Text>
               {(selectedItem.linkedSharedResources || []).length > 0
                 ? selectedItem.linkedSharedResources.map((resource, index) => {
@@ -9609,13 +9638,13 @@ export default function App() {
             ) : null}
             {selectedItem?.video ? <GoldButton title="▣ ویډیو فایل شریک کړئ" secondary onPress={() => shareFile(selectedItem.video, 'video/*')} /> : null}
             {Array.isArray(selectedItem?.audioTracks) && selectedItem.audioTracks.length > 0 ? (
-              <View style={styles.formCard}>
+              <View style={{ marginBottom: 8, paddingVertical: 5 }}>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې درس غږیز کلیپونه ({selectedItem.audioTracks.length})</Text>
                 {selectedItem.audioTracks.map((track, index) => (
-                  <View key={track.id || `${selectedItem.id}-audio-${index}`} style={{ paddingVertical: 9, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                  <View key={track.id || `${selectedItem.id}-audio-${index}`} style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
                     <Text style={[styles.lessonTitle, { color: COLORS.white }]}>{index + 1}. {track.name || `غږیز کلیپ ${index + 1}`}</Text>
                     <Text style={styles.smallMuted}>{formatFileSize(track.size)}{track.durationSeconds ? ` · ${formatDuration(track.durationSeconds * 1000)}` : ''}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 7 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'flex-start', gap: 6, marginTop: 5 }}>
                       {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <GoldButton title="✎ نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'audio', fileId: track.id || String(index), value: track.name || '' })} /> : null}
                       <GoldButton title="▶ واوره" onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} />
                       <GoldButton title="شریکول" secondary onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} />
@@ -9642,7 +9671,7 @@ export default function App() {
             ) : null}
 
             {selectedItem?.pdf ? (
-              <View style={styles.formCard}>
+              <View style={{ marginBottom: 8, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
                 <Text style={[styles.lessonTitle, { color: COLORS.white }]}>{selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل'}</Text>
                 <Text style={styles.smallMuted}>{formatFileSize(selectedItem.pdfSize)}</Text>
                 <GoldButton title="▤ PDF کتاب ولوله" onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} />
@@ -12411,24 +12440,24 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.card,
     borderWidth: 1,
     borderColor: COLORS.border,
-    borderRadius: 13,
-    padding: 17,
-    marginBottom: 15
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 8
   },
 
   detailTitle: {
     color: COLORS.gold,
-    fontSize: 21,
+    fontSize: 19,
     fontWeight: 'bold',
     textAlign: 'center',
-    marginBottom: 15
+    marginBottom: 7
   },
 
   detailText: {
     color: COLORS.muted,
-    fontSize: 13,
+    fontSize: 12,
     textAlign: 'right',
-    marginBottom: 15
+    marginBottom: 7
   },
 
   bodyText: {
