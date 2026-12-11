@@ -7439,7 +7439,6 @@ export default function App() {
     if (target < 0 || target >= source.length) return;
     const nextList = [...source];
     [nextList[index], nextList[target]] = [nextList[target], nextList[index]];
-    const orderKey = isAllah ? `${canonicalSection('عقیده او توحید')}::اسماء او صفات` : listKey;
     await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [orderKey]: nextList } }, 'reorderFolders');
   }
 
