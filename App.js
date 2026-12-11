@@ -18,11 +18,12 @@ import {
   ActivityIndicator,
   BackHandler,
   KeyboardAvoidingView,
-  NativeModules
+  NativeModules,
+  PermissionsAndroid
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -609,6 +610,7 @@ export default function App() {
   const [newSubFolderName, setNewSubFolderName] = useState('');
   const [editingFolderKey, setEditingFolderKey] = useState('');
   const [editingFolderName, setEditingFolderName] = useState('');
+  const [folderSequenceDrafts, setFolderSequenceDrafts] = useState({});
   const [newHomeCardTitle, setNewHomeCardTitle] = useState('');
   const [newHomeCardSubtitle, setNewHomeCardSubtitle] = useState('');
   const [newHomeCardSection, setNewHomeCardSection] = useState('');
@@ -705,7 +707,9 @@ export default function App() {
       activeItem?.premiumOnly === true ||
       activeItem?.accessType === 'private' ||
       activeItem?.visibility === 'private' ||
-      activeItem?.courseAccess === 'private'
+      activeItem?.courseAccess === 'private' ||
+      !!activeItem?.premiumCourseId ||
+      !!activeItem?.premiumLessonId
     );
     const protectedScreen = ['itemDetails', 'audioPlayer', 'pdfReader'].includes(screen);
     const shouldProtect = Platform.OS === 'android' && protectedScreen && isPrivateLesson;
@@ -4443,6 +4447,19 @@ export default function App() {
         shouldPlayInBackground: true,
         interruptionMode: 'doNotMix'
       });
+      // د خصوصي/قیمتي درسونو لپاره د ستر اډمین له خوا خوندي شوی آډیو مسیر وکاروه.
+      try {
+        const privateAudio = !!(item?.isPrivate || item?.isPremium || item?.premiumOnly || item?.accessType === 'private' || item?.visibility === 'private' || item?.courseAccess === 'private' || item?.premiumCourseId || item?.premiumLessonId);
+        const route = privateAudio ? await getScholarAudioOutputRoute(item?.isPremium || item?.premiumCourseId || item?.premiumLessonId ? 'premium' : 'qa') : 'default';
+        if (route === 'bluetooth' && Platform.OS === 'android' && Number(Platform.Version) >= 31 && PermissionsAndroid?.PERMISSIONS?.BLUETOOTH_CONNECT) {
+          const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT);
+          if (granted !== PermissionsAndroid.RESULTS.GRANTED) throw new Error('د Bluetooth غږ مسیر لپاره د Android اجازه اړینه ده.');
+        }
+        await NativeModules?.PremiumScreenSecurity?.setAudioOutputRoute?.(route || 'default');
+      } catch (routeError) {
+        try { await NativeModules?.PremiumScreenSecurity?.setAudioOutputRoute?.('default'); } catch (_) {}
+        console.warn('Audio output route was not applied:', routeError?.message || routeError);
+      }
       if (endAt != null && (!Number.isFinite(endAt) || endAt <= startAt)) { Alert.alert('ناسم وخت', 'د آډیو پای وخت باید د پیل له وخت څخه وروسته وي.'); return; }
       pendingAudioSeekRef.current = startAt;
       const offlineUri = item?.isPremium === true ? null : await getOfflineMediaUri(item.audio);
@@ -7336,6 +7353,32 @@ export default function App() {
     else await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: nextList } }, 'reorderFolders');
   }
 
+  async function moveFolderToSequenceNumber(section, folderName, parentName = '', requestedNumber) {
+    if (!requireCloudflarePermission('reorderFolders', 'د فولډرونو د ترتیب بدلولو اجازه نه لرئ.')) return;
+    const targetNumber = Number(String(requestedNumber || '').replace(/[۰-۹٠-٩]/g, digit => ({'۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9','٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'}[digit] || digit)));
+    if (!Number.isInteger(targetNumber) || targetNumber < 1) { Alert.alert('ناسم نمبر', 'د فولډر لپاره له ۱ څخه پورته مسلسل نمبر ولیکئ.'); return; }
+    const canonical = canonicalSection(section);
+    const parent = getFolderNameValue(parentName);
+    const name = getFolderNameValue(folderName);
+    const siblings = parent
+      ? getOrderedSubFolders(canonical, parent).map(getFolderNameValue)
+      : getOrderedSectionFolders(canonical).map(row => getFolderNameValue(row.name));
+    const currentIndex = siblings.indexOf(name);
+    if (currentIndex < 0) { Alert.alert('فولډر ونه موندل شو', 'فولډر په اوسني علمي جوړښت کې ونه موندل شو.'); return; }
+    const next = siblings.filter(value => value !== name);
+    // د هدف مسلسل نمبر ته نږدې د همدې parent د فولډرونو ځای پیدا کېږي؛ د اصلي/فرعي اړیکه نه ماتیږي.
+    const insertAt = next.filter(value => getFolderSequenceNumber(canonical, value, parent) < targetNumber).length;
+    next.splice(Math.min(insertAt, next.length), 0, name);
+    const listKey = parent ? `${canonical}::${parent}` : canonical;
+    const nextAdmin = { ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: next } };
+    const saved = await saveFolderAdmin(nextAdmin, 'reorderFolders');
+    if (saved) {
+      const key = `${canonical}::${parent}::${name}`;
+      setFolderSequenceDrafts(old => ({ ...old, [key]: '' }));
+      Alert.alert('ترتیب بدل شو', `«${name}» د همدې فولډرونو په لېست کې نوي ځای ته ولېږدول شو. د نورو فولډرونو مسلسل شمېرې هم په اتومات ډول تازه شوې.`);
+    }
+  }
+
   function getOrderedSectionFolders(section) {
     const base = getSectionFolders(section);
     const order = folderAdmin.sectionOrder?.[canonicalSection(section)] || folderAdmin.sectionOrder?.[section];
@@ -7446,6 +7489,22 @@ export default function App() {
     setScholarNames(allNames); await saveData(STORAGE.scholarNames, allNames);
     try { await workerAdminCall('updateScholarFolders', { mode: 'reorder', orderedNames: allNames }); }
     catch (error) { Alert.alert('د نړیوال ترتیب ستونزه', error?.message || 'ترتیب په سرور کې خوندي نه شو؛ محلي ترتیب خوندي پاتې شو.'); }
+  }
+
+  // د یوې علمي برخې د اصلي او ټولو فرعي فولډرونو ګډ مسلسل نمبر.
+  // نمبرونه یوازې د ښودلو لپاره محاسبه کېږي؛ د پخوانیو فولډرونو نومونه/ID نه بدلوي.
+  function getFolderSequenceNumber(section, folderName, parentName = '') {
+    const roots = getOrderedSectionFolders(section);
+    const sequence = [];
+    for (const root of roots) {
+      sequence.push({ name: getFolderNameValue(root.name), parent: '' });
+      const children = getOrderedSubFolders(section, root.name);
+      for (const child of children) sequence.push({ name: getFolderNameValue(child), parent: getFolderNameValue(root.name) });
+    }
+    const targetName = getFolderNameValue(folderName);
+    const targetParent = getFolderNameValue(parentName);
+    const index = sequence.findIndex(row => row.name === targetName && row.parent === targetParent);
+    return index >= 0 ? index + 1 : 0;
   }
 
   function openSection(section) {
@@ -8742,6 +8801,9 @@ export default function App() {
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
                     <TouchableOpacity onPress={() => { if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); } else openFolder(folder.name); }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                       <Ionicons name={hasChildren ? 'folder-open-outline' : ['book-outline','school-outline','library-outline','albums-outline','document-text-outline','bookmark-outline'][index % 6]} size={19} color={COLORS.gold} />
+                      <View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                        <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, folder.name, '')).padStart(2, '0')}</Text>
+                      </View>
                       <Text style={styles.lessonArrow}>‹</Text>
                     </TouchableOpacity>
                     {hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders') || hasPermission('manageLibrary') ? <View style={{ flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
@@ -8752,6 +8814,11 @@ export default function App() {
                       {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                     </View> : null}
                   </View>
+                  {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 5 }}>
+                    <Text style={styles.smallMuted}>نوی مسلسل نمبر</Text>
+                    <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::::${folder.name}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::::${folder.name}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, folder.name, ''))} placeholderTextColor={COLORS.muted} style={{ minWidth: 62, maxWidth: 82, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4, textAlign: 'center' }} />
+                    <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, folder.name, '', folderSequenceDrafts[`${canonicalSection(selectedSection)}::::${folder.name}`] || getFolderSequenceNumber(selectedSection, folder.name, ''))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '800' }}>ترتیب خوندي کړه</Text></TouchableOpacity>
+                  </View>}
                 </View>
                 {hasPermission('renameFolders') && editingFolderKey === `root:${folder.name}` && (
                   <View style={styles.formCard}>
@@ -9007,6 +9074,9 @@ export default function App() {
                         } else openFolder(child, selectedFolder);
                       }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="folder-open" size={19} color={COLORS.gold} />
+                        <View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                          <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolder)).padStart(2, '0')}</Text>
+                        </View>
                         <Text style={styles.smallMuted}>{getFolderItemCount({ name: child, parentName: selectedFolder })} {t("مواد")}</Text>
                       </TouchableOpacity>
                       <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 13 }}>
@@ -9016,6 +9086,11 @@ export default function App() {
                         {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                       </View>
                     </View>
+                  {hasPermission('reorderFolders') && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingBottom: 6 }}>
+                    <Text style={styles.smallMuted}>نوی مسلسل نمبر</Text>
+                    <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, child, selectedFolder))} placeholderTextColor={COLORS.muted} style={{ minWidth: 62, maxWidth: 82, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4, textAlign: 'center' }} />
+                    <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, child, selectedFolder, folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`] || getFolderSequenceNumber(selectedSection, child, selectedFolder))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '800' }}>ترتیب خوندي کړه</Text></TouchableOpacity>
+                  </View>}
                   </View>
                 ))}
                 {hasPermission('renameFolders') && editingFolderKey.startsWith('child:') && (
@@ -9563,7 +9638,24 @@ export default function App() {
               {!!selectedItem?.source && <Text style={styles.smallMuted}>سرچینه: {selectedItem.source}</Text>}
               {!!selectedItem?.permission && <Text style={styles.smallMuted}>اجازه: {selectedItem.permission}</Text>}
             </View>
-            <GoldButton title="🔗 د درس لینک شریک کړه (بې له ډاونلوډ)" secondary onPress={() => shareLessonLink(selectedItem)} />
+            <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, paddingVertical: 7, paddingHorizontal: 8, marginBottom: 8, borderBottomWidth: 1, borderColor: COLORS.border }}>
+              <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="link-outline" size={22} color={COLORS.gold} />
+                <Text style={{ color: COLORS.muted, fontSize: 9 }}>لینک</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} />
+                <Text style={{ color: COLORS.muted, fontSize: 9 }}>خوښول</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => shareText(selectedItem?.title, selectedItem?.text || selectedItem?.description)} accessibilityLabel="درس شریکول" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="share-social-outline" size={22} color={COLORS.gold} />
+                <Text style={{ color: COLORS.muted, fontSize: 9 }}>شریکول</Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\\n${selectedItem?.scholar || ''}\\n${selectedItem?.section || ''}\\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ minWidth: 42, minHeight: 38, alignItems: 'center', justifyContent: 'center' }}>
+                <Ionicons name="information-circle-outline" size={22} color={COLORS.gold} />
+                <Text style={{ color: COLORS.muted, fontSize: 9 }}>معلومات</Text>
+              </TouchableOpacity>
+            </View>
 
             {(selectedItem?.linkedAudioMaterialId || selectedItem?.linkedPdfMaterialId || selectedItem?.linkedGeneralMaterialId) ? (() => {
               const audioSourceId = selectedItem.linkedAudioMaterialId || selectedItem.linkedGeneralMaterialId || '';
@@ -9636,19 +9728,20 @@ export default function App() {
                 <Text style={styles.smallMuted}>د بشپړ کتاب د لوستلو تڼۍ هم لاندې شته. د آیت دقیق PDF مخ او د آډیو دقیق پیل یوازې هغه وخت کار کوي چې اډمین یې نقشه ثبت کړې وي.</Text>
               </View>
             ) : null}
-            {selectedItem?.video ? <GoldButton title="▣ ویډیو فایل شریک کړئ" secondary onPress={() => shareFile(selectedItem.video, 'video/*')} /> : null}
             {Array.isArray(selectedItem?.audioTracks) && selectedItem.audioTracks.length > 0 ? (
               <View style={{ marginBottom: 8, paddingVertical: 5 }}>
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې درس غږیز کلیپونه ({selectedItem.audioTracks.length})</Text>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې درس غږیز فایلونه ({selectedItem.audioTracks.length})</Text>
                 {selectedItem.audioTracks.map((track, index) => (
-                  <View key={track.id || `${selectedItem.id}-audio-${index}`} style={{ paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
-                    <Text style={[styles.lessonTitle, { color: COLORS.white }]}>{index + 1}. {track.name || `غږیز کلیپ ${index + 1}`}</Text>
-                    <Text style={styles.smallMuted}>{formatFileSize(track.size)}{track.durationSeconds ? ` · ${formatDuration(track.durationSeconds * 1000)}` : ''}</Text>
-                    <View style={{ flexDirection: 'row', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'flex-start', gap: 6, marginTop: 5 }}>
-                      {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <GoldButton title="✎ نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'audio', fileId: track.id || String(index), value: track.name || '' })} /> : null}
-                      <GoldButton title="▶ واوره" onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} />
-                      <GoldButton title="شریکول" secondary onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} />
-                      {hasPermission('deleteContent') && selectedItem.id && globalItems.some(row => row.id === selectedItem.id) ? <GoldButton title="حذف" secondary onPress={() => Alert.alert('کلیپ حذف', `«${track.name || 'غږیز کلیپ'}» حذف شي؟`, [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSavedAudioTrack(selectedItem, track.id) }])} /> : null}
+                  <View key={track.id || `${selectedItem.id}-audio-${index}`} style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                    <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{index + 1}. {track.name || `غږیز فایل ${index + 1}`}</Text>
+                    <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(track.size)}{track.durationSeconds ? ` · ${formatDuration(track.durationSeconds * 1000)}` : ''}</Text>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 6, marginTop: 5 }}>
+                      <TouchableOpacity onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={23} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => downloadLessonAudioOffline({ ...selectedItem, audioTracks: [], audio: track.uri, title: track.name || selectedItem.title })} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={21} color={COLORS.gold} /></TouchableOpacity>
+                      {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'audio', fileId: track.id || String(index), value: track.name || '' })} accessibilityLabel="نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                      {hasPermission('deleteContent') && selectedItem.id && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => Alert.alert('کلیپ حذف', `«${track.name || 'غږیز کلیپ'}» حذف شي؟`, [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSavedAudioTrack(selectedItem, track.id) }])} accessibilityLabel="حذف" style={{ padding: 7 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
                     </View>
                   </View>
                 ))}
@@ -9664,19 +9757,29 @@ export default function App() {
                 ) : null}
               </View>
             ) : selectedItem?.audio ? (
-              <>
-                <GoldButton title="▶ بیان واوره" onPress={() => startAudio(selectedItem, selectedItem.audioStartSeconds != null ? Number(selectedItem.audioStartSeconds) * 1000 : undefined)} />
-                <GoldButton title="♫ آډیو شریکول" secondary onPress={() => shareFile(selectedItem.audio, 'audio/*')} />
-              </>
+              <View style={{ marginBottom: 8, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.audioDisplayName || selectedItem.audioName || selectedItem.title || 'غږیز فایل'}</Text>
+                <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.audioSize)}{selectedItem.audioDurationSeconds ? ` · ${formatDuration(selectedItem.audioDurationSeconds * 1000)}` : ''}</Text>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
+                  <TouchableOpacity onPress={() => startAudio(selectedItem, selectedItem.audioStartSeconds != null ? Number(selectedItem.audioStartSeconds) * 1000 : undefined)} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={24} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => downloadLessonAudioOffline(selectedItem)} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.audio, 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                </View>
+              </View>
             ) : null}
 
             {selectedItem?.pdf ? (
-              <View style={{ marginBottom: 8, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
-                <Text style={[styles.lessonTitle, { color: COLORS.white }]}>{selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل'}</Text>
-                <Text style={styles.smallMuted}>{formatFileSize(selectedItem.pdfSize)}</Text>
-                <GoldButton title="▤ PDF کتاب ولوله" onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} />
-                <GoldButton title={t("PDF شریکول")} secondary onPress={() => shareFile(selectedItem.pdf, 'application/pdf')} />
-                {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <GoldButton title="✎ د PDF نوم بدلول" secondary onPress={() => setFileNameEdit({ type: 'pdf', fileId: 'pdf', value: selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل' })} /> : null}
+              <View style={{ marginBottom: 8, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل'}</Text>
+                <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.pdfSize)}</Text>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
+                  <TouchableOpacity onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 7 }}><Ionicons name="eye-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => downloadLessonPdfOffline(selectedItem)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.pdf, 'application/pdf')} accessibilityLabel="PDF شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                  {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'pdf', fileId: 'pdf', value: selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل' })} accessibilityLabel="د PDF نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                </View>
                 {hasPermission('editContent') && fileNameEdit?.type === 'pdf' ? (
                   <View style={{ marginTop: 8 }}>
                     <Field textColor={settings.textColor} label="د PDF نوی ښکاره کېدونکی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم نوم ولیکئ" />
@@ -9686,6 +9789,15 @@ export default function App() {
                     </View>
                   </View>
                 ) : null}
+              </View>
+            ) : null}
+            {selectedItem?.video ? (
+              <View style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.videoDisplayName || 'ویډیويي فایل'}</Text>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around' }}>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.video, 'video/*')} accessibilityLabel="ویډیو شریکول" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                </View>
               </View>
             ) : null}
 
@@ -9717,25 +9829,7 @@ export default function App() {
 
             {hasPermission('editContent') && selectedItem?.id && globalItems.some(row => row.id === selectedItem.id) && <GoldButton title="✎ دا مواد اصلاح / نوي کړئ" secondary onPress={() => openEditGlobalItem(selectedItem)} />}
 
-            <GoldButton
-              title={
-                isFavorite(selectedItem?.id)
-                  ? '♡ له خوښې لرې کول'
-                  : '♡ خوښې ته اضافه کول'
-              }
-              onPress={() => toggleFavorite(selectedItem)}
-            />
 
-            <GoldButton
-              title={t("درس شریکول")}
-              secondary
-              onPress={() =>
-                shareText(
-                  selectedItem?.title,
-                  selectedItem?.text || selectedItem?.description
-                )
-              }
-            />
           </ScrollView>
         )}
 
@@ -11252,7 +11346,7 @@ export default function App() {
         )}
 
         {screen === 'scholarQA' && (
-          <ScholarQA user={cloudflareUser} role={cloudflareRole} language={settings.language} onBack={goBack} />
+          <ScholarQA user={cloudflareUser} role={cloudflareRole} language={settings.language} canManageAudioRoute={hasPermission('editSettings')} onBack={goBack} />
         )}
 
         {screen === 'formalLearning' && (
@@ -11261,6 +11355,7 @@ export default function App() {
             role={cloudflareRole}
             canUploadCourses={hasPermission('courseUpload')}
             canUploadPremiumCourses={hasPermission('premiumCourseUpload') && hasPermission('upload')}
+            canManageAudioRoute={hasPermission('editSettings')}
             onBack={() => { setLearningPathSection(''); setLearningPathFolder(''); setScreen('learningPath'); }}
             onSettings={() => setScreen('settings')}
             onOpenLesson={item => openItem(item)}

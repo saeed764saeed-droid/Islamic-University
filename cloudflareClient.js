@@ -161,3 +161,11 @@ export function httpsCallable(_functions,name){
 export async function startPremiumPlayback(data) { await loadSession(); return api('/v1/call/startPremiumPlayback', { method:'POST', body:JSON.stringify(data || {}) }); }
 export async function adminRequest(action, data = {}) { await loadSession(); return api(`/v1/admin/${encodeURIComponent(action)}`, { method:'POST', body:JSON.stringify(data || {}) }); }
 export async function getMediaAuthHeaders() { await loadSession(); if(!token) await ensureScholarGuestSession(); return (token||guestToken) ? { Authorization: `Bearer ${token||guestToken}` } : {}; }
+
+// د خصوصي پوښتنو او قیمتي کورسونو لپاره د اډمین له خوا ټاکل شوی آډیو مسیر.
+export async function getScholarAudioOutputRoute(kind = 'premium') {
+  await loadSession();
+  const result = await api('/v1/call/getScholarQASettings', { method: 'POST', body: '{}' });
+  const value = kind === 'qa' ? result.qaAudioOutputRoute : result.premiumAudioOutputRoute;
+  return ['default','earpiece','speaker','bluetooth'].includes(value) ? value : (['default','earpiece','speaker','bluetooth'].includes(result.audioOutputRoute) ? result.audioOutputRoute : 'default');
+}

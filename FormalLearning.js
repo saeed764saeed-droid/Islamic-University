@@ -12,7 +12,7 @@ const WHITE = '#FFF8E8';
 const MUTED = '#D0C9B5';
 const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
-export default function FormalLearning({ user, role, canUploadCourses = false, canUploadPremiumCourses = false, onBack, onSettings, onOpenLesson }) {
+export default function FormalLearning({ user, role, canUploadCourses = false, canUploadPremiumCourses = false, canManageAudioRoute = false, onBack, onSettings, onOpenLesson }) {
   const [courses, setCourses] = useState([]);
   const [publishedLessons, setPublishedLessons] = useState([]);
   const [enrollments, setEnrollments] = useState({});
@@ -41,6 +41,7 @@ export default function FormalLearning({ user, role, canUploadCourses = false, c
   const [lessonPickerLimit, setLessonPickerLimit] = useState(40);
   const [questionsJson, setQuestionsJson] = useState('[\n  {"question":"د ازموینې پوښتنه ولیکئ","options":["لومړی ځواب","دویم ځواب","درېیم ځواب","څلورم ځواب"],"correctIndex":0}\n]');
   const [answers, setAnswers] = useState({});
+  const [premiumAudioOutputRoute, setPremiumAudioOutputRoute] = useState('default');
   const isAdmin = ['superadmin', 'admin'].includes(role) || canUploadCourses;
   const isSuperAdmin = role === 'superadmin';
   const functions = getFunctions();
@@ -55,6 +56,7 @@ export default function FormalLearning({ user, role, canUploadCourses = false, c
           getDocs(collection(db, 'publishedLessons'))
         ]);
         setCourses(courseSnap.docs.map(d => ({ id: d.id, ...d.data() })));
+        try { const audioCfg = await call('getScholarQASettings')({}); setPremiumAudioOutputRoute(['default','earpiece','speaker','bluetooth'].includes(audioCfg.data?.premiumAudioOutputRoute) ? audioCfg.data.premiumAudioOutputRoute : (audioCfg.data?.audioOutputRoute || 'default')); } catch (_) {}
         setPublishedLessons(lessonSnap.docs.map(d => { const data = d.data() || {}; return { ...data, ...(data.item || {}), id: d.id }; }));
       } catch (e) { setMessage(`د کورسونو لوستل ناکام شول: ${e.message || e}`); }
       finally { setLoading(false); }
@@ -115,6 +117,14 @@ export default function FormalLearning({ user, role, canUploadCourses = false, c
     } catch (e) { setMessage(e.message || 'ازموینه ثبت نه شوه.'); }
     finally { setBusy(false); }
   }
+  async function saveAudioOutputRoute(value) {
+    if (!canManageAudioRoute) { setMessage('د غږ مسیر د بدلولو اجازه نه لرئ.'); return; }
+    setBusy(true); setMessage('');
+    try { const result = await call('setScholarQASettings')({ premiumAudioOutputRoute: value }); if (result.data?.queued) { setMessage('د غږ مسیر بدلون د ستر اډمین د منظورۍ لپاره واستول شو؛ تر منظورۍ مخکې پخوانی مسیر فعال پاتې کېږي.'); } else { setPremiumAudioOutputRoute(value); setMessage('د خصوصي او قیمتي کورسونو د غږ مسیر خوندي شو؛ د زده‌کوونکو په پلی‌بک کې به د همدې تنظیم له مخې تطبیق شي.'); } }
+    catch (error) { setMessage(error.message || 'د غږ مسیر خوندي نه شو.'); }
+    finally { setBusy(false); }
+  }
+
   async function createCourse() {
     if (!title.trim() || selectedLessonIds.length === 0) { setMessage('د کورس نوم او لږ تر لږه یو تایید شوی درس وټاکئ.'); return; }
     let examQuestions;
@@ -263,6 +273,7 @@ export default function FormalLearning({ user, role, canUploadCourses = false, c
   return <View style={s.root}>
     <View style={s.header}><TouchableOpacity onPress={onBack}><Text style={s.back}>‹ بېرته</Text></TouchableOpacity><Text style={s.heading}>رسمي زده کړې او سند</Text></View>
     <ScrollView contentContainerStyle={s.content}>
+      {canManageAudioRoute && <View style={s.card}><Text style={s.title}>د خصوصي او قیمتي کورسونو د غږ مسیر</Text><Text style={s.muted}>دا تنظیم د خصوصي کورسونو د آډیو لپاره د زده‌کوونکو په موبایل کې کارول کېږي. د Bluetooth لپاره باید وسیله وصل او د Android اړوند اجازه ورکړل شوې وي.</Text><View style={{flexDirection:'row-reverse',flexWrap:'wrap',gap:7}}>{[['default','عادي مسیر'],['earpiece','د غوږ داخلي سپیکر'],['speaker','لاؤډسپیکر'],['bluetooth','Bluetooth']].map(([value,label])=><TouchableOpacity key={value} onPress={()=>saveAudioOutputRoute(value)} disabled={busy} style={[s.pickerChip,premiumAudioOutputRoute===value&&s.pickerChipActive]}><Text style={s.pickerChipText}>{premiumAudioOutputRoute===value?'☑ ':'□ '}{label}</Text></TouchableOpacity>)}</View></View>}
       <Text style={s.intro}>دا برخه د ثبت شوي ایمیل حساب لرونکو رسمي زده‌کوونکو لپاره ده. د کورس ټول درسونه بشپړ کړئ، وروستۍ ازموینه پاس کړئ او بیا خپل ډیجیټلي سند ترلاسه کړئ.</Text>
       {!user && <View style={s.card}>
         <Text style={s.text}>د رسمي زده کړو لپاره خپل ایمیل او لږ تر لږه ۸ توري پاسورډ ثبت کړئ. بې له حسابه کاروونکي د عام کتابتون آډیو او PDF کارولی شي.</Text>
