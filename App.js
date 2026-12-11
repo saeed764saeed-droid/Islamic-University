@@ -7255,6 +7255,12 @@ export default function App() {
       'تفسیر': ['تفسیر'],
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
     }[folderName] || []) : [];
+    if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
+      const sectionKey = canonicalSection(selectedSection);
+      const direct = folderItemCountIndex.get(`${sectionKey}\u0000${parentName}\u0000${folderName}`) || 0;
+      const unassigned = parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${folderName}`) || 0) : 0;
+      return direct + unassigned;
+    }
     return globalItems.filter(item => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
       const itemFolder = getFolderNameValue(item.folder);
@@ -7420,23 +7426,21 @@ export default function App() {
     const isAllah = listKey === 'allahNames';
     const [sectionKey, parentKey] = isAllah ? ['',''] : listKey.split('::');
     const activeRows = getSectionFolders(sectionKey || listKey);
-    const defaultRows = parentKey
-      ? (activeRows.find(row => row.name === parentKey)?.children || [])
-      : activeRows.map(row => row.name);
-    const savedOrder = isAllah ? getAllahNames() : (folderAdmin.sectionOrder?.[listKey] || []);
-    // د ثبت شوي ترتیب ترڅنګ نوي فولډرونه هم ورزیات کړه، څو هېڅ فولډر د حرکت له لېسته ونه وځي.
-    const source = isAllah
-      ? [...savedOrder]
-      : [...defaultRows].sort((a, b) => {
-          const ai = savedOrder.indexOf(a), bi = savedOrder.indexOf(b);
-          return (ai < 0 ? Number.MAX_SAFE_INTEGER : ai) - (bi < 0 ? Number.MAX_SAFE_INTEGER : bi);
-        });
+    const defaultRows = isAllah
+      ? getAllahNames()
+      : (parentKey
+          ? (activeRows.find(row => row.name === parentKey)?.children || [])
+          : activeRows.map(row => row.name));
+    const orderKey = isAllah ? `${canonicalSection('عقیده او توحید')}::اسماء او صفات` : listKey;
+    const savedOrder = folderAdmin.sectionOrder?.[orderKey] || [];
+    // ټول فولډرونه، د اسماء او صفاتو نومونه هم، له یوه واحد ترتیب-سیستم څخه استفاده کوي.
+    const source = normalizeFolderOrder(defaultRows, savedOrder);
     const target = index + direction;
     if (target < 0 || target >= source.length) return;
     const nextList = [...source];
     [nextList[index], nextList[target]] = [nextList[target], nextList[index]];
-    if (listKey === 'allahNames') await saveFolderAdmin({ ...folderAdmin, allahNames: nextList }, 'reorderFolders');
-    else await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: nextList } }, 'reorderFolders');
+    const orderKey = isAllah ? `${canonicalSection('عقیده او توحید')}::اسماء او صفات` : listKey;
+    await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [orderKey]: nextList } }, 'reorderFolders');
   }
 
   async function moveFolderToSequenceNumber(section, folderName, parentName = '', requestedNumber) {
@@ -7452,12 +7456,15 @@ export default function App() {
     const currentIndex = siblings.indexOf(name);
     if (currentIndex < 0) { Alert.alert('فولډر ونه موندل شو', 'فولډر په اوسني علمي جوړښت کې ونه موندل شو.'); return; }
     const next = siblings.filter(value => value !== name);
-    // هدف نمبر د ایستل شوي فولډر له حذف وروسته د نوي لېست مستقیم موقعیت دی.
-    // بېلګه: [۱،۲،۳،۴] کې ۱ په ۳ انتقالول باید [۲،۳،۱،۴] جوړ کړي.
+    // هدف نمبر د وروستي لېست موقعیت دی: ۵۰ -> ۳ باید درېیم ځای ته ولاړ شي.
     const insertAt = Math.max(0, Math.min(targetNumber - 1, next.length));
     next.splice(insertAt, 0, name);
     const listKey = parent ? `${canonical}::${parent}` : canonical;
-    const nextAdmin = { ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: next } };
+    // هره کچه خپل جلا order لري؛ د «اسماء او صفات» نومونه هم د همدې قاعدې تابع دي.
+    const nextAdmin = {
+      ...folderAdmin,
+      sectionOrder: { ...(folderAdmin.sectionOrder || {}), [listKey]: [...next] }
+    };
     const saved = await saveFolderAdmin(nextAdmin, 'reorderFolders');
     if (saved) {
       const key = `${canonical}::${parent}::${name}`;
@@ -7466,14 +7473,21 @@ export default function App() {
     }
   }
 
+  function normalizeFolderOrder(baseNames, savedOrder) {
+    const base = [...new Set((baseNames || []).map(getFolderNameValue).filter(Boolean))];
+    const saved = Array.isArray(savedOrder) ? savedOrder.map(getFolderNameValue).filter(Boolean) : [];
+    const valid = new Set(base);
+    const ordered = [...new Set(saved)].filter(name => valid.has(name));
+    for (const name of base) if (!ordered.includes(name)) ordered.push(name);
+    return ordered;
+  }
+
   function getOrderedSectionFolders(section) {
     const base = getSectionFolders(section);
-    const order = folderAdmin.sectionOrder?.[canonicalSection(section)] || folderAdmin.sectionOrder?.[section];
-    if (!order?.length) return base;
-    return [...base].sort((a, b) => {
-      const ai = order.indexOf(a.name), bi = order.indexOf(b.name);
-      return (ai < 0 ? 9999 : ai) - (bi < 0 ? 9999 : bi);
-    });
+    const key = canonicalSection(section);
+    const order = normalizeFolderOrder(base.map(row => row.name), folderAdmin.sectionOrder?.[key] || folderAdmin.sectionOrder?.[section]);
+    const rank = new Map(order.map((name, index) => [name, index]));
+    return [...base].sort((a, b) => (rank.get(getFolderNameValue(a.name)) ?? Number.MAX_SAFE_INTEGER) - (rank.get(getFolderNameValue(b.name)) ?? Number.MAX_SAFE_INTEGER));
   }
 
   function cleanAllahFolderName(value) {
@@ -7487,22 +7501,13 @@ export default function App() {
       : (getSectionFolders(section).find(row => getFolderNameValue(row.name) === parentName)?.children || []).map(getFolderNameValue).filter(Boolean);
     // زاړه ثبتونه کله ناکله د folderAdmin په children کې نه وي؛ له درسونو څخه یې هم راوباسو
     // څو د قرآن د لفظي ژباړې ۳۰ پخواني فولډرونه او نور میراثي فولډرونه ورک نه شي.
-    const inferred = globalItems
-      .filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(section))
-      .filter(item => {
-        const storedParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-        return storedParent === parentName;
-      })
-      .map(item => getFolderNameValue(item.folder))
+    const inferred = [...(folderHierarchyIndex.get(`${canonicalSection(section)}\u0000${parentName}`) || new Set())]
       .filter(name => name && name !== parentName);
     const base = [...new Set([...configured, ...inferred])];
     const key = `${canonicalSection(section)}::${parentName}`;
-    const order = folderAdmin.sectionOrder?.[key];
-    if (!order?.length) return base;
-    return [...base].sort((a, b) => {
-      const ai = order.indexOf(a), bi = order.indexOf(b);
-      return (ai < 0 ? 9999 : ai) - (bi < 0 ? 9999 : bi);
-    });
+    const order = normalizeFolderOrder(base, folderAdmin.sectionOrder?.[key]);
+    const rank = new Map(order.map((name, index) => [name, index]));
+    return [...base].sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER));
   }
 
   async function addScholarFolder() {
@@ -7904,7 +7909,53 @@ export default function App() {
     }).map(row => row.item);
   }
 
+  // د فولډرونو د پرانیستلو چټکتیا: د هر کارت لپاره د ټول کتابتون بیا بیا فلټر نه کوو.
+  // د برخې/والد/فولډر شمېرې په یوه تېرېدنه کې محاسبه او cache کېږي.
+  const folderItemCountIndex = useMemo(() => {
+    const index = new Map();
+    for (const item of globalItems) {
+      if (!item || item.isGeneralMaterial) continue;
+      const sectionKey = canonicalSection(item.section);
+      const folderName = getFolderNameValue(item.folder);
+      if (!folderName) continue;
+      const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+      const key = `${sectionKey}\u0000${parentName}\u0000${folderName}`;
+      index.set(key, (index.get(key) || 0) + 1);
+      // زاړه درسونه چې والد نه لري، د پخواني سازګارۍ لپاره د خالي والد تر څنګ د فولډر په والد نوم هم شمېرل کېږي.
+      if (!parentName) {
+        const rootKey = `${sectionKey}\u0000${folderName}\u0000${folderName}`;
+        index.set(rootKey, (index.get(rootKey) || 0) + 1);
+      }
+    }
+    return index;
+  }, [globalItems]);
+
+  const folderHierarchyIndex = useMemo(() => {
+    const index = new Map();
+    for (const item of globalItems) {
+      if (!item || item.isGeneralMaterial || !item.folder) continue;
+      const sectionKey = canonicalSection(item.section);
+      const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+      if (!parentName) continue;
+      const key = `${sectionKey}\u0000${parentName}`;
+      if (!index.has(key)) index.set(key, new Set());
+      index.get(key).add(getFolderNameValue(item.folder));
+    }
+    return index;
+  }, [globalItems]);
+
   const visibleFolderItems = useMemo(() => getFolderItems(), [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, selectedAcademicType]);
+  const visibleSubFolders = useMemo(
+    () => selectedFolderParent ? getOrderedSubFolders(selectedSection, selectedFolderParent) : [],
+    [globalItems, folderAdmin, selectedSection, selectedFolderParent]
+  );
+  const rootFolderDirectItems = useMemo(() => {
+    const rootName = getFolderNameValue(selectedFolderParent);
+    const sectionKey = canonicalSection(selectedSection);
+    if (!rootName) return [];
+    return globalItems.filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === sectionKey && getFolderNameValue(item.folder) === rootName && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootName))
+      .sort((a, b) => Number(a.folderSortOrder ?? a.sortOrder ?? Number.MAX_SAFE_INTEGER) - Number(b.folderSortOrder ?? b.sortOrder ?? Number.MAX_SAFE_INTEGER));
+  }, [globalItems, selectedSection, selectedFolderParent]);
 
   async function moveGlobalLesson(item, direction) {
     if (!requireCloudflarePermission('editContent', 'د درسونو د ترتیب بدلولو اجازه نه لرئ.')) return;
@@ -8930,10 +8981,10 @@ export default function App() {
             <PageHeader title={localizeAcademicName(selectedFolderParent, settings.language)} subtitle={localizeAcademicName(selectedSection, settings.language)} onBack={goBack} />
             <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې اصلي فولډر او ټولو فرعي فولډرونو درسونه ډاونلوډ'} secondary onPress={() => { const childNames = getOrderedSubFolders(selectedSection, selectedFolderParent); const rows = globalItems.filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection) && ((getFolderNameValue(item.folder) === getFolderNameValue(selectedFolderParent) && !getFolderNameValue(item.folderParent)) || getFolderNameValue(item.folderParent) === getFolderNameValue(selectedFolderParent) || childNames.includes(getFolderNameValue(item.folder)))); downloadItemsAsZip(rows, `${selectedSection}-${selectedFolderParent}`); }} />
             <GoldButton title="▣ د دې اصلي فولډر عمومي کتابونه، PDF او آډیو" secondary onPress={() => { setSelectedFolder(selectedFolderParent); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }} />
-            {getRootFolderDirectItems().length > 0 && <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اصلي فولډر مستقیم درسونه ({getRootFolderDirectItems().length})</Text>
+            {rootFolderDirectItems.length > 0 && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د اصلي فولډر مستقیم درسونه ({rootFolderDirectItems.length})</Text>
               <Text style={styles.smallMuted}>دا درسونه په اصلي فولډر کې ثبت شوي، نه په فرعي فولډرونو کې؛ پخوانۍ نسخه یې نه ښودل.</Text>
-              {getRootFolderDirectItems().map((item, index) => <View key={`root-direct-${item.id}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', gap: 5 }]}>
+              {rootFolderDirectItems.map((item, index) => <View key={`root-direct-${item.id}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', gap: 5 }]}>
                 <TouchableOpacity style={{ width: '100%', alignItems: 'center' }} onPress={() => openItem(item)}>
                   <Text style={[styles.lessonTitle, { textAlign: 'center' }]}>{index + 1}. {item.title || 'بې نومه درس'}</Text>
                   <Text style={[styles.smallMuted, { textAlign: 'center' }]}>{item.scholar || ''} {item.resourceCategory || item.resourceType || 'درس'}</Text>
@@ -8963,10 +9014,7 @@ export default function App() {
                 <Text style={styles.smallMuted}>د هر نوم ترتیب د پورته او ښکته تڼیو په وسیله بدلولای شئ.</Text>
               </View>
             )}
-            {(selectedFolderParent === 'اسماء او صفات'
-              ? getAllahNames()
-              : getOrderedSubFolders(selectedSection, selectedFolderParent)
-            ).slice(0, subfolderVisibleLimit).map((child, index) => (
+            {visibleSubFolders.slice(0, subfolderVisibleLimit).map((child, index) => (
               <React.Fragment key={child}>
               <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }]}>
                 <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
@@ -8999,7 +9047,7 @@ export default function App() {
               )}
               </React.Fragment>
             ))}
-            {(selectedFolderParent === 'اسماء او صفات' ? getAllahNames() : getOrderedSubFolders(selectedSection, selectedFolderParent)).length > subfolderVisibleLimit && <GoldButton secondary title={`نور فولډرونه وښایئ (${(selectedFolderParent === 'اسماء او صفات' ? getAllahNames() : getOrderedSubFolders(selectedSection, selectedFolderParent)).length - subfolderVisibleLimit} پاتې)`} onPress={() => setSubfolderVisibleLimit(limit => limit + 30)} />}
+            {visibleSubFolders.length > subfolderVisibleLimit && <GoldButton secondary title={`نور فولډرونه وښایئ (${visibleSubFolders.length - subfolderVisibleLimit} پاتې)`} onPress={() => setSubfolderVisibleLimit(limit => limit + 30)} />}
           </ScrollView>
         )}
 
