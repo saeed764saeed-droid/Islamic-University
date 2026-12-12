@@ -58,6 +58,7 @@ async function authRequest(path, email, password) {
   token = result.token; currentUser = withToken(result.user); await AsyncStorage.setItem(TOKEN_KEY, token); notify();
   return { user: currentUser };
 }
+export async function bootstrapTemporarySuperAdmin({code,username,displayName,password}) { await loadSession(); const response=await fetch(`${API_BASE_URL}/bootstrap/temporary-superadmin`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,username,displayName,password})}); const result=await response.json().catch(()=>({})); if(!response.ok)throw new Error(result.error||`Server error ${response.status}`); token=result.token; currentUser=withToken(result.user); await AsyncStorage.setItem(TOKEN_KEY,token); notify(); return {user:currentUser}; }
 export const signInWithEmailAndPassword = (_auth,email,password) => authRequest('/v1/auth/login',email,password);
 export const createUserWithEmailAndPassword = async (_auth,email,password) => {
   await loadSession();
