@@ -613,7 +613,8 @@ export default function App() {
   const [newSubFolderName, setNewSubFolderName] = useState('');
   const [editingFolderKey, setEditingFolderKey] = useState('');
   const [editingFolderName, setEditingFolderName] = useState('');
-  const [folderSequenceDrafts, setFolderSequenceDrafts] = useState({});
+  const [folderSequenceEdit, setFolderSequenceEdit] = useState(null);
+  const [folderSequenceEditValue, setFolderSequenceEditValue] = useState('');
   const [newHomeCardTitle, setNewHomeCardTitle] = useState('');
   const [newHomeCardSubtitle, setNewHomeCardSubtitle] = useState('');
   const [newHomeCardSection, setNewHomeCardSection] = useState('');
@@ -7445,6 +7446,31 @@ export default function App() {
     await saveFolderAdmin({ ...folderAdmin, sectionOrder: { ...(folderAdmin.sectionOrder || {}), [orderKey]: nextList } }, 'reorderFolders');
   }
 
+  function openFolderSequenceEditor(section, folderName, parentName = '', currentNumber, kind = 'hierarchy') {
+    if (!hasPermission('reorderFolders')) return;
+    setFolderSequenceEdit({ section, folderName, parentName, kind });
+    setFolderSequenceEditValue(String(currentNumber || 1));
+  }
+
+  async function saveFolderSequenceEditor() {
+    if (!folderSequenceEdit) return;
+    const raw = String(folderSequenceEditValue || '').replace(/[۰-۹٠-٩]/g, d => ({'۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9','٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'}[d] || d));
+    const target = Number(raw);
+    if (!Number.isInteger(target) || target < 1) { Alert.alert('ناسم نمبر', 'له ۱ څخه پورته مسلسل نمبر ولیکئ.'); return; }
+    if (folderSequenceEdit.kind === 'quranExtra') {
+      if (!requireCloudflarePermission('reorderFolders')) return;
+      const list = [...(folderAdmin.quranExtra?.[selectedAcademicType] || [])].map(getFolderNameValue).filter(Boolean);
+      const at = list.indexOf(folderSequenceEdit.folderName);
+      if (at < 0) return;
+      list.splice(at, 1); list.splice(Math.min(target - 1, list.length), 0, folderSequenceEdit.folderName);
+      const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: list } }, 'reorderFolders');
+      if (saved) setFolderSequenceEdit(null);
+      return;
+    }
+    await moveFolderToSequenceNumber(folderSequenceEdit.section, folderSequenceEdit.folderName, folderSequenceEdit.parentName, target);
+    setFolderSequenceEdit(null);
+  }
+
   async function moveFolderToSequenceNumber(section, folderName, parentName = '', requestedNumber) {
     if (!requireCloudflarePermission('reorderFolders', 'د فولډرونو د ترتیب بدلولو اجازه نه لرئ.')) return;
     const targetNumber = Number(String(requestedNumber || '').replace(/[۰-۹٠-٩]/g, digit => ({'۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9','٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'}[digit] || digit)));
@@ -9015,10 +9041,10 @@ export default function App() {
                   </TouchableOpacity>
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
                     <TouchableOpacity onPress={() => { if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); } else openFolder(folder.name); }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
-                      <Ionicons name={hasChildren ? 'folder-open-outline' : ['book-outline','school-outline','library-outline','albums-outline','document-text-outline','bookmark-outline'][index % 6]} size={19} color={COLORS.gold} />
-                      <View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                      <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
+                      <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, folder.name, '', getFolderSequenceNumber(selectedSection, folder.name, ''))} style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
                         <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, folder.name, '')).padStart(2, '0')}</Text>
-                      </View>
+                      </TouchableOpacity>
                       <Text style={styles.lessonArrow}>‹</Text>
                     </TouchableOpacity>
                     {hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders') || hasPermission('manageLibrary') ? <View style={{ flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
@@ -9029,11 +9055,6 @@ export default function App() {
                       {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                     </View> : null}
                   </View>
-                  {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 5 }}>
-                    <Text style={styles.smallMuted}>نوی مسلسل نمبر</Text>
-                    <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::::${folder.name}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::::${folder.name}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, folder.name, ''))} placeholderTextColor={COLORS.muted} style={{ minWidth: 62, maxWidth: 82, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4, textAlign: 'center' }} />
-                    <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, folder.name, '', folderSequenceDrafts[`${canonicalSection(selectedSection)}::::${folder.name}`] || getFolderSequenceNumber(selectedSection, folder.name, ''))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '800' }}>ترتیب خوندي کړه</Text></TouchableOpacity>
-                  </View>}
                 </View>
                 {hasPermission('renameFolders') && editingFolderKey === `root:${folder.name}` && (
                   <View style={styles.formCard}>
@@ -9096,7 +9117,7 @@ export default function App() {
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
-                    <View style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></View>
+                    <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolderParent, getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></TouchableOpacity>
                     <View style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 14, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
                   </TouchableOpacity>
                   {hasPermission('reorderFolders') && <><TouchableOpacity accessibilityLabel="فولډر پورته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Ionicons name="arrow-up-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity accessibilityLabel="فولډر ښکته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Ionicons name="arrow-down-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
@@ -9105,11 +9126,6 @@ export default function App() {
                   {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                   <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} style={{ paddingHorizontal: 3 }}><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>
                 </View>
-                {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 6 }}>
-                  <Text style={styles.smallMuted}>مسلسل نمبر</Text>
-                  <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} placeholderTextColor={COLORS.muted} style={{ minWidth: 58, maxWidth: 75, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 3, textAlign: 'center' }} />
-                  <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, child, selectedFolderParent, folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolderParent}::${child}`] || getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '800' }}>ثبت ترتیب</Text></TouchableOpacity>
-                </View>}
               </View>
               {hasPermission('renameFolders') && editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
                 <View style={styles.formCard}>
@@ -9150,7 +9166,7 @@ export default function App() {
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground }]}>
                   <TouchableOpacity style={styles.flexText} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }}>
                     <Ionicons name="folder-open-outline" size={22} color={COLORS.gold} />
-                    <View style={{ minWidth: 27, height: 24, paddingHorizontal: 5, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text></View>
+                    <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, name, '', index + 1, 'quranExtra')} style={{ minWidth: 27, height: 24, paddingHorizontal: 5, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text></TouchableOpacity>
                     <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight }]}>{name}</Text>
                   </TouchableOpacity>
                   {hasPermission('reorderFolders') && <>
@@ -9162,11 +9178,6 @@ export default function App() {
                   {hasPermission('deleteFolders') && <TouchableOpacity accessibilityLabel={`${name} حذفول`} onPress={() => deleteQuranExtraFolder(name)} style={{ padding: 5 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity>}
                   <Text style={styles.lessonArrow}>‹</Text>
                 </View>
-                {hasPermission('reorderFolders') && <View style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingTop: 5 }}>
-                  <Text style={styles.smallMuted}>مسلسل نمبر</Text>
-                  <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`quranExtra::${selectedAcademicType}::${name}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`quranExtra::${selectedAcademicType}::${name}`]: value }))} placeholder={String(index + 1)} placeholderTextColor={COLORS.muted} style={{ minWidth: 58, maxWidth: 75, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 6, paddingVertical: 3, textAlign: 'center' }} />
-                  <TouchableOpacity onPress={async () => { if (!requireCloudflarePermission('reorderFolders')) return; const target = Number(folderSequenceDrafts[`quranExtra::${selectedAcademicType}::${name}`] || index + 1); if (!Number.isInteger(target) || target < 1) { Alert.alert('ناسم نمبر', 'له ۱ څخه پورته مسلسل نمبر ولیکئ.'); return; } const list = [...(folderAdmin.quranExtra?.[selectedAcademicType] || [])].map(getFolderNameValue).filter(Boolean); const at = list.indexOf(name); if (at < 0) return; list.splice(at, 1); list.splice(Math.min(target - 1, list.length), 0, name); const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: list } }, 'reorderFolders'); if (saved) setFolderSequenceDrafts(old => ({ ...old, [`quranExtra::${selectedAcademicType}::${name}`]: '' })); }} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 8, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '800' }}>ثبت ترتیب</Text></TouchableOpacity>
-                </View>}
                 {hasPermission('renameFolders') && editingFolderKey === `quran:${name}` && <View style={styles.formCard}><Field textColor={settings.textColor} label="نوی نوم" value={editingFolderName} onChangeText={setEditingFolderName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړئ" onPress={() => renameQuranExtraFolder(name)} /><GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} /></View>}
               </View>
             ))}
@@ -9298,9 +9309,9 @@ export default function App() {
                         } else openFolder(child, selectedFolder);
                       }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="folder-open" size={19} color={COLORS.gold} />
-                        <View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                        <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolder, getFolderSequenceNumber(selectedSection, child, selectedFolder))} style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
                           <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolder)).padStart(2, '0')}</Text>
-                        </View>
+                        </TouchableOpacity>
                         <Text style={styles.smallMuted}>{getFolderItemCount({ name: child, parentName: selectedFolder })} {t("مواد")}</Text>
                       </TouchableOpacity>
                       <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 13 }}>
@@ -9310,11 +9321,6 @@ export default function App() {
                         {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                       </View>
                     </View>
-                  {hasPermission('reorderFolders') && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, paddingHorizontal: 6, paddingBottom: 6 }}>
-                    <Text style={styles.smallMuted}>نوی مسلسل نمبر</Text>
-                    <NativeTextInput keyboardType="number-pad" value={folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`] ?? ''} onChangeText={value => setFolderSequenceDrafts(old => ({ ...old, [`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`]: value }))} placeholder={String(getFolderSequenceNumber(selectedSection, child, selectedFolder))} placeholderTextColor={COLORS.muted} style={{ minWidth: 62, maxWidth: 82, color: COLORS.white, borderWidth: 1, borderColor: COLORS.border, borderRadius: 7, paddingHorizontal: 7, paddingVertical: 4, textAlign: 'center' }} />
-                    <TouchableOpacity onPress={() => moveFolderToSequenceNumber(selectedSection, child, selectedFolder, folderSequenceDrafts[`${canonicalSection(selectedSection)}::${selectedFolder}::${child}`] || getFolderSequenceNumber(selectedSection, child, selectedFolder))} style={{ backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 7, paddingHorizontal: 9, paddingVertical: 5 }}><Text style={{ color: COLORS.goldLight, fontSize: 11, fontWeight: '800' }}>ترتیب خوندي کړه</Text></TouchableOpacity>
-                  </View>}
                   </View>
                 ))}
                 {hasPermission('renameFolders') && editingFolderKey.startsWith('child:') && (
@@ -9411,6 +9417,20 @@ export default function App() {
                 {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length > folderLessonVisibleLimit && <GoldButton secondary title={`نور درسونه وښایئ (${visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length - folderLessonVisibleLimit} پاتې)`} onPress={() => setFolderLessonVisibleLimit(limit => limit + 50)} />}
               </>
             )}
+            <Modal visible={!!folderSequenceEdit} transparent animationType="fade" onRequestClose={() => setFolderSequenceEdit(null)}>
+              <View style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 24 }}>
+                <View style={{ backgroundColor: COLORS.card, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 14, padding: 18, gap: 12 }}>
+                  <Text style={{ color: COLORS.goldLight, fontSize: 17, fontWeight: '900', textAlign: 'center' }}>د فولډر نوی ترتیبي نمبر</Text>
+                  <Text style={{ color: COLORS.white, textAlign: 'center' }}>{folderSequenceEdit?.folderName || ''}</Text>
+                  <NativeTextInput autoFocus keyboardType="number-pad" value={folderSequenceEditValue} onChangeText={setFolderSequenceEditValue} placeholder="نوی نمبر" placeholderTextColor={COLORS.muted} style={{ color: COLORS.white, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 9, padding: 11, textAlign: 'center', fontSize: 20 }} />
+                  <View style={{ flexDirection: 'row-reverse', gap: 9 }}>
+                    <TouchableOpacity onPress={saveFolderSequenceEditor} style={{ flex: 1, backgroundColor: COLORS.gold, borderRadius: 9, padding: 11, alignItems: 'center' }}><Text style={{ color: COLORS.background, fontWeight: '900' }}>تایید او انتقال</Text></TouchableOpacity>
+                    <TouchableOpacity onPress={() => setFolderSequenceEdit(null)} style={{ flex: 1, borderColor: COLORS.border, borderWidth: 1, borderRadius: 9, padding: 11, alignItems: 'center' }}><Text style={{ color: COLORS.white, fontWeight: '800' }}>لغوه</Text></TouchableOpacity>
+                  </View>
+                </View>
+              </View>
+            </Modal>
+
             <Modal visible={!!sequenceEditItem} transparent animationType="fade" onRequestClose={() => { if (!sequenceEditBusy) { setSequenceEditItem(null); setSequenceEditValue(''); } }}>
               <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 22 }}>
                 <View style={{ backgroundColor: COLORS.background2, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 16, padding: 16 }}>
