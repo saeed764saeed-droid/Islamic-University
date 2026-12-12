@@ -52,3 +52,26 @@ CREATE TABLE IF NOT EXISTS approval_requests (
 CREATE INDEX IF NOT EXISTS idx_approval_requests_status
   ON approval_requests(status, created_at);
 
+
+-- Additive temporary staff accounts. Gmail users and existing roles are unchanged.
+CREATE TABLE IF NOT EXISTS temporary_staff (
+  uid TEXT PRIMARY KEY,
+  username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+  display_name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  password_salt TEXT NOT NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_temporary_staff_active ON temporary_staff(active);
+CREATE TABLE IF NOT EXISTS temporary_staff_login_limits (
+  ip TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  window_started_at INTEGER NOT NULL,
+  blocked_until INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS bootstrap_lock (
+  id INTEGER PRIMARY KEY CHECK(id=1),
+  completed_at TEXT NOT NULL
+);
