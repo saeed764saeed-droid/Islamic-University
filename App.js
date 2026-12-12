@@ -563,13 +563,6 @@ export default function App() {
   const [temporaryStaffName, setTemporaryStaffName] = useState('');
   const [temporaryStaffPassword, setTemporaryStaffPassword] = useState('');
   const [temporaryStaffQAScholar, setTemporaryStaffQAScholar] = useState(false);
-  const [staffApplications, setStaffApplications] = useState([]);
-  const [staffApplicationSectionEdits, setStaffApplicationSectionEdits] = useState({});
-  const [staffApplicationFolderEdits, setStaffApplicationFolderEdits] = useState({});
-  const [staffApplyName, setStaffApplyName] = useState('');
-  const [staffApplyUsername, setStaffApplyUsername] = useState('');
-  const [staffApplyPassword, setStaffApplyPassword] = useState('');
-  const [staffApplySections, setStaffApplySections] = useState('');
   const [newRoleType, setNewRoleType] = useState('uploader');
   const [newRoleFolders, setNewRoleFolders] = useState('');
   const [newRoleSections, setNewRoleSections] = useState('');
@@ -1167,14 +1160,6 @@ export default function App() {
       Alert.alert('رول ونه ټاکل شو', error?.message || 'د رول ټاکلو پر مهال ستونزه رامنځته شوه.');
     } finally { setCloudflareBusy(false); }
   }
-
-  async function submitStaffApplication() {
-    const sections=staffApplySections.split(/[،,\n]/).map(x=>x.trim()).filter(Boolean);
-    if(!staffApplyName.trim()||!staffApplyUsername.trim()||staffApplyPassword.length<10||!sections.length){Alert.alert('اړین معلومات','بشپړ نوم، کارن نوم، لږ تر لږه ۱۰ توري پاسورډ او لږ تر لږه یوه علمي برخه ولیکئ.');return;}
-    try{setCloudflareBusy(true);const response=await fetch(`${MEDIA_WORKER_URL}/v1/staff/apply`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({displayName:staffApplyName.trim(),username:staffApplyUsername.trim().toLowerCase(),password:staffApplyPassword,requestedSections:sections})});const result=await response.json().catch(()=>({}));if(!response.ok)throw new Error(result.error||'غوښتنه ونه لېږل شوه.');setStaffApplyName('');setStaffApplyUsername('');setStaffApplyPassword('');setStaffApplySections('');Alert.alert('غوښتنه ولېږل شوه','ستاسو غوښتنه د ستر اډمین د تایید په تمه ده. تر تایید مخکې حساب ته ننوتل ممکن نه دي.');}catch(e){Alert.alert('غوښتنه ناکامه شوه',e?.message||'');}finally{setCloudflareBusy(false);}
-  }
-  async function loadStaffApplications(){try{const r=await workerAdminCall('listStaffApplications');setStaffApplications(Array.isArray(r.applications)?r.applications:[]);}catch(e){Alert.alert('ستونزه',e?.message||'د غوښتنو لوستل ناکام شول.');}}
-  async function decideStaffApplication(item,approve){try{setCloudflareBusy(true);if(approve){const selected=(staffApplicationSectionEdits[item.id]??(item.requestedSections||[]).join('، ')).split(/[،,\n]/).map(x=>x.trim()).filter(Boolean);if(!selected.length)throw new Error('د همکار لپاره لږ تر لږه یوه علمي برخه وټاکئ.');const folders=(staffApplicationFolderEdits[item.id]||'').split(/[،,\n]/).map(x=>x.trim()).filter(Boolean);await workerAdminCall('approveStaffApplication',{id:item.id,role:'sectionAdmin',sectionKeys:selected,folderKeys:folders});Alert.alert('منظور شو','همکار فعال شو. د هغه رول او برخې د کاروونکو د مدیریت له برخې څخه نورې هم سمولای شئ.');}else{await workerAdminCall('rejectStaffApplication',{id:item.id});Alert.alert('رد شو','د همکار غوښتنه رد شوه.');}await loadStaffApplications();await loadManagedUsers();}catch(e){Alert.alert('ستونزه',e?.message||'غوښتنه اجرا نه شوه.');}finally{setCloudflareBusy(false);}}
 
   async function createTemporaryStaffAccount() {
     if (cloudflareRole !== 'superadmin') { Alert.alert('اجازه نشته', 'موقتي همکاران یوازې ستر اډمین جوړولای شي.'); return; }
@@ -11150,11 +11135,6 @@ export default function App() {
                   <GoldButton title={cloudflareBusy ? 'ثبت کېږي...' : 'د رول اجازه ثبت کړه'} onPress={assignCloudflareRole} />
                   </> : null}
                   {cloudflareRole === 'superadmin' ? <>
-                    <Text style={[styles.cardHeading,{color:settings.headingColor,marginTop:18}]}>د همکارانو د تایید غوښتنې ({staffApplications.length})</Text>
-                    <Text style={styles.smallMuted}>یوازې د ستر اډمین له تایید وروسته به د همکار حساب فعال او ټاکل شوې علمي برخې ورته ورکړل شي.</Text>
-                    <GoldButton title="↻ د همکارانو غوښتنې تازه کړه" secondary onPress={loadStaffApplications}/>
-                    {staffApplications.map(item=><View key={item.id} style={{borderTopWidth:1,borderColor:COLORS.border,paddingVertical:10}}><Text style={{color:COLORS.white,textAlign:'right',fontWeight:'bold'}}>{item.display_name} · @{item.username}</Text><Text style={styles.smallMuted}>غوښتل شوې علمي برخې: {(item.requestedSections||[]).join('، ')}</Text><TextInput value={staffApplicationSectionEdits[item.id]??(item.requestedSections||[]).join('، ')} onChangeText={v=>setStaffApplicationSectionEdits(old=>({...old,[item.id]:v}))} placeholder="د تایید شوې علمي برخې؛ په کامه یې جلا کړئ" placeholderTextColor={COLORS.muted} style={[styles.designColorInput,{marginTop:6}]} textAlign="right"/><TextInput value={staffApplicationFolderEdits[item.id]||''} onChangeText={v=>setStaffApplicationFolderEdits(old=>({...old,[item.id]:v}))} placeholder="اختیاري فولډرونه: علمي برخه::فولډر (هر یو په نوې کرښه)" placeholderTextColor={COLORS.muted} multiline style={[styles.designColorInput,{minHeight:54,marginTop:6}]} textAlign="right"/><Text style={styles.smallMuted}>نېټه: {item.created_at||''}</Text><View style={{flexDirection:'row-reverse',gap:8,marginTop:7}}><GoldButton title="✓ تایید او برخې ورکړه" onPress={()=>decideStaffApplication(item,true)}/><GoldButton title="رد" secondary onPress={()=>decideStaffApplication(item,false)}/></View></View>)}
-                    {!staffApplications.length?<Text style={styles.smallMuted}>اوسمهال د تایید په تمه غوښتنه نشته؛ د تازه کولو تڼۍ وکاروئ.</Text>:null}
                     <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د ټولو رولونو او کاروونکو مدیریت</Text>
                     <Text style={styles.smallMuted}>دا لېست تر ۵۰۰ ثبت شوو اداري حسابونو پورې ښيي. د هر حساب رول، حالت او ټاکل شوې علمي برخې/فولډرونه دلته کتلای شئ.</Text>
                     <GoldButton title="↻ د حسابونو لېست تازه کړه" secondary onPress={loadManagedUsers} />
@@ -11217,15 +11197,6 @@ export default function App() {
                   <TextInput value={cloudflarePassword} onChangeText={setCloudflarePassword} placeholder="پاسورډ" placeholderTextColor={COLORS.muted} secureTextEntry style={[styles.designColorInput, { marginTop: 8 }]} textAlign="left" />
                   <GoldButton title={cloudflareBusy ? 'نښلول کېږي...' : 'حساب ته ننوتل'} secondary onPress={cloudflareAdminLogin} />
                   <GoldButton title={cloudflareBusy ? 'حساب جوړېږي...' : '＋ نوی حساب جوړول'} onPress={cloudflareCreateAccount} />
-                  <View style={{marginTop:14,padding:10,borderWidth:1,borderColor:COLORS.gold,borderRadius:10}}>
-                    <Text style={[styles.cardHeading,{color:settings.headingColor}]}>د Gmail پرته د همکارۍ غوښتنه</Text>
-                    <Text style={styles.smallMuted}>که غواړئ د یوې علمي برخې همکار شئ، غوښتنه ثبت کړئ. ستر اډمین به یې تایید او ستاسو صلاحیتونه وټاکي.</Text>
-                    <TextInput value={staffApplyName} onChangeText={setStaffApplyName} placeholder="بشپړ نوم" placeholderTextColor={COLORS.muted} style={[styles.designColorInput,{marginTop:8}]} textAlign="right"/>
-                    <TextInput value={staffApplyUsername} onChangeText={setStaffApplyUsername} placeholder="کارن نوم (۴–۳۲ انګلیسي توري/شمېرې/_)" placeholderTextColor={COLORS.muted} autoCapitalize="none" style={[styles.designColorInput,{marginTop:8}]} textAlign="left"/>
-                    <TextInput value={staffApplyPassword} onChangeText={setStaffApplyPassword} placeholder="پاسورډ (لږ تر لږه ۱۰ توري)" placeholderTextColor={COLORS.muted} secureTextEntry style={[styles.designColorInput,{marginTop:8}]} textAlign="left"/>
-                    <TextInput value={staffApplySections} onChangeText={setStaffApplySections} placeholder="غوښتل شوې علمي برخې؛ هره برخه په جلا کرښه" placeholderTextColor={COLORS.muted} multiline style={[styles.designColorInput,{minHeight:70,marginTop:8}]} textAlign="right"/>
-                    <GoldButton title={cloudflareBusy?'لېږل کېږي...':'د همکارۍ غوښتنه ثبت کړه'} onPress={submitStaffApplication}/>
-                  </View>
                   {cloudflarePendingEmail ? <>
                     <Text style={[styles.smallMuted, { marginTop: 10 }]}>د تایید کوډ دې ایمیل ته لېږل شوی: {cloudflarePendingEmail}</Text>
                     <TextInput value={cloudflareOtp} onChangeText={value => setCloudflareOtp(value.replace(/[^0-9]/g, '').slice(0, 6))} placeholder="شپږ عددي کوډ" placeholderTextColor={COLORS.muted} keyboardType="number-pad" maxLength={6} style={[styles.designColorInput, { marginTop: 8 }]} textAlign="center" />
