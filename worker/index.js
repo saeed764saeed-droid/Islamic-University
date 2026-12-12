@@ -982,7 +982,9 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
   const parts=url.pathname.split('/').filter(Boolean);
   const id=decodeURIComponent(parts[1]||'');
   const asset=await docGet(env,`mediaAssets/${id}`);
-  if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);
+  if(!asset)return json({error:'د فایل معلومات په D1 کې ونه موندل شول؛ د اپلوډ ثبت بشپړ نه دی.'},404);
+  if(!can(u,'upload'))return json({error:'ستاسې د حساب لپاره د upload صلاحیت په سرور کې فعال نه دی.'},403);
+  if(!admin(u)&&asset.ownerUid!==u.uid)return json({error:'د فایل ثبت شوی مالک او اوسنی حساب یو شان نه دي.'},403);
   if(!['uploading','pending'].includes(asset.status))return json({error:'د فایل حالت د اپلوډ اجازه نه لري.'},409);
   const op=parts[2]||'';
   if(op==='init'&&req.method==='POST'){
@@ -1028,7 +1030,9 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
   if(!u)return json({error:'لومړی حساب ته ننوځئ.'},401);
   const id=decodeURIComponent(url.pathname.split('/').pop());
   const asset=await docGet(env,`mediaAssets/${id}`);
-  if(!asset||!can(u,'upload')||(!admin(u)&&asset.ownerUid!==u.uid))return json({error:'د فایل اپلوډ اجازه نشته.'},403);
+  if(!asset)return json({error:'د فایل معلومات په D1 کې ونه موندل شول؛ د اپلوډ ثبت بشپړ نه دی.'},404);
+  if(!can(u,'upload'))return json({error:'ستاسې د حساب لپاره د upload صلاحیت په سرور کې فعال نه دی.'},403);
+  if(!admin(u)&&asset.ownerUid!==u.uid)return json({error:'د فایل ثبت شوی مالک او اوسنی حساب یو شان نه دي.'},403);
   if(!['uploading','pending'].includes(asset.status))return json({error:'د دې فایل د اپلوډ حالت اجازه نه لري.'},409);
   const size=Number(req.headers.get('X-File-Size')||req.headers.get('Content-Length')||0);
   const contentLength=Number(req.headers.get('Content-Length')||size);
