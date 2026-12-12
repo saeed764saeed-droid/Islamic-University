@@ -810,6 +810,9 @@ export default function App() {
   const [bulkMoveTargetFolderParent, setBulkMoveTargetFolderParent] = useState('');
   const [bulkMoveBusy, setBulkMoveBusy] = useState(false);
   const [showBulkActionModal, setShowBulkActionModal] = useState(false);
+  const [sequenceEditItem, setSequenceEditItem] = useState(null);
+  const [sequenceEditValue, setSequenceEditValue] = useState('');
+  const [sequenceEditBusy, setSequenceEditBusy] = useState(false);
   const [bulkActionMode, setBulkActionMode] = useState('move');
   const [reusePickerSection, setReusePickerSection] = useState('');
   const [reusePickerFolder, setReusePickerFolder] = useState('');
@@ -7988,6 +7991,77 @@ export default function App() {
     } catch (error) { Alert.alert('ترتیب بدل نه شو', error?.message || 'د سرور ترتیب ثبت نه شو.'); }
   }
 
+  async function moveGlobalLessonToSequence(item, requestedValue) {
+    if (!requireCloudflarePermission('editContent', 'د درس د ترتیب بدلولو اجازه نه لرئ.')) return;
+    const digits = String(requestedValue || '').replace(/[۰-۹٠-٩]/g, digit => ({
+      '۰':'0','۱':'1','۲':'2','۳':'3','۴':'4','۵':'5','۶':'6','۷':'7','۸':'8','۹':'9',
+      '٠':'0','١':'1','٢':'2','٣':'3','٤':'4','٥':'5','٦':'6','٧':'7','٨':'8','٩':'9'
+    }[digit] || digit));
+    const targetNumber = Number(digits);
+    const rows = getFolderItems();
+    const currentIndex = rows.findIndex(row => String(row.id) === String(item.id));
+    if (!Number.isInteger(targetNumber) || targetNumber < 1 || targetNumber > rows.length) {
+      Alert.alert('ناسم ترتیب', `د دې فولډر لپاره له ۱ څخه تر ${rows.length} پورې شمېره ولیکئ.`);
+      return;
+    }
+    if (currentIndex < 0) {
+      Alert.alert('درس ونه موندل شو', 'دا درس په اوسني فولډر کې پیدا نه شو؛ پخوانی ترتیب خوندي پاتې شو.');
+      return;
+    }
+    const next = [...rows];
+    const [moving] = next.splice(currentIndex, 1);
+    next.splice(targetNumber - 1, 0, moving);
+    const orderedIds = next.map(row => String(row.id));
+    if (orderedIds.every((id, index) => id === String(rows[index]?.id))) {
+      setSequenceEditItem(null);
+      setSequenceEditValue('');
+      return;
+    }
+    setSequenceEditBusy(true);
+    try {
+      const result = await workerAdminCall('reorderPublishedLessons', {
+        section: selectedSection,
+        folder: item.folder || selectedFolder,
+        folderParent: item.folderParent || '',
+        orderedIds
+      });
+      if (result?.queued === true) {
+        Alert.alert('د منظورۍ انتظار', 'د درسونو نوی ترتیب د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې پخوانی ترتیب ساتل کېږي.');
+        setSequenceEditItem(null);
+        setSequenceEditValue('');
+        return;
+      }
+      const orderMap = new Map(orderedIds.map((id, index) => [id, index]));
+      const scholarCounters = new Map();
+      const scholarOrderMap = new Map();
+      for (const row of next) {
+        const scholar = String(row.scholar || '');
+        const scholarIndex = scholarCounters.get(scholar) || 0;
+        scholarCounters.set(scholar, scholarIndex + 1);
+        scholarOrderMap.set(String(row.id), scholarIndex);
+      }
+      const updated = globalItems.map(row => {
+        const id = String(row.id);
+        if (!orderMap.has(id)) return row;
+        const position = orderMap.get(id);
+        return {
+          ...row,
+          sortOrder: position,
+          folderSortOrder: position,
+          scholarSortOrder: scholarOrderMap.get(id) ?? row.scholarSortOrder
+        };
+      });
+      await saveGlobalItems(updated);
+      setSequenceEditItem(null);
+      setSequenceEditValue('');
+      Alert.alert('ترتیب بدل شو', `«${item.title || 'درس'}» اوس په ${targetNumber} نمبر کې دی؛ د همدې فولډر د نورو درسونو شمېرې هم په اتومات ډول مسلسل برابرې شوې.`);
+    } catch (error) {
+      Alert.alert('ترتیب بدل نه شو', error?.message || 'سرور نوی ترتیب ثبت نه کړ؛ پخوانی ترتیب وساتل شو.');
+    } finally {
+      setSequenceEditBusy(false);
+    }
+  }
+
   function openQuranEditor(surah = quranSelectedSurah) {
     if (!requireCloudflarePermission('createContent', 'د قرآني موادو د ثبت اجازه نه لرئ.')) return;
     clearForm(); setEditingGlobalItemId(''); setGeneralMaterialsScope(''); setSelectedScholar(''); setQuranMode(true); setFormResourceType('تفسیر');
@@ -9310,7 +9384,7 @@ export default function App() {
                 {/* د کاروونکي او اډمین ټولې تڼۍ په یوه ښکاره افقي قطار کې */}
                 <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, minHeight: 36, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
                   <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexShrink: 1, gap: 1 }}>
-                    <View style={{ minWidth: 29, height: 26, paddingHorizontal: 3, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text></View>
+                    <TouchableOpacity onPress={() => { if (!hasPermission('editContent')) return; setSequenceEditItem(item); setSequenceEditValue(String(index + 1)); }} disabled={!hasPermission('editContent')} accessibilityLabel={`د ${index + 1} ترتیب بدلول`} style={{ minWidth: 34, height: 29, paddingHorizontal: 3, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(3, '0')}</Text></TouchableOpacity>
                     {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <>
                       <TouchableOpacity onPress={() => { const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''); if (uri) startAudio({ ...item, audio: uri }, 0); else openItem(item); }} accessibilityLabel="آډیو واورئ" style={{ flex: 1, minWidth: 18, maxWidth: 27, height: 29, borderRadius: 7, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
@@ -9337,6 +9411,34 @@ export default function App() {
                 {visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length > folderLessonVisibleLimit && <GoldButton secondary title={`نور درسونه وښایئ (${visibleFolderItems.filter(item => item.resourceType !== 'arabicAcademicBook').length - folderLessonVisibleLimit} پاتې)`} onPress={() => setFolderLessonVisibleLimit(limit => limit + 50)} />}
               </>
             )}
+            <Modal visible={!!sequenceEditItem} transparent animationType="fade" onRequestClose={() => { if (!sequenceEditBusy) { setSequenceEditItem(null); setSequenceEditValue(''); } }}>
+              <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 22 }}>
+                <View style={{ backgroundColor: COLORS.background2, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 16, padding: 16 }}>
+                  <Text style={{ color: COLORS.goldLight, fontSize: 18, fontWeight: '900', textAlign: 'center' }}>د درس ترتیب بدلول</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 8 }]} numberOfLines={2}>{sequenceEditItem?.title || 'ټاکل شوی درس'}</Text>
+                  <Text style={[styles.smallMuted, { textAlign: 'right', marginTop: 12, marginBottom: 5 }]}>نوی ترتیبي نمبر (له ۱ څخه تر {getFolderItems().length} پورې)</Text>
+                  <TextInput
+                    value={sequenceEditValue}
+                    onChangeText={setSequenceEditValue}
+                    keyboardType="number-pad"
+                    placeholder="لکه: ۳"
+                    placeholderTextColor={COLORS.muted}
+                    editable={!sequenceEditBusy}
+                    selectTextOnFocus
+                    style={{ color: COLORS.white, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10, textAlign: 'center', fontSize: 20, fontWeight: '900' }}
+                  />
+                  <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 7 }]}>درس به ټاکلي ځای ته انتقال شي او د همدې فولډر نور نمبرونه به په اتومات ډول له سره مسلسل شي.</Text>
+                  <View style={{ flexDirection: 'row-reverse', gap: 9, marginTop: 15 }}>
+                    <TouchableOpacity disabled={sequenceEditBusy} onPress={() => moveGlobalLessonToSequence(sequenceEditItem, sequenceEditValue)} style={{ flex: 1, backgroundColor: COLORS.gold, padding: 11, borderRadius: 9, alignItems: 'center' }}>
+                      {sequenceEditBusy ? <ActivityIndicator color={COLORS.background} /> : <Text style={{ color: COLORS.background, fontWeight: '900' }}>ترتیب ثبت کړه</Text>}
+                    </TouchableOpacity>
+                    <TouchableOpacity disabled={sequenceEditBusy} onPress={() => { setSequenceEditItem(null); setSequenceEditValue(''); }} style={{ flex: 1, backgroundColor: COLORS.card, padding: 11, borderRadius: 9, alignItems: 'center' }}>
+                      <Text style={{ color: COLORS.white, fontWeight: '800' }}>لغوه</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              </KeyboardAvoidingView>
+            </Modal>
             <Modal visible={showBulkActionModal} transparent animationType="fade" onRequestClose={() => setShowBulkActionModal(false)}>
               <View style={{ flex: 1, backgroundColor: '#0009', justifyContent: 'center', padding: 18 }}>
                 <View style={{ backgroundColor: COLORS.background2, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 16, padding: 14, maxHeight: '82%' }}>

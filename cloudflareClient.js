@@ -90,7 +90,20 @@ export function query(ref, ...constraints) { return { ...ref, constraints }; }
 function snapDoc(path, data) { const id = path.split('/').pop(); return { id, ref:{kind:'document',path}, exists:()=>data!==undefined&&data!==null, data:()=>data??undefined, get:(key)=>data?.[key] }; }
 export async function getDoc(ref) { await loadSession(); const r=await api(`/v1/docs/${encodeURIComponent(ref.path)}`); return snapDoc(ref.path,r.exists?r.data:undefined); }
 export async function getDocs(ref) { await loadSession(); const r=await api('/v1/query',{method:'POST',body:JSON.stringify({path:ref.path,constraints:ref.constraints||[]})}); const docs=(r.docs||[]).map(x=>snapDoc(x.path,x.data)); return {docs,empty:docs.length===0,size:docs.length,forEach:fn=>docs.forEach(fn)}; }
-export async function setDoc(ref, data, options={}) { return writeWithOfflineQueue(`/v1/docs/${encodeURIComponent(ref.path)}`,'PUT',{data,merge:!!options.merge}); }
+export async function setDoc(ref, data, options={}) {
+  const payload = { data, merge: !!options.merge };
+  // Media metadata must exist in D1 before the binary upload request reaches R2.
+  // Do not place mediaAssets writes in the offline queue: the caller immediately
+  // follows this write with /upload or /upload-multipart.
+  if (String(ref?.path || '').startsWith('mediaAssets/')) {
+    await loadSession();
+    return api(`/v1/docs/${encodeURIComponent(ref.path)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  }
+  return writeWithOfflineQueue(`/v1/docs/${encodeURIComponent(ref.path)}`,'PUT',payload);
+}
 export async function deleteDoc(ref) { return writeWithOfflineQueue(`/v1/docs/${encodeURIComponent(ref.path)}`,'DELETE'); }
 export function onSnapshot(ref, next, error) {
   let active = true;
