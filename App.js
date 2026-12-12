@@ -3833,6 +3833,11 @@ export default function App() {
         folder: track.batchFolder || newItem.folder,
         scholar: track.batchScholar || newItem.scholar,
         scholarTaxonomyPath: getScholarTaxonomyPath(track.batchScholar || newItem.scholar, track.batchSection || newItem.section, track.batchFolderParent || newItem.folderParent, track.batchFolder || newItem.folder),
+        surah: (track.batchSurahNumber ? String(track.batchSurahNumber) : newItem.surah),
+        surahNumber: (track.batchSurahNumber ? String(track.batchSurahNumber) : newItem.surah),
+        surahName: track.batchSurahName || newItem.surahName || '',
+        ayah: track.batchAyah || newItem.ayah,
+        resourceType: (track.batchSection || newItem.section) === 'قرآن کریم او علوم القرآن' ? 'quran' : formResourceType,
         bookId: track.batchBookId || '',
         chapterName: track.batchBabName || '',
         createdAt: new Date().toISOString()
@@ -6935,6 +6940,31 @@ export default function App() {
     for (const row of saved) {
       if (savedByName.has(row.name) && !deleted.roots.has(row.name)) merged.push(row);
     }
+    // د زړو نسخو د درسونو له ثبتونو څخه ورک شوي فولډر نومونه هم بېرته راښکاره کوو.
+    // دا کار د فولډرونو د نوم/ترتیب metadata د نیمګړتیا پر مهال د درسونو د پټ پاتې کېدو مخه نیسي.
+    // قصداً حذف شوي اصلي فولډرونه د deleted tombstone له مخې نه راګرځوو.
+    const legacyRows = globalItems.filter(item => item && canonicalSection(item.section) === canonical);
+    const knownRoots = new Set(merged.map(row => row.name));
+    const knownChildren = new Set(merged.flatMap(row => (row.children || []).map(getFolderNameValue)));
+    for (const item of legacyRows) {
+      const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.generalParentFolder);
+      if (!folderName) continue;
+      if (parentName) {
+        if (!knownRoots.has(parentName) && !deleted.roots.has(parentName)) {
+          merged.push({ name: parentName, children: [] });
+          knownRoots.add(parentName);
+        }
+        const parent = merged.find(row => row.name === parentName);
+        if (parent && !knownChildren.has(folderName) && !(deleted.children?.[parentName] || []).map(getFolderNameValue).includes(folderName)) {
+          parent.children = [...(parent.children || []), folderName];
+          knownChildren.add(folderName);
+        }
+      } else if (!knownRoots.has(folderName) && !deleted.roots.has(folderName)) {
+        merged.push({ name: folderName, children: [] });
+        knownRoots.add(folderName);
+      }
+    }
     // د حدیثي کتابونو پخوانۍ درې جلا کټګورۍ په یوه ګډ کتابتون کې ښیو؛
     // د پخوانیو فولډرونو او sittaData اصلي ثبتونه نه حذفېږي.
     if (canonical === canonicalSection('حدیث او علوم الحدیث')) {
@@ -6985,7 +7015,10 @@ export default function App() {
   }
 
   async function saveSectionFolderRows(section, rows, permission = 'manageFolders') {
-    const next = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows } };
+    // تل د ثابتې علمي برخې په نوم خوندي کول؛ د ښودل شوي/پخواني نوم توپیر
+    // د نوي فولډر د ورکېدو یا د زړو فولډرونو د نه لوډ کېدو سبب نه شي.
+    const sectionKey = canonicalSection(section);
+    const next = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [sectionKey]: rows } };
     return await saveFolderAdmin(next, permission);
   }
 
@@ -7109,7 +7142,7 @@ export default function App() {
       if (current.some(existing => cleanAllahFolderName(existing) === name && existing !== oldName)) { Alert.alert('خبرتیا', 'دا نوم له مخکې شته.'); return; }
       const deletedDefaultAllahNames = [...new Set([...(folderAdmin.deletedDefaultAllahNames || []), ...(ALLAH_NAMES.includes(oldName) ? [oldName] : [])])];
       if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: [...current.filter(x => x !== oldName), name], deletedDefaultAllahNames }, 'renameFolders'))) return;
-      const updatedItems = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === oldName ? { ...item, folder: name } : item);
+      const updatedItems = globalItems.map(item => canonicalSection(item.section) === canonicalSection(selectedSection) && item.folder === oldName ? { ...item, folder: name } : item);
       if (updatedItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updatedItems);
     } else {
       const parentFolderName = selectedFolderParent || selectedFolder;
@@ -7149,7 +7182,7 @@ export default function App() {
       });
       if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'renameFolders'))) return;
       const updatedItems = globalItems.map(item => {
-        if (canonicalSection(item.section) !== selectedSection) return item;
+        if (canonicalSection(item.section) !== canonicalSection(selectedSection)) return item;
         if (level === 'root' && item.folder === oldName && !item.folderParent) return { ...item, folder: name };
         if (level === 'root' && (item.folderParent === oldName || item.generalParentFolder === oldName)) return { ...item, folderParent: item.folderParent === oldName ? name : item.folderParent, generalParentFolder: item.generalParentFolder === oldName ? name : item.generalParentFolder };
         if (level === 'child' && item.folder === oldName && (item.folderParent || '') === parentFolderName) return { ...item, folder: name };
@@ -7334,12 +7367,11 @@ export default function App() {
           Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
           return false;
         }
-        // Offline writes remain locally available and are replayed by the existing sync queue.
-        if (result?.queuedOffline !== true) {
-          setFolderAdmin(next);
-          await saveData(STORAGE.folderAdmin, next);
-          return true;
-        }
+        // د سرور د تایید تر څنګ محلي نسخه هم سمدستي خوندي کوو؛
+        // د آفلاین queued بدلون په راتلونکې همغږۍ کې سرور ته لېږل کېږي.
+        setFolderAdmin(next);
+        await saveData(STORAGE.folderAdmin, next);
+        return true;
       } catch (error) {
         Alert.alert('د فولډرونو د همغږۍ ستونزه', error?.message || 'نړیوال سرور بدلون ونه مانه؛ پخوانی ترتیب وساتل شو.');
         return false;
@@ -7357,8 +7389,8 @@ export default function App() {
     const key = selectedAcademicType || 'تفسیر';
     const current = folderAdmin.quranExtra?.[key] || [];
     if (current.includes(name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
-    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [key]: [...current, name] } });
-    setNewAdminFolderName('');
+    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [key]: [...current, name] } });
+    if (saved) setNewAdminFolderName('');
   }
 
   async function copyQuranExtraFolder(oldName) {
@@ -7434,8 +7466,10 @@ export default function App() {
     const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
     if (current.some(x => x === name && x !== oldName)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
     const nextList = current.map(x => x === oldName ? name : x);
-    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList } }, 'renameFolders');
-    const updated = globalItems.map(item => item.folder === oldName && canonicalSection(item.section) === selectedSection ? { ...item, folder: name } : item);
+    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList } }, 'renameFolders');
+    if (!saved) return;
+    const sectionKey = canonicalSection(selectedSection || 'قرآن کریم او علوم القرآن');
+    const updated = globalItems.map(item => item.folder === oldName && canonicalSection(item.section) === sectionKey ? { ...item, folder: name } : item);
     if (updated.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updated);
     setEditingFolderKey(''); setEditingFolderName('');
   }
@@ -8132,6 +8166,8 @@ export default function App() {
     if (!requireCloudflarePermission('createContent', 'د قرآني موادو د ثبت اجازه نه لرئ.')) return;
     clearForm(); setEditingGlobalItemId(''); setGeneralMaterialsScope(''); setSelectedScholar(''); setQuranMode(true); setFormResourceType('تفسیر');
     setSelectedSection('قرآن کریم او علوم القرآن'); setSelectedFolder('قرآن کریم');
+    // د قرآن د څو فایلونو لپاره هر فایل د مستقل درس په توګه ثبتېږي.
+    setBatchAudioAsLessons(true);
     if (surah) setFormSurah(String(surah.number));
     setScreen('quranEditor');
   }
@@ -9773,7 +9809,7 @@ export default function App() {
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د فایلونو ټاکل")}</Text>
 
               <GoldButton
-                title="♫ آډیو فایل وټاکئ"
+                title={quranMode ? "♫ څو قرآني آډیو فایلونه یوځای وټاکئ" : "♫ آډیو فایل وټاکئ"}
                 secondary
                 onPress={pickAudio}
               />
@@ -9831,6 +9867,18 @@ export default function App() {
                             <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
                               {scholars.map(scholar => <TouchableOpacity key={scholar} onPress={() => patchTrack({ batchScholar: scholar })} style={{ padding: 7, borderRadius: 7, backgroundColor: (track.batchScholar || formScholar) === scholar ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: (track.batchScholar || formScholar) === scholar ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{scholar}</Text></TouchableOpacity>)}
                             </View>
+                            {(trackSection === 'قرآن کریم او علوم القرآن' || quranMode) && <View style={{ marginTop: 10, padding: 9, borderRadius: 9, backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.gold }}>
+                              <Text style={{ color: COLORS.gold, textAlign: 'right', fontWeight: 'bold', marginBottom: 6 }}>د دې فایل سورت او آیت</Text>
+                              <TextInput value={track.batchSurahSearch || ''} onChangeText={value => patchTrack({ batchSurahSearch: value })} placeholder="د سورت نوم یا شمېره ولټوئ؛ لکه البقرة یا 2" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { paddingVertical: 7, marginBottom: 6 }]} textAlign="right" />
+                              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
+                                {QURAN_SURAHS.filter(surah => {
+                                  const query = String(track.batchSurahSearch || '').trim();
+                                  return !query || String(surah.number).includes(query) || surah.name.includes(query);
+                                }).slice(0, 12).map(surah => <TouchableOpacity key={surah.number} onPress={() => patchTrack({ batchSurahNumber: String(surah.number), batchSurahName: surah.name, batchSurahSearch: `${surah.number}. ${surah.name}` })} style={{ paddingVertical: 6, paddingHorizontal: 9, borderRadius: 7, backgroundColor: String(track.batchSurahNumber || '') === String(surah.number) ? COLORS.green : COLORS.background2, borderWidth: 1, borderColor: String(track.batchSurahNumber || '') === String(surah.number) ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{surah.number}. {surah.name}</Text></TouchableOpacity>)}
+                              </View>
+                              {!!track.batchSurahNumber && <Text style={[styles.fileSelected, { textAlign: 'right', marginTop: 5 }]}>ټاکل شوی سورت: {track.batchSurahName} ({track.batchSurahNumber})</Text>}
+                              <TextInput value={track.batchAyah || ''} onChangeText={value => patchTrack({ batchAyah: value })} placeholder="آیت شمېره یا لړۍ؛ لکه 1-5 (اختیاري)" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { paddingVertical: 7, marginTop: 6 }]} textAlign="right" />
+                            </View>}
                             <Text style={[styles.smallMuted, { marginTop: 8 }]}>کتاب (اختیاري)</Text>
                             <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 5 }}>
                               {books.map(book => <TouchableOpacity key={book.id} onPress={() => patchTrack({ batchBookId: book.id })} style={{ padding: 7, borderRadius: 7, backgroundColor: track.batchBookId === book.id ? COLORS.green : COLORS.card, borderWidth: 1, borderColor: track.batchBookId === book.id ? COLORS.gold : COLORS.border }}><Text style={{ color: COLORS.white, fontSize: 11 }}>{book.title}</Text></TouchableOpacity>)}
@@ -9846,9 +9894,9 @@ export default function App() {
               ) : formAudio ? <Text style={styles.fileSelected}>{t("آډیو فایل انتخاب شو ✓")}</Text> : null}
 
               {formAudioTracks.length > 1 ? <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, marginTop: 4, borderTopWidth: 1, borderTopColor: COLORS.border }}>
-                <View style={{ flex: 1 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: 'bold' }}>هر آډیو د مستقل درس په توګه ثبتول</Text><Text style={styles.smallMuted}>فعال یې کړئ: هر فایل به مستقل درس وي؛ د هر فایل علمي برخه، عالم، فولډر، کتاب او باب جلا ټاکلای شئ.</Text></View>
+                <View style={{ flex: 1 }}><Text style={{ color: COLORS.white, textAlign: 'right', fontWeight: 'bold' }}>هر آډیو د مستقل درس په توګه ثبتول</Text><Text style={styles.smallMuted}>فعال دی: هر فایل مستقل درس دی؛ د هر فایل نوم، عالم، سورت، آیت، فولډر او کتاب جلا ټاکلای شئ.</Text></View>
                 <Switch value={batchAudioAsLessons} onValueChange={setBatchAudioAsLessons} trackColor={{ false: COLORS.border, true: COLORS.green }} thumbColor={batchAudioAsLessons ? COLORS.gold : '#EEE'} />
-                {batchAudioAsLessons ? <TouchableOpacity onPress={() => setFormAudioTracks(previous => previous.map(track => ({ ...track, batchSection: selectedSection, batchFolderParent: formFolderParentChoice || '', batchFolder: selectedFolder || '', batchScholar: formScholar || '', batchBookId: '', batchBabName: '' })))} style={{ padding: 8, borderRadius: 8, backgroundColor: COLORS.card2, marginRight: 8 }}><Text style={{ color: COLORS.gold, fontSize: 11 }}>اوسنی ځای ټولو ته کاپي کړه</Text></TouchableOpacity> : null}
+                {batchAudioAsLessons ? <TouchableOpacity onPress={() => setFormAudioTracks(previous => previous.map(track => ({ ...track, batchSection: selectedSection, batchFolderParent: formFolderParentChoice || '', batchFolder: selectedFolder || '', batchScholar: formScholar || '', batchSurahNumber: formSurah || '', batchSurahName: QURAN_SURAHS.find(row => String(row.number) === String(formSurah))?.name || '', batchSurahSearch: QURAN_SURAHS.find(row => String(row.number) === String(formSurah)) ? `${formSurah}. ${QURAN_SURAHS.find(row => String(row.number) === String(formSurah)).name}` : '', batchAyah: formAyah || '', batchBookId: '', batchBabName: '' })))} style={{ padding: 8, borderRadius: 8, backgroundColor: COLORS.card2, marginRight: 8 }}><Text style={{ color: COLORS.gold, fontSize: 11 }}>اوسنی ځای ټولو ته کاپي کړه</Text></TouchableOpacity> : null}
               </View> : null}
 
               <GoldButton
@@ -11684,7 +11732,10 @@ export default function App() {
               ))}
             </View>
             <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>اختیاري فایلونه</Text>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د څو فایلونو اسانه اپلوډ</Text>
+              <Text style={styles.smallMuted}>څو آډیو فایلونه یوځای وټاکئ. هر فایل ته به جلا نوم، عالم، سورت او آیت ټاکئ؛ بیا به هر یو د مستقل درس په توګه ثبت شي. د فایل نوم د درس د نوم په توګه وړاندیز کېږي او د اړتیا پر مهال یې بدلولای شئ.</Text>
+              <GoldButton title="♫ څو آډیو فایلونه یوځای وټاکئ" secondary onPress={pickAudio} />
+              <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 10 }]}>اضافي فایلونه (اختیاري)</Text>
               <GoldButton title="♫ آډیو فایل وټاکئ" secondary onPress={pickAudio} />
               {formAudio ? <Text style={styles.fileSelected}>آډیو انتخاب شو ✓</Text> : <Text style={styles.smallMuted}>آډیو نه وي، تش پرېږدئ.</Text>}
               <GoldButton title="▤ PDF فایل وټاکئ" secondary onPress={pickPDF} />
