@@ -621,6 +621,9 @@ export default function App() {
   const [editingSharedResourceTitle, setEditingSharedResourceTitle] = useState('');
   const [newScholarName, setNewScholarName] = useState('');
   const [folderAdmin, setFolderAdmin] = useState({ allahNames: ALLAH_NAMES, quranExtra: {}, sectionOrder: {} });
+  const folderAdminRef = useRef(folderAdmin);
+  const folderAdminWriteQueueRef = useRef(Promise.resolve());
+  useEffect(() => { folderAdminRef.current = folderAdmin; }, [folderAdmin]);
   // د آفلاین فولډر بدلونونه د زوړ Cloud snapshot له خوا مه بېرته اړوئ.
   const folderAdminPendingSyncRef = useRef(null);
   const [newAdminFolderName, setNewAdminFolderName] = useState('');
@@ -7062,11 +7065,24 @@ export default function App() {
     );
     const deleted = folderAdmin.deletedDefaultFolders?.[section]?.roots || [];
     const savedRows = normalizeFolderRows(folderAdmin.sectionFolders?.[section] || []);
-    const missing = required.filter(row =>
+    const missingRoots = required.filter(row =>
       !deleted.map(getFolderNameValue).includes(row.name) && !savedRows.some(saved => saved.name === row.name)
     );
-    if (!missing.length) return;
-    const rows = getSectionFolders(section);
+    const deletedChildMap = folderAdmin.deletedDefaultFolders?.[section]?.children || {};
+    const needsChildrenRepair = required.some(requiredRow => {
+      if (deleted.map(getFolderNameValue).includes(requiredRow.name)) return false;
+      const saved = savedRows.find(row => row.name === requiredRow.name);
+      const savedChildren = new Set((saved?.children || []).map(getFolderNameValue));
+      const removed = new Set((deletedChildMap[requiredRow.name] || []).map(getFolderNameValue));
+      return QURAN_SURAH_FOLDER_NAMES.some(name => !removed.has(name) && !savedChildren.has(name));
+    });
+    if (!missingRoots.length && !needsChildrenRepair) return;
+    const rows = getSectionFolders(section).map(row => {
+      const requiredRow = required.find(item => item.name === row.name);
+      if (!requiredRow) return row;
+      const removed = new Set((deletedChildMap[row.name] || []).map(getFolderNameValue));
+      return { ...row, children: [...new Set([...(row.children || []).map(getFolderNameValue), ...QURAN_SURAH_FOLDER_NAMES.filter(name => !removed.has(name))])] };
+    });
     saveFolderAdmin({
       ...folderAdmin,
       sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows }
@@ -7132,12 +7148,26 @@ export default function App() {
     const parentName = getFolderNameValue(selectedFolderParent || selectedFolder);
     if (!parentName) { Alert.alert('خبرتیا', 'لومړی اصلي فولډر وټاکئ.'); return; }
 
-    // د اصلي tree، cloud snapshot او پخوانیو object/string children یوځای normalize کوو.
-    // یوازې په UI کې ښکاره څلور/څو نومونه نه ساتو؛ ټول موجود children ساتل کېږي.
-    const rows = normalizeFolderRows(getSectionFolders(selectedSection)).map(row => ({
+    // د تازه ref پر بنسټ کار کوو، څو د پرله‌پسې اضافه کولو پر مهال د پخواني snapshot له امله فولډرونه ورک نه شي.
+    const latestAdmin = folderAdminRef.current || folderAdmin;
+    const latestSaved = normalizeFolderRows(latestAdmin.sectionFolders?.[canonicalSection(selectedSection)] || []);
+    const currentRows = normalizeFolderRows(getSectionFolders(selectedSection));
+    const byName = new Map(currentRows.map(row => [getFolderNameValue(row.name), {
       ...row,
-      children: [...(Array.isArray(row.children) ? row.children : []).map(getFolderNameValue).filter(Boolean)]
-    }));
+      children: [...new Set((row.children || []).map(getFolderNameValue).filter(Boolean))]
+    }]));
+    const deletedChildMap = latestAdmin.deletedDefaultFolders?.[canonicalSection(selectedSection)]?.children || {};
+    for (const savedRow of latestSaved) {
+      const key = getFolderNameValue(savedRow.name);
+      const deletedChildren = new Set((deletedChildMap[key] || []).map(getFolderNameValue));
+      const savedChildren = (savedRow.children || []).map(getFolderNameValue).filter(child => child && !deletedChildren.has(child));
+      if (!byName.has(key)) byName.set(key, { ...savedRow, children: savedChildren });
+      else {
+        const row = byName.get(key);
+        row.children = [...new Set([...(row.children || []), ...savedChildren].filter(child => child && !deletedChildren.has(child)))];
+      }
+    }
+    const rows = [...byName.values()];
     const parent = rows.find(row => getFolderNameValue(row.name) === parentName);
     if (!parent) {
       Alert.alert('اصلي فولډر ونه موندل شو', `«${parentName}» په ${canonicalSection(selectedSection)} کې ونه موندل شو. پخواني معلومات مو خوندي دي.`);
@@ -7145,13 +7175,12 @@ export default function App() {
     }
     const existing = new Set(parent.children.map(getFolderNameValue));
     if (existing.has(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
-
-    // د نوي فولډر لپاره ثابت ID او د جوړېدو وخت ساتل؛ نوم د children په لېست کې دی.
     parent.children = [...parent.children, name];
-    const saved = await saveSectionFolderRows(selectedSection, rows);
+    const sectionKey = canonicalSection(selectedSection);
+    const next = { ...latestAdmin, sectionFolders: { ...(latestAdmin.sectionFolders || {}), [sectionKey]: rows } };
+    const saved = await saveFolderAdmin(next, 'manageFolders');
     if (!saved) return;
     setNewSubFolderName('');
-    // د سکرین تازه کول د زیاتېدونکو فولډرونو لپاره؛ د شمېر حد نه لګوو.
     setSubfolderVisibleLimit(current => Math.max(current, parent.children.length));
     Alert.alert('فولډر جوړ شو', `«${name}» د «${parentName}» لاندې خوندي شو.`);
   }
@@ -7558,29 +7587,55 @@ export default function App() {
   }
 
   async function saveFolderAdmin(next, permission = 'manageFolders') {
-    if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
-    if (cloudflareUser && hasPermission(permission)) {
-      try {
-        const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
-        // د ستر اډمین د منظورۍ انتظار لرونکی بدلون تر تایید مخکې مه خپروئ.
-        if (result?.queued === true) {
-          Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
+    const base = folderAdmin;
+    const perform = async () => {
+      const latest = folderAdminRef.current || base;
+      const merged = { ...latest };
+      const mapKeys = new Set(['sectionFolders','quranExtra','sectionOrder','generalMaterialAssignments']);
+      for (const key of Object.keys(next || {})) {
+        if (JSON.stringify(next[key]) === JSON.stringify(base?.[key])) continue;
+        if (mapKeys.has(key) && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
+          const currentMap = { ...(latest[key] || {}) };
+          const baseMap = base?.[key] || {};
+          for (const mapKey of Object.keys(next[key])) {
+            if (JSON.stringify(next[key][mapKey]) !== JSON.stringify(baseMap[mapKey])) currentMap[mapKey] = next[key][mapKey];
+          }
+          // په ښکاره حذف شوي map keys کې هم د حذف بدلون ساتو.
+          for (const mapKey of Object.keys(baseMap)) {
+            if (!Object.prototype.hasOwnProperty.call(next[key], mapKey) && Object.prototype.hasOwnProperty.call(currentMap, mapKey)) delete currentMap[mapKey];
+          }
+          merged[key] = currentMap;
+        } else {
+          merged[key] = next[key];
+        }
+      }
+      if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
+      if (cloudflareUser && hasPermission(permission)) {
+        try {
+          const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: merged, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+          if (result?.queued === true) {
+            Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
+            return false;
+          }
+          if (result?.queuedOffline === true) folderAdminPendingSyncRef.current = merged;
+          else folderAdminPendingSyncRef.current = null;
+          folderAdminRef.current = merged;
+          setFolderAdmin(merged);
+          await saveData(STORAGE.folderAdmin, merged);
+          return true;
+        } catch (error) {
+          Alert.alert('د فولډرونو د همغږۍ ستونزه', error?.message || 'نړیوال سرور بدلون ونه مانه؛ پخوانی ترتیب وساتل شو.');
           return false;
         }
-        // آفلاین لیکنه په queue کې ساتل کېږي؛ محلي بدلون خوندي او د زوړ snapshot پر وړاندې ساتل کېږي.
-        if (result?.queuedOffline === true) folderAdminPendingSyncRef.current = next;
-        else folderAdminPendingSyncRef.current = null;
-        setFolderAdmin(next);
-        await saveData(STORAGE.folderAdmin, next);
-        return true;
-      } catch (error) {
-        Alert.alert('د فولډرونو د همغږۍ ستونزه', error?.message || 'نړیوال سرور بدلون ونه مانه؛ پخوانی ترتیب وساتل شو.');
-        return false;
       }
-    }
-    setFolderAdmin(next);
-    await saveData(STORAGE.folderAdmin, next);
-    return true;
+      folderAdminRef.current = merged;
+      setFolderAdmin(merged);
+      await saveData(STORAGE.folderAdmin, merged);
+      return true;
+    };
+    const pending = folderAdminWriteQueueRef.current.then(perform, perform);
+    folderAdminWriteQueueRef.current = pending.catch(() => false);
+    return await pending;
   }
 
   async function addQuranExtraFolder() {
