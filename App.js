@@ -6982,6 +6982,8 @@ export default function App() {
     const defaults = normalizeFolderRows(SECTION_FOLDER_TREE[canonical] || [{ name: 'نور پخواني مواد' }]);
     const saved = normalizeFolderRows(folderAdmin.sectionFolders?.[canonical] || []);
     const deleted = getDeletedDefaultFolderMap(canonical);
+    // د سیرت النبی ﷺ اصلي کتابتون په تېرو rename/delete metadata کې پټ شوی و؛ بېرته یې فعال ساتو.
+    if (canonical === canonicalSection('سیرت او شمائل نبوي ﷺ')) deleted.roots.delete('سیرت النبی ﷺ');
     const savedByName = new Map(saved.map(row => [row.name, row]));
     const merged = [];
     for (const base of defaults) {
@@ -7274,12 +7276,34 @@ export default function App() {
         }
       });
       if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, generalMaterialAssignments }, 'renameFolders'))) return;
+      // د زاړه او نوي metadata دواړه نومونه وپېژنه؛ پخواني درسونه مه پرېږده چې د زاړه فولډر تر نوم لاندې پټ پاتې شي.
       const updatedItems = globalItems.map(item => {
-        if (canonicalSection(item.section) !== canonicalSection(selectedSection)) return item;
-        if (level === 'root' && item.folder === oldName && !item.folderParent) return { ...item, folder: name };
-        if (level === 'root' && (item.folderParent === oldName || item.generalParentFolder === oldName)) return { ...item, folderParent: item.folderParent === oldName ? name : item.folderParent, generalParentFolder: item.generalParentFolder === oldName ? name : item.generalParentFolder };
-        if (level === 'child' && item.folder === oldName && (item.folderParent || '') === parentFolderName) return { ...item, folder: name };
-        return item;
+        if (!item || canonicalSection(item.section) !== canonicalSection(selectedSection)) return item;
+        const folderValue = getFolderNameValue(item.folder || item.folderName || item.folder_name);
+        const parentValue = getFolderNameValue(item.folderParent || item.folder_parent || item.parentFolder || item.parent_folder || item.generalParentFolder || item.folderParentName);
+        const matchesRoot = level === 'root' && (folderValue === oldName || parentValue === oldName);
+        const matchesChild = level === 'child' && folderValue === oldName && parentValue === parentFolderName;
+        if (!matchesRoot && !matchesChild) return item;
+        const next = { ...item };
+        if (matchesRoot && folderValue === oldName) {
+          next.folder = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folderName')) next.folderName = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folder_name')) next.folder_name = name;
+        }
+        if (matchesRoot && parentValue === oldName) {
+          if (Object.prototype.hasOwnProperty.call(item, 'folderParent')) next.folderParent = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folder_parent')) next.folder_parent = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'parentFolder')) next.parentFolder = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'parent_folder')) next.parent_folder = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'generalParentFolder')) next.generalParentFolder = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folderParentName')) next.folderParentName = name;
+        }
+        if (matchesChild) {
+          next.folder = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folderName')) next.folderName = name;
+          if (Object.prototype.hasOwnProperty.call(item, 'folder_name')) next.folder_name = name;
+        }
+        return next;
       });
       if (updatedItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updatedItems);
       if (level === 'root' && selectedFolderParent === oldName) setSelectedFolderParent(name);
@@ -9343,7 +9367,7 @@ export default function App() {
                 <Text style={styles.smallMuted}>د هر نوم ترتیب د پورته او ښکته تڼیو په وسیله بدلولای شئ.</Text>
               </View>
             )}
-            {visibleSubFolders.slice(0, subfolderVisibleLimit).map((child, index) => (
+            {visibleSubFolders.map((child, index) => (
               <React.Fragment key={child}>
               <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }]}>
                 <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
@@ -9371,7 +9395,6 @@ export default function App() {
               )}
               </React.Fragment>
             ))}
-            {visibleSubFolders.length > subfolderVisibleLimit && <GoldButton secondary title={`نور فولډرونه وښایئ (${visibleSubFolders.length - subfolderVisibleLimit} پاتې)`} onPress={() => setSubfolderVisibleLimit(limit => limit + 30)} />}
           </ScrollView>
         )}
 
