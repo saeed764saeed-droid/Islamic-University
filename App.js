@@ -23,7 +23,7 @@ import {
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, bootstrapTemporarySuperAdmin, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, bootstrapTemporarySuperAdmin, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -161,6 +161,8 @@ const SECTIONS = [
 // هغه فولډرونه چې children لري، لومړی د منځنۍ کچې په توګه ښکاري؛ بیا یې فرعي فولډرونه پرانیستل کېږي.
 const ALLAH_NAMES = 'الله|الرحمن|الرحيم|الملك|القدوس|السلام|المؤمن|المهيمن|العزيز|الجبار|المتكبر|الخالق|البارئ|المصور|الغفار|القهار|الوهاب|الرزاق|الفتاح|العليم|القابض|الباسط|الخافض|الرافع|المعز|المذل|السميع|البصير|الحكم|العدل|اللطيف|الخبير|الحليم|العظيم|الغفور|الشكور|العلي|الكبير|الحفيظ|المقيت|الحسيب|الجليل|الكريم|الرقيب|المجيب|الواسع|الحكيم|الودود|المجيد|الباعث|الشهيد|الحق|الوكيل|القوي|المتين|الولي|الحميد|المحصي|المبدئ|المعيد|المحيي|المميت|الحي|القيوم|الواجد|الماجد|الواحد|الصمد|القادر|المقتدر|المقدم|المؤخر|الأول|الآخر|الظاهر|الباطن|الوالي|المتعالي|البر|التواب|المنتقم|العفو|الرؤوف|مالك الملك|ذو الجلال والإكرام|المقسط|الجامع|الغني|المغني|المانع|الضار|النافع|النور|الهادي|البديع|الباقي|الوارث|الرشيد|الصبور'.split('|');
 
+const QURAN_SURAH_FOLDER_NAMES = 'الفاتحة|البقرة|آل عمران|النساء|المائدة|الأنعام|الأعراف|الأنفال|التوبة|يونس|هود|يوسف|الرعد|إبراهيم|الحجر|النحل|الإسراء|الكهف|مريم|طه|الأنبياء|الحج|المؤمنون|النور|الفرقان|الشعراء|النمل|القصص|العنكبوت|الروم|لقمان|السجدة|الأحزاب|سبأ|فاطر|يس|الصافات|ص|الزمر|غافر|فصلت|الشورى|الزخرف|الدخان|الجاثية|الأحقاف|محمد|الفتح|الحجرات|ق|الذاريات|الطور|النجم|القمر|الرحمن|الواقعة|الحديد|المجادلة|الحشر|الممتحنة|الصف|الجمعة|المنافقون|التغابن|الطلاق|التحريم|الملك|القلم|الحاقة|المعارج|نوح|الجن|المزمل|المدثر|القيامة|الإنسان|المرسلات|النبأ|النازعات|عبس|التكوير|الانفطار|المطففين|الانشقاق|البروج|الطارق|الأعلى|الغاشية|الفجر|البلد|الشمس|الليل|الضحى|الشرح|التين|العلق|القدر|البينة|الزلزلة|العاديات|القارعة|التكاثر|العصر|الهمزة|الفيل|قريش|الماعون|الكوثر|الكافرون|النصر|المسد|الإخلاص|الفلق|الناس'.split('|');
+
 const SECTION_FOLDER_TREE = {
   'قرآن کریم او علوم القرآن': [
     { name: 'قرآن کریم' },
@@ -169,6 +171,10 @@ const SECTION_FOLDER_TREE = {
     { name: 'تفسیر' },
     { name: 'ژباړه او ترجمه' },
     { name: 'علوم القرآن' },
+    // نوی مستقل درې-برخیز قرآن کتابتون؛ پخوانی قرآن/تفسیر/ژباړې سیستم نه بدلوي.
+    { id: 'quran-recitation-library', name: 'قرآن کریم تلاوت', children: QURAN_SURAH_FOLDER_NAMES },
+    { id: 'quran-tafsir-library', name: 'قرآن کریم تفسیر', children: QURAN_SURAH_FOLDER_NAMES },
+    { id: 'quran-word-translation-library', name: 'قرآن کریم لفظي ترجمه', children: QURAN_SURAH_FOLDER_NAMES },
     { name: 'نور پخواني مواد' }
   ],
   'حدیث او علوم الحدیث': [
@@ -311,7 +317,7 @@ const DHIKR_CATEGORIES = [
 ];
 
 // د قرآن کریم ۱۱۴ سورتونه او د آیتونو شمېر.
-const QURAN_SURAHS = `الفاتحة|البقرة|آل عمران|النساء|المائدة|الأنعام|الأعراف|الأنفال|التوبة|يونس|هود|يوسف|الرعد|إبراهيم|الحجر|النحل|الإسراء|الكهف|مريم|طه|الأنبياء|الحج|المؤمنون|النور|الفرقان|الشعراء|النمل|القصص|العنكبوت|الروم|لقمان|السجدة|الأحزاب|سبأ|فاطر|يس|الصافات|ص|الزمر|غافر|فصلت|الشورى|الزخرف|الدخان|الجاثية|الأحقاف|محمد|الفتح|الحجرات|ق|الذاريات|الطور|النجم|القمر|الرحمن|الواقعة|الحديد|المجادلة|الحشر|الممتحنة|الصف|الجمعة|المنافقون|التغابن|الطلاق|التحريم|الملك|القلم|الحاقة|المعارج|نوح|الجن|المزمل|المدثر|القيامة|الإنسان|المرسلات|النبأ|النازعات|عبس|التكوير|الانفطار|المطففين|الانشقاق|البروج|الطارق|الأعلى|الغاشية|الفجر|البلد|الشمس|الليل|الضحى|الشرح|التين|العلق|القدر|البينة|الزلزلة|العاديات|القارعة|التكاثر|العصر|الهمزة|الفيل|قريش|الماعون|الكوثر|الكافرون|النصر|المسد|الإخلاص|الفلق|الناس`.split('|').map((name, index) => ({ number: index + 1, name, ayahCount: [7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128, 111, 110, 98, 135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45, 83, 182, 88, 75, 85, 54, 53, 89, 59, 37, 35, 38, 29, 18, 45, 60, 49, 62, 55, 78, 96, 29, 22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20, 56, 40, 31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8, 19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6][index] }));
+const QURAN_SURAHS = QURAN_SURAH_FOLDER_NAMES.map((name, index) => ({ number: index + 1, name, ayahCount: [7, 286, 200, 176, 120, 165, 206, 75, 129, 109, 123, 111, 43, 52, 99, 128, 111, 110, 98, 135, 112, 78, 118, 64, 77, 227, 93, 88, 69, 60, 34, 30, 73, 54, 45, 83, 182, 88, 75, 85, 54, 53, 89, 59, 37, 35, 38, 29, 18, 45, 60, 49, 62, 55, 78, 96, 29, 22, 24, 13, 14, 11, 11, 18, 12, 12, 30, 52, 52, 44, 28, 28, 20, 56, 40, 31, 50, 40, 46, 42, 29, 19, 36, 25, 22, 17, 19, 26, 30, 20, 15, 21, 11, 8, 8, 19, 5, 8, 8, 11, 11, 8, 3, 9, 5, 4, 7, 3, 6, 3, 5, 4, 5, 6][index] }));
 
 // کتب تسعه: نه حدیثي ټولګې، له انټرنېټ پرته.
 const SIHAH_SITTA = [
@@ -615,6 +621,8 @@ export default function App() {
   const [editingSharedResourceTitle, setEditingSharedResourceTitle] = useState('');
   const [newScholarName, setNewScholarName] = useState('');
   const [folderAdmin, setFolderAdmin] = useState({ allahNames: ALLAH_NAMES, quranExtra: {}, sectionOrder: {} });
+  // د آفلاین فولډر بدلونونه د زوړ Cloud snapshot له خوا مه بېرته اړوئ.
+  const folderAdminPendingSyncRef = useRef(null);
   const [newAdminFolderName, setNewAdminFolderName] = useState('');
   const [newAllahName, setNewAllahName] = useState('');
   const [newSectionFolderName, setNewSectionFolderName] = useState('');
@@ -2092,18 +2100,26 @@ export default function App() {
   function mergeFolderRowsForCloud(remoteRows, localRows) {
     const result = [];
     const addRows = rows => {
-      for (const raw of Array.isArray(rows) ? rows : []) {
-        const row = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { name: getFolderNameValue(raw) };
-        const name = getFolderNameValue(row.name ?? row.folderName ?? row.title ?? row);
-        if (!name) continue;
-        const index = result.findIndex(item => item.name === name);
+      const normalized = (Array.isArray(rows) ? rows : []).map(raw =>
+        raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { name: getFolderNameValue(raw) }
+      ).map(row => ({ ...row, name: getFolderNameValue(row.name ?? row.folderName ?? row.title ?? row) })).filter(row => row.name);
+      const incomingNames = normalized.map(row => row.name);
+      const existingNames = result.map(row => row.name);
+      const positionalRename = result.length === normalized.length && result.every((old, index) =>
+        old.name === incomingNames[index] || (!existingNames.includes(incomingNames[index]) && !incomingNames.includes(old.name))
+      );
+      normalized.forEach((row, rowIndex) => {
+        const rowId = row.id == null ? '' : String(row.id);
+        let index = result.findIndex(item => (rowId && item.id != null && String(item.id) === rowId) || item.name === row.name);
+        if (index < 0 && positionalRename) index = rowIndex;
         if (index < 0) {
-          result.push({ ...row, name, children: mergeFolderRowsForCloud([], Array.isArray(row.children) ? row.children : []) });
+          result.push({ ...row, children: mergeFolderRowsForCloud([], Array.isArray(row.children) ? row.children : []) });
         } else {
           const previous = result[index];
-          result[index] = { ...row, ...previous, name, children: mergeFolderRowsForCloud(previous.children || [], row.children || []) };
+          // The incoming list is the newer edit; keep its title/metadata while retaining older child rows.
+          result[index] = { ...previous, ...row, children: mergeFolderRowsForCloud(previous.children || [], row.children || []) };
         }
-      }
+      });
     };
     addRows(remoteRows);
     addRows(localRows);
@@ -2140,6 +2156,15 @@ export default function App() {
     };
   }
 
+  async function hasPendingFolderAdminWrite() {
+    try {
+      const status = await getOfflineSyncStatus();
+      return (status?.items || []).some(item =>
+        item.path === '/v1/docs/appConfig%2Fpublic' && item.method === 'PUT'
+      );
+    } catch (_) { return false; }
+  }
+
   async function syncGlobalAppConfig() {
     try {
       const configSnap = await getDoc(doc(db, 'appConfig', 'public'));
@@ -2164,6 +2189,7 @@ export default function App() {
             if (writeResult?.queued === true) {
               console.warn('Local folder migration is waiting for approval.');
             } else {
+              if (writeResult?.queuedOffline === true) folderAdminPendingSyncRef.current = mergedFolderAdmin;
               config = { ...config, folderAdmin: mergedFolderAdmin };
               setFolderAdmin(mergedFolderAdmin);
               await saveData(STORAGE.folderAdmin, mergedFolderAdmin);
@@ -2216,7 +2242,19 @@ export default function App() {
       }
       setSettings(updated);
       await saveData(STORAGE.settings, updated);
-      if (config.folderAdmin) { setFolderAdmin(config.folderAdmin); await saveData(STORAGE.folderAdmin, config.folderAdmin); }
+      if (config.folderAdmin) {
+        const pendingFolderWrite = await hasPendingFolderAdminWrite();
+        if (pendingFolderWrite) {
+          const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+          const localPending = localRaw ? JSON.parse(localRaw) : folderAdmin;
+          folderAdminPendingSyncRef.current = localPending;
+          setFolderAdmin(localPending);
+        } else {
+          folderAdminPendingSyncRef.current = null;
+          setFolderAdmin(config.folderAdmin);
+          await saveData(STORAGE.folderAdmin, config.folderAdmin);
+        }
+      }
       if (Array.isArray(config.scholarNames)) { setScholarNames(config.scholarNames); await saveData(STORAGE.scholarNames, config.scholarNames); }
       if (config.scholarTaxonomy) { setScholarTaxonomy(config.scholarTaxonomy); await saveData(STORAGE.scholarTaxonomy, config.scholarTaxonomy); }
     } catch (error) {
@@ -2231,12 +2269,32 @@ export default function App() {
   // Worker-backed onSnapshot په ټاکلي واټن کې بدلونونه څاري؛ د اپ بیا نصب ته اړتیا نشته.
   useEffect(() => {
     if (loading) return undefined;
-    const unsubscribe = onSnapshot(doc(db, 'appConfig', 'public'), snapshot => {
+    const unsubscribe = onSnapshot(doc(db, 'appConfig', 'public'), async snapshot => {
       if (!snapshot?.exists?.()) return;
       const config = snapshot.data() || {};
       if (config.folderAdmin) {
-        setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : config.folderAdmin);
-        saveData(STORAGE.folderAdmin, config.folderAdmin);
+        const pendingFolderWrite = await hasPendingFolderAdminWrite();
+        if (pendingFolderWrite) {
+          let pendingValue = folderAdminPendingSyncRef.current;
+          if (!pendingValue) {
+            try {
+              const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+              pendingValue = localRaw ? JSON.parse(localRaw) : null;
+              if (pendingValue) folderAdminPendingSyncRef.current = pendingValue;
+            } catch (_) {}
+          }
+          if (pendingValue) {
+            setFolderAdmin(pendingValue);
+            saveData(STORAGE.folderAdmin, pendingValue);
+          } else {
+            setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : config.folderAdmin);
+            saveData(STORAGE.folderAdmin, config.folderAdmin);
+          }
+        } else {
+          folderAdminPendingSyncRef.current = null;
+          setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : config.folderAdmin);
+          saveData(STORAGE.folderAdmin, config.folderAdmin);
+        }
       }
       if (Array.isArray(config.scholarNames)) {
         setScholarNames(old => JSON.stringify(old) === JSON.stringify(config.scholarNames) ? old : config.scholarNames);
@@ -6944,6 +7002,18 @@ export default function App() {
     // دا کار د فولډرونو د نوم/ترتیب metadata د نیمګړتیا پر مهال د درسونو د پټ پاتې کېدو مخه نیسي.
     // قصداً حذف شوي اصلي فولډرونه د deleted tombstone له مخې نه راګرځوو.
     const legacyRows = globalItems.filter(item => item && canonicalSection(item.section) === canonical);
+    // که د فولډر د حذف/rename نیمګړي عملیاتو له امله درسونه لا هم په زاړه نوم وي،
+    // خو deletedFolderId ونه لري، فولډر پټول یې د درسونو د ورکېدو سبب کېږي؛ بېرته یې ښکاره کړه.
+    for (const item of legacyRows) {
+      if (item.deletedFolderId) continue;
+      const legacyFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const legacyParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.generalParentFolder);
+      if (!legacyFolder) continue;
+      if (deleted.roots.has(legacyFolder)) deleted.roots.delete(legacyFolder);
+      if (legacyParent && Array.isArray(deleted.children?.[legacyParent])) {
+        deleted.children[legacyParent] = deleted.children[legacyParent].filter(name => getFolderNameValue(name) !== legacyFolder);
+      }
+    }
     const knownRoots = new Set(merged.map(row => row.name));
     const knownChildren = new Set(merged.flatMap(row => (row.children || []).map(getFolderNameValue)));
     for (const item of legacyRows) {
@@ -6979,6 +7049,27 @@ export default function App() {
     }
     return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
   }
+
+  // د نوي درې-برخیز قرآن کتابتون مرکزي ونې Cloudflare ته ثبت کړه؛
+  // Worker به همدا ونې د ټولو مشایخو له فولډرونو سره د ثابت ID له مخې همغږې کړي.
+  useEffect(() => {
+    if (loading || cloudflareRole !== 'superadmin' || !hasPermission('manageFolders')) return;
+    const section = canonicalSection('قرآن کریم او علوم القرآن');
+    const required = (SECTION_FOLDER_TREE[section] || []).filter(row =>
+      ['quran-recitation-library', 'quran-tafsir-library', 'quran-word-translation-library'].includes(row.id)
+    );
+    const deleted = folderAdmin.deletedDefaultFolders?.[section]?.roots || [];
+    const savedRows = normalizeFolderRows(folderAdmin.sectionFolders?.[section] || []);
+    const missing = required.filter(row =>
+      !deleted.map(getFolderNameValue).includes(row.name) && !savedRows.some(saved => saved.name === row.name)
+    );
+    if (!missing.length) return;
+    const rows = getSectionFolders(section);
+    saveFolderAdmin({
+      ...folderAdmin,
+      sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows }
+    }, 'manageFolders').catch(error => console.warn('Quran folder sync skipped:', error?.message || error));
+  }, [loading, cloudflareRole, folderAdmin]);
 
   function getAllahNames() {
     const deleted = new Set(Array.isArray(folderAdmin.deletedDefaultAllahNames) ? folderAdmin.deletedDefaultAllahNames.map(cleanAllahFolderName) : []);
@@ -7028,7 +7119,7 @@ export default function App() {
     if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
     const rows = getSectionFolders(selectedSection);
     if (rows.some(row => row.name === name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
-    if (!(await saveSectionFolderRows(selectedSection, [...rows, { name }]))) return;
+    if (!(await saveSectionFolderRows(selectedSection, [...rows, { id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, children: [] }]))) return;
     setNewSectionFolderName('');
   }
 
@@ -7068,7 +7159,7 @@ export default function App() {
     if (level === 'root') {
       copiedRootName = makeCopyName(name, rows.map(row => row.name));
       const sourceRoot = rows.find(row => row.name === name);
-      const newRoot = { ...sourceRoot, name: copiedRootName, children: sourceRoot?.children ? [...sourceRoot.children] : undefined };
+      const newRoot = { ...sourceRoot, id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: copiedRootName, children: sourceRoot?.children ? [...sourceRoot.children] : undefined };
       rows.push(newRoot);
       const sourceChildNames = sourceRoot?.children || [];
       const initialSourceItems = globalItems.filter(item => canonicalSection(item.section) === section && (
@@ -7151,6 +7242,8 @@ export default function App() {
         if (rows.some(row => row.name === name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
         const row = rows.find(x => x.name === oldName);
         if (!row) return;
+        // د نوم بدلولو پر مهال د فولډر ثابت ID وساته؛ د ID له لاسه ورکول د کتابتون او مشایخو ترمنځ اړیکه ماتولای شي.
+        row.id = row.id || `folder-${encodeURIComponent(canonicalSection(selectedSection))}-${encodeURIComponent(oldName)}`;
         row.name = name;
       } else {
         const parent = rows.find(x => x.name === parentFolderName);
@@ -7229,7 +7322,7 @@ export default function App() {
           deletedDefaultFolders[canonical] = sectionDeleted;
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonical]: remaining };
           const deletedFolderId = `deleted-folder-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
-          const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, section: canonical, name, parent: '', children: [...childNames], level: 'root', isDefault: (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === name), deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
+          const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, folderId: target?.id || '', section: canonical, name, parent: '', children: [...childNames], level: 'root', isDefault: (SECTION_FOLDER_TREE[canonical] || []).some(row => row.name === name), deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           Object.keys(generalMaterialAssignments).forEach(key => { if (key.startsWith(`${canonicalSection(selectedSection)}::${name}::`)) delete generalMaterialAssignments[key]; });
           if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, deletedFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
@@ -7237,7 +7330,7 @@ export default function App() {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
             return belongsToRoot && (item.folder === name || childNames.includes(item.folder) || item.folderParent === name)
-              ? { ...item, folder: 'نور پخواني مواد', folderParent: '', generalParentFolder: '', deletedFolderId }
+              ? { ...item, folder: 'نور پخواني مواد', folderParent: '', generalParentFolder: '', deletedFolderId, deletedFolderOriginalName: item.folder || '', deletedFolderOriginalParent: item.folderParent || '' }
               : item;
           });
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
@@ -7260,7 +7353,7 @@ export default function App() {
           const generalMaterialAssignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
           delete generalMaterialAssignments[`${canonical}::${parentFolderName}::${name}`];
           if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders, deletedDefaultFolders, deletedFolders, generalMaterialAssignments }, 'deleteFolders'))) return;
-          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '', deletedFolderId } : item);
+          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name && (item.folderParent || '') === parentFolderName ? { ...item, folder: 'نور پخواني مواد', folderParent: '', deletedFolderId, deletedFolderOriginalName: item.folder || '', deletedFolderOriginalParent: item.folderParent || '' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
         }
       }}
@@ -7276,7 +7369,11 @@ export default function App() {
         if (!(await saveFolderAdmin({ ...folderAdmin, deletedFolders }, 'deleteFolders'))) return;
         const retained = globalItems.map(item => {
           if (item.deletedFolderId !== record.id) return item;
-          const next = { ...item }; delete next.deletedFolderId; return next;
+          const next = { ...item };
+          delete next.deletedFolderId;
+          delete next.deletedFolderOriginalName;
+          delete next.deletedFolderOriginalParent;
+          return next;
         });
         if (retained.some((item, i) => item !== globalItems[i])) await saveGlobalItems(retained);
         Alert.alert('بشپړ شو', 'د فولډر د حذف ریکارډ پاک شو؛ اړوند درسونه خوندي پاتې شول.');
@@ -7295,7 +7392,14 @@ export default function App() {
       if (!list.includes(record.name)) list.push(record.name);
       const nextDeleted = (folderAdmin.deletedFolders || []).filter(x => x.id !== record.id);
       if (!(await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [record.academicType]: list }, deletedFolders: nextDeleted }, 'manageFolders'))) return;
-      const restoredItems = globalItems.map(item => { if (item.deletedFolderId !== record.id) return item; const next = { ...item, folder: record.name, folderParent: '' }; delete next.deletedFolderId; return next; });
+      const restoredItems = globalItems.map(item => {
+        if (item.deletedFolderId !== record.id) return item;
+        const next = { ...item, folder: item.deletedFolderOriginalName || record.name, folderParent: item.deletedFolderOriginalParent ?? '' };
+        delete next.deletedFolderId;
+        delete next.deletedFolderOriginalName;
+        delete next.deletedFolderOriginalParent;
+        return next;
+      });
       if (restoredItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(restoredItems);
       Alert.alert('فولډر بېرته راغی', `«${record.name}» بېرته فعال شو او اړوند درسونه خپل فولډر ته راوګرځېدل.`);
       return;
@@ -7313,12 +7417,66 @@ export default function App() {
     if (!(await saveFolderAdmin({ ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [canonical]: rows }, deletedDefaultFolders, deletedFolders: nextDeleted }, 'manageFolders'))) return;
     const restoredItems = globalItems.map(item => {
       if (item.deletedFolderId !== record.id) return item;
-      const next = { ...item, folder: record.name, folderParent: record.parent || '' };
+      const next = { ...item, folder: item.deletedFolderOriginalName || record.name, folderParent: item.deletedFolderOriginalParent ?? record.parent ?? '' };
       delete next.deletedFolderId;
+      delete next.deletedFolderOriginalName;
+      delete next.deletedFolderOriginalParent;
       return next;
     });
     if (restoredItems.some((item, i) => item !== globalItems[i])) await saveGlobalItems(restoredItems);
     Alert.alert('فولډر بېرته راغی', `«${record.name}» بېرته فعال شو او اړوند درسونه خپل فولډر ته راوګرځېدل.`);
+  }
+
+  async function restoreAllDeletedFolders() {
+    if (!requireCloudflarePermission('manageFolders', 'د حذف شوو فولډرونو د بېرته فعالولو اجازه نه لرئ.')) return;
+    const records = Array.isArray(folderAdmin.deletedFolders) ? folderAdmin.deletedFolders : [];
+    if (!records.length) { Alert.alert('معلومات', 'د بېرته فعالولو لپاره حذف شوی فولډر نشته.'); return; }
+    Alert.alert('د فولډرونو بېرته راګرځول', `ټول ${records.length} حذف شوي فولډرونه او د هغوی اړوند درسونه بېرته فعال شي؟`, [
+      { text: 'لغوه', style: 'cancel' },
+      { text: 'هو، ټول بېرته فعال کړه', onPress: async () => {
+        let next = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}) }, quranExtra: { ...(folderAdmin.quranExtra || {}) }, deletedDefaultFolders: { ...(folderAdmin.deletedDefaultFolders || {}) }, deletedFolders: [] };
+        const restoredIds = new Map();
+        for (const record of records) {
+          const section = canonicalSection(record.section);
+          if (record.level === 'quranExtra') {
+            const list = [...(next.quranExtra?.[record.academicType] || [])];
+            if (!list.includes(record.name)) list.push(record.name);
+            next.quranExtra[record.academicType] = list;
+          } else {
+            const rows = normalizeFolderRows(next.sectionFolders[section] || getSectionFolders(section)).map(row => ({ ...row, children: [...(row.children || [])] }));
+            const tombstone = { ...(next.deletedDefaultFolders[section] || {}) };
+            if (record.level === 'root') {
+              if (!rows.some(row => row.name === record.name)) rows.push({ id: record.folderId || `restored-${record.id}`, name: record.name, children: [...(record.children || [])] });
+              if (record.isDefault) tombstone.roots = (tombstone.roots || []).filter(name => getFolderNameValue(name) !== record.name);
+            } else {
+              let parent = rows.find(row => row.name === record.parent);
+              if (!parent) { parent = { name: record.parent, children: [] }; rows.push(parent); }
+              if (!parent.children.includes(record.name)) parent.children.push(record.name);
+              if (record.isDefault) {
+                const children = { ...(tombstone.children || {}) };
+                children[record.parent] = (children[record.parent] || []).filter(name => getFolderNameValue(name) !== record.name);
+                tombstone.children = children;
+              }
+            }
+            next.sectionFolders[section] = rows;
+            next.deletedDefaultFolders[section] = tombstone;
+          }
+          restoredIds.set(record.id, record);
+        }
+        if (!(await saveFolderAdmin(next, 'manageFolders'))) return;
+        const restoredItems = globalItems.map(item => {
+          const record = restoredIds.get(item.deletedFolderId);
+          if (!record) return item;
+          const restored = { ...item, folder: item.deletedFolderOriginalName || record.name, folderParent: item.deletedFolderOriginalParent ?? record.parent ?? '' };
+          delete restored.deletedFolderId;
+          delete restored.deletedFolderOriginalName;
+          delete restored.deletedFolderOriginalParent;
+          return restored;
+        });
+        if (restoredItems.some((item, index) => item !== globalItems[index])) await saveGlobalItems(restoredItems);
+        Alert.alert('بشپړ شو', `${records.length} فولډرونه بېرته فعال شول؛ اړوند درسونه هم بېرته خپل فولډر ته ولېږدول شول.`);
+      }}
+    ]);
   }
 
   function getFolderItemCount(folder) {
@@ -7362,13 +7520,14 @@ export default function App() {
     if (cloudflareUser && hasPermission(permission)) {
       try {
         const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: next, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
-        // Online admin changes that are waiting for Super Admin approval must not appear locally as if published.
+        // د ستر اډمین د منظورۍ انتظار لرونکی بدلون تر تایید مخکې مه خپروئ.
         if (result?.queued === true) {
           Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
           return false;
         }
-        // د سرور د تایید تر څنګ محلي نسخه هم سمدستي خوندي کوو؛
-        // د آفلاین queued بدلون په راتلونکې همغږۍ کې سرور ته لېږل کېږي.
+        // آفلاین لیکنه په queue کې ساتل کېږي؛ محلي بدلون خوندي او د زوړ snapshot پر وړاندې ساتل کېږي.
+        if (result?.queuedOffline === true) folderAdminPendingSyncRef.current = next;
+        else folderAdminPendingSyncRef.current = null;
         setFolderAdmin(next);
         await saveData(STORAGE.folderAdmin, next);
         return true;
@@ -11093,6 +11252,7 @@ export default function App() {
             </View>)}
             {!deletedLessons.length && !deletedLessonsBusy ? <Text style={styles.emptyText}>حذف شوی درس نشته.</Text> : null}
             <Text style={[styles.cardHeading, { marginTop: 18, color: settings.headingColor }]}>حذف شوي فولډرونه</Text>
+            {hasPermission('manageFolders') && (folderAdmin.deletedFolders || []).length > 0 && <GoldButton title={`↶ ټول ${folderAdmin.deletedFolders.length} حذف شوي فولډرونه بېرته فعال کړه`} onPress={restoreAllDeletedFolders} />}
             {(folderAdmin.deletedFolders || []).map(row => <View key={row.id} style={styles.lessonCard}>
               <View style={styles.flexText}><Text style={styles.lessonTitle}>{row.name}</Text><Text style={styles.smallMuted}>{row.section} · {row.parent ? `فرعي فولډر د ${row.parent}` : 'اصلي فولډر'}</Text><Text style={styles.smallMuted}>حذف: {row.deletedAt ? new Date(row.deletedAt).toLocaleString() : '—'}</Text></View>
               {hasPermission('manageFolders') ? <GoldButton title="فولډر بېرته فعال کړه" onPress={() => restoreDeletedFolder(row)} /> : null}

@@ -3,12 +3,12 @@
     "name": "اسلامي علمي کتابتون",
     "slug": "islamic-university",
     "owner": "saeed76rsaeed",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "android": {
       "package": "com.bookstore13579.mirathislam",
-      "versionCode": 3,
+      "versionCode": 4,
       "permissions": [
         "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE",
