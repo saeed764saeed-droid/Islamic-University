@@ -26,14 +26,32 @@ async function logAction(env,u,action,target,details={}){const id=`log_${Date.no
 
 function academicName(v){return String(v?.name??v??'').trim().slice(0,200);}
 function mergeAcademicRows(...lists){
- const byName=new Map();
- for(const list of lists)for(const raw of (Array.isArray(list)?list:[])){
-  const name=academicName(raw);if(!name)continue;
-  const old=byName.get(name)||{},src=typeof raw==='object'&&raw?raw:{};
-  byName.set(name,{...src,...old,name,id:old.id||src.id||`academic-${encodeURIComponent(name)}`,
-   children:mergeAcademicRows(old.children,src.children),books:mergeAcademicRows(old.books,src.books)});
+ let rows=[];
+ for(const list of lists){
+  const incoming=(Array.isArray(list)?list:[]).map(raw=>({raw,name:academicName(raw),src:typeof raw==='object'&&raw?raw:{}})).filter(x=>x.name);
+  const incomingNames=incoming.map(x=>x.name),existingNames=rows.map(x=>academicName(x));
+  // When one side renamed an item but its legacy child row has no stable ID,
+  // retain the same positional identity instead of resurrecting the old name.
+  const positionalRename=rows.length===incoming.length&&rows.every((old,index)=>{
+   const oldName=academicName(old),newName=incomingNames[index];
+   return oldName===newName||(!existingNames.includes(newName)&&!incomingNames.includes(oldName));
+  });
+  incoming.forEach((entry,index)=>{
+   const {name,src}=entry;
+   const id=String(src.id||'');
+   let match=rows.findIndex(old=>(id&&String(old?.id||'')===id)||academicName(old)===name);
+   if(match<0&&positionalRename)match=index;
+   if(match<0){
+    rows.push({...src,name,id:id||`academic-${encodeURIComponent(name)}`,
+     children:mergeAcademicRows(src.children),books:mergeAcademicRows(src.books)});
+    return;
+   }
+   const old=rows[match]||{};
+   rows[match]={...src,...old,name:old.name||name,id:old.id||id||`academic-${encodeURIComponent(name)}`,
+    children:mergeAcademicRows(old.children,src.children),books:mergeAcademicRows(old.books,src.books)};
+  });
  }
- return [...byName.values()];
+ return rows;
 }
 function sameJson(a,b){return JSON.stringify(a??null)===JSON.stringify(b??null);}
 // هره علمي ونه د یوه ثابت ID او منظم ترتیب سره ساتل کېږي؛ همدا ID د علمي برخې او د عالم د کتابتون ترمنځ شریکېږي.
