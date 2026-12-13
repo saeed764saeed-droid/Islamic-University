@@ -172,9 +172,9 @@ const SECTION_FOLDER_TREE = {
     { name: 'ژباړه او ترجمه' },
     { name: 'علوم القرآن' },
     // نوی مستقل درې-برخیز قرآن کتابتون؛ پخوانی قرآن/تفسیر/ژباړې سیستم نه بدلوي.
-    { id: 'quran-recitation-library', name: 'قرآن کریم تلاوت', children: QURAN_SURAH_FOLDER_NAMES },
+    { id: 'quran-recitation-library', name: 'تلاوت قرآن کریم', children: QURAN_SURAH_FOLDER_NAMES },
     { id: 'quran-tafsir-library', name: 'قرآن کریم تفسیر', children: QURAN_SURAH_FOLDER_NAMES },
-    { id: 'quran-word-translation-library', name: 'قرآن کریم لفظي ترجمه', children: QURAN_SURAH_FOLDER_NAMES },
+    { id: 'quran-word-translation-library', name: 'لفظي ترجمه', children: QURAN_SURAH_FOLDER_NAMES },
     { name: 'نور پخواني مواد' }
   ],
   'حدیث او علوم الحدیث': [
@@ -7127,17 +7127,33 @@ export default function App() {
 
   async function addSubFolder() {
     if (!requireCloudflarePermission('manageFolders')) return;
-    const name = newSubFolderName.trim();
+    const name = String(newSubFolderName || '').trim().replace(/\s+/gu, ' ');
     if (!name) { Alert.alert('خبرتیا', 'د فرعي فولډر نوم ولیکئ.'); return; }
-    const rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
-    const parentName = selectedFolderParent || selectedFolder;
-    const parent = rows.find(row => row.name === parentName);
-    if (!parent) return;
-    const children = parent.children || [];
-    if (children.includes(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
-    parent.children = [...children, name];
-    if (!(await saveSectionFolderRows(selectedSection, rows))) return;
+    const parentName = getFolderNameValue(selectedFolderParent || selectedFolder);
+    if (!parentName) { Alert.alert('خبرتیا', 'لومړی اصلي فولډر وټاکئ.'); return; }
+
+    // د اصلي tree، cloud snapshot او پخوانیو object/string children یوځای normalize کوو.
+    // یوازې په UI کې ښکاره څلور/څو نومونه نه ساتو؛ ټول موجود children ساتل کېږي.
+    const rows = normalizeFolderRows(getSectionFolders(selectedSection)).map(row => ({
+      ...row,
+      children: [...(Array.isArray(row.children) ? row.children : []).map(getFolderNameValue).filter(Boolean)]
+    }));
+    const parent = rows.find(row => getFolderNameValue(row.name) === parentName);
+    if (!parent) {
+      Alert.alert('اصلي فولډر ونه موندل شو', `«${parentName}» په ${canonicalSection(selectedSection)} کې ونه موندل شو. پخواني معلومات مو خوندي دي.`);
+      return;
+    }
+    const existing = new Set(parent.children.map(getFolderNameValue));
+    if (existing.has(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
+
+    // د نوي فولډر لپاره ثابت ID او د جوړېدو وخت ساتل؛ نوم د children په لېست کې دی.
+    parent.children = [...parent.children, name];
+    const saved = await saveSectionFolderRows(selectedSection, rows);
+    if (!saved) return;
     setNewSubFolderName('');
+    // د سکرین تازه کول د زیاتېدونکو فولډرونو لپاره؛ د شمېر حد نه لګوو.
+    setSubfolderVisibleLimit(current => Math.max(current, parent.children.length));
+    Alert.alert('فولډر جوړ شو', `«${name}» د «${parentName}» لاندې خوندي شو.`);
   }
 
   function makeCopyName(original, siblings) {
@@ -7510,8 +7526,10 @@ export default function App() {
     const legacyNames = folderName === 'نور پخواني مواد' ? LEGACY_COMMON_FOLDERS : [];
     const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
       'تلاوت او حفظ': ['تلاوت', 'حفظ'],
+      'تلاوت قرآن کریم': ['تلاوت', 'حفظ'],
       'تجوید او قرائتونه': ['تجوید'],
       'تفسیر': ['تفسیر'],
+      'لفظي ترجمه': ['ژباړه', 'ترجمه'],
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
     }[folderName] || []) : [];
     if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
@@ -8163,8 +8181,10 @@ export default function App() {
     ].filter(Boolean));
     const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
       'تلاوت او حفظ': ['تلاوت', 'حفظ'],
+      'تلاوت قرآن کریم': ['تلاوت', 'حفظ'],
       'تجوید او قرائتونه': ['تجوید'],
       'تفسیر': ['تفسیر'],
+      'لفظي ترجمه': ['ژباړه', 'ترجمه'],
       'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
     }[selectedName] || []) : [];
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
