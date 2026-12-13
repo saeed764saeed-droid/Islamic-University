@@ -75,3 +75,14 @@ CREATE TABLE IF NOT EXISTS bootstrap_lock (
   id INTEGER PRIMARY KEY CHECK(id=1),
   completed_at TEXT NOT NULL
 );
+
+-- Tracks completed scholar-answer audio downloads per question, account and media file.
+CREATE TABLE IF NOT EXISTS qa_answer_downloads (
+  question_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  media_id TEXT NOT NULL,
+  downloaded_at TEXT NOT NULL,
+  PRIMARY KEY(question_id, uid, media_id)
+);
+CREATE INDEX IF NOT EXISTS idx_qa_answer_downloads_question
+  ON qa_answer_downloads(question_id, media_id);
