@@ -62,9 +62,11 @@ export default function ScholarQA({ user, role, onBack, language = 'پښتو', c
   const key=`${item.id}:${mediaId}`;setDownloadProgress(old=>({...old,[key]:0}));
   try{
    const ticket=await call('getScholarQAMediaTicket')({mediaId,download:true});
-   const mime=String(item.answer.voiceMimeType||'audio/mp4').toLowerCase();const ext=mime.includes('mpeg')?'mp3':mime.includes('wav')?'wav':mime.includes('ogg')?'ogg':mime.includes('aac')?'aac':'m4a';\n   const safeName=String(`${item.section||'ځواب'}-${item.id}.${ext}`).replace(/[\\/:*?"<>|]/g,'_');
+   const mime=String(item.answer.voiceMimeType||'audio/mp4').toLowerCase();const ext=mime.includes('mpeg')?'mp3':mime.includes('wav')?'wav':mime.includes('ogg')?'ogg':mime.includes('aac')?'aac':'m4a';
+   const safeName=String(`${item.section||'ځواب'}-${item.id}.${ext}`).replace(/[\\/:*?"<>|]/g,'_');
    const target=`${FileSystem.documentDirectory||FileSystem.cacheDirectory}${safeName}`;
-   await FileSystem.deleteAsync(target,{idempotent:true}).catch(()=>{});\n   const task=FileSystem.createDownloadResumable(`${API_BASE_URL}${ticket.data.url}`,target,{},progress=>{
+   await FileSystem.deleteAsync(target,{idempotent:true}).catch(()=>{});
+   const task=FileSystem.createDownloadResumable(`${API_BASE_URL}${ticket.data.url}`,target,{},progress=>{
     const total=Number(progress.totalBytesExpectedToWrite||0),written=Number(progress.totalBytesWritten||0);
     setDownloadProgress(old=>({...old,[key]:total>0?Math.min(100,Math.round(written/total*100)):0}));
    });
