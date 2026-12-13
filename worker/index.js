@@ -90,8 +90,8 @@ async function reconcileAcademicStructure(env, cfg, previous){
    canonical=changedScholars.length===1
     ? (Array.isArray(taxonomy[changedScholars[0]]?.[section])?taxonomy[changedScholars[0]][section]:canonical)
     : mergeAcademicRows(canonical,...Object.values(taxonomy).map(t=>t?.[section]));
-  } else if(folderChanged&&!taxonomyChanged){
-   // The central section tree is authoritative for rename/delete/reorder and is mirrored to scholars.
+  } else if(folderChanged){
+   // مرکزي فولډر ونه د rename/create/delete لپاره اصلي سرچینه ده؛ د عالم زوړ snapshot باید زاړه نومونه بېرته راونه ګرځوي.
    canonical=canonical.map((r,i)=>({...r,sortOrder:i}));
   } else {
    // Concurrent edits from both sides are merged by stable name/ID; no branch is silently overwritten.
