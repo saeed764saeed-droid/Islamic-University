@@ -860,6 +860,10 @@ export default function App() {
 
   const [searchText, setSearchText] = useState('');
   const [allLessonsSearch, setAllLessonsSearch] = useState('');
+  const [allLessonsSelectedSection, setAllLessonsSelectedSection] = useState('');
+  const [allLessonsSelectedFolder, setAllLessonsSelectedFolder] = useState('');
+  const [allLessonsSelectedChild, setAllLessonsSelectedChild] = useState('');
+  const [allLessonsFolderVisibleLimit, setAllLessonsFolderVisibleLimit] = useState(30);
   const [allLessonsVisibleLimit, setAllLessonsVisibleLimit] = useState(40);
   const [searchEditingKey, setSearchEditingKey] = useState('');
   const [searchEditValue, setSearchEditValue] = useState('');
@@ -7137,52 +7141,93 @@ export default function App() {
     if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
     const rows = getSectionFolders(selectedSection);
     if (rows.some(row => row.name === name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
-    if (!(await saveSectionFolderRows(selectedSection, [...rows, { id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, children: [] }]))) return;
+    const latest = folderAdminRef.current || folderAdmin;
+    const sectionKey = canonicalSection(selectedSection);
+    const deletedMap = latest.deletedDefaultFolders || {};
+    const sectionDeleted = deletedMap[sectionKey] || {};
+    const nextDeletedRoots = (sectionDeleted.roots || []).filter(value => getFolderNameValue(value).normalize('NFC') !== name.normalize('NFC'));
+    const next = {
+      ...latest,
+      sectionFolders: { ...(latest.sectionFolders || {}), [sectionKey]: [...rows, { id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name, children: [] }] },
+      deletedDefaultFolders: { ...deletedMap, [sectionKey]: { ...sectionDeleted, roots: nextDeletedRoots } }
+    };
+    if (!(await saveFolderAdmin(next, 'manageFolders'))) return;
     setNewSectionFolderName('');
   }
 
   async function addSubFolder() {
     if (!requireCloudflarePermission('manageFolders')) return;
     const name = String(newSubFolderName || '').trim().replace(/\s+/gu, ' ');
-    if (!name) { Alert.alert('خبرتیا', 'د فرعي فولډر نوم ولیکئ.'); return; }
+    if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
+    // په فرعي فولډرونو پاڼه کې selectedFolderParent د اصلي فولډر ثابت ID/نوم دی؛
+    // که کاروونکی د یوه ماشوم دننه وي، نوی فولډر باید د هماغه ټاکل شوي فولډر لاندې جوړ شي.
     const parentName = getFolderNameValue(selectedFolderParent || selectedFolder);
     if (!parentName) { Alert.alert('خبرتیا', 'لومړی اصلي فولډر وټاکئ.'); return; }
 
-    // د تازه ref پر بنسټ کار کوو، څو د پرله‌پسې اضافه کولو پر مهال د پخواني snapshot له امله فولډرونه ورک نه شي.
     const latestAdmin = folderAdminRef.current || folderAdmin;
-    const latestSaved = normalizeFolderRows(latestAdmin.sectionFolders?.[canonicalSection(selectedSection)] || []);
+    const sectionKey = canonicalSection(selectedSection);
+    const latestSaved = normalizeFolderRows(latestAdmin.sectionFolders?.[sectionKey] || []);
     const currentRows = normalizeFolderRows(getSectionFolders(selectedSection));
-    const byName = new Map(currentRows.map(row => [getFolderNameValue(row.name), {
+    const byName = new Map();
+    // د سیستم default tree او تازه cloud snapshot دواړه یوځای ساتو؛ هېڅ پخوانی child نه غورځوو.
+    for (const row of currentRows) byName.set(getFolderNameValue(row.name), {
       ...row,
-      children: [...new Set((row.children || []).map(getFolderNameValue).filter(Boolean))]
-    }]));
-    const deletedChildMap = latestAdmin.deletedDefaultFolders?.[canonicalSection(selectedSection)]?.children || {};
+      children: [...new Set((row.children || []).map(value => getFolderNameValue(value)).filter(Boolean))]
+    });
     for (const savedRow of latestSaved) {
       const key = getFolderNameValue(savedRow.name);
-      const deletedChildren = new Set((deletedChildMap[key] || []).map(getFolderNameValue));
-      const savedChildren = (savedRow.children || []).map(getFolderNameValue).filter(child => child && !deletedChildren.has(child));
-      if (!byName.has(key)) byName.set(key, { ...savedRow, children: savedChildren });
-      else {
-        const row = byName.get(key);
-        row.children = [...new Set([...(row.children || []), ...savedChildren].filter(child => child && !deletedChildren.has(child)))];
-      }
+      if (!key) continue;
+      const existing = byName.get(key);
+      byName.set(key, {
+        ...(existing || {}), ...savedRow, name: key,
+        children: [...new Set([...(existing?.children || []), ...(savedRow.children || []).map(value => getFolderNameValue(value))].filter(Boolean))]
+      });
     }
     const rows = [...byName.values()];
     const parent = rows.find(row => getFolderNameValue(row.name) === parentName);
     if (!parent) {
-      Alert.alert('اصلي فولډر ونه موندل شو', `«${parentName}» په ${canonicalSection(selectedSection)} کې ونه موندل شو. پخواني معلومات مو خوندي دي.`);
+      Alert.alert('اصلي فولډر ونه موندل شو', `«${parentName}» په ${sectionKey} کې ونه موندل شو. پخواني معلومات مو خوندي دي.`);
       return;
     }
-    const existing = new Set(parent.children.map(getFolderNameValue));
-    if (existing.has(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
-    parent.children = [...parent.children, name];
-    const sectionKey = canonicalSection(selectedSection);
-    const next = { ...latestAdmin, sectionFolders: { ...(latestAdmin.sectionFolders || {}), [sectionKey]: rows } };
+    const normalizedName = name.normalize('NFC');
+    const existing = new Set((parent.children || []).map(value => getFolderNameValue(value).normalize('NFC')));
+    if (existing.has(normalizedName)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
+    parent.children = [...(parent.children || []), normalizedName];
+    // که همدا نوم پخوا حذف شوی وي، د deletedDefaultFolders tombstone یې له ښودلو منع کوي.
+    // د بیا جوړولو پر مهال یوازې د همدې نوي نوم tombstone پاکوو؛ نور حذف شوي فولډرونه ساتل کېږي.
+    const deletedMap = latestAdmin.deletedDefaultFolders || {};
+    const sectionDeleted = deletedMap[sectionKey] || {};
+    const deletedChildren = { ...(sectionDeleted.children || {}) };
+    deletedChildren[parentName] = (deletedChildren[parentName] || []).filter(value => getFolderNameValue(value).normalize('NFC') !== normalizedName);
+    const next = {
+      ...latestAdmin,
+      sectionFolders: { ...(latestAdmin.sectionFolders || {}), [sectionKey]: rows },
+      deletedDefaultFolders: {
+        ...deletedMap,
+        [sectionKey]: { ...sectionDeleted, children: deletedChildren }
+      }
+    };
     const saved = await saveFolderAdmin(next, 'manageFolders');
     if (!saved) return;
+    // د راتلونکو پرله‌پسې بدلونونو لپاره تازه ref او state یو شان وساتو.
+    const committed = folderAdminRef.current || next;
+    const committedRows = normalizeFolderRows(committed.sectionFolders?.[sectionKey] || []);
+    const committedParent = committedRows.find(row => getFolderNameValue(row.name) === parentName);
+    const committedDeleted = committed.deletedDefaultFolders?.[sectionKey]?.children?.[parentName] || [];
+    const isStillDeleted = committedDeleted.some(value => getFolderNameValue(value).normalize('NFC') === normalizedName);
+    if (!committedParent || !(committedParent.children || []).some(value => getFolderNameValue(value).normalize('NFC') === normalizedName) || isStillDeleted) {
+      const repairedRows = rows.map(row => getFolderNameValue(row.name) === parentName ? { ...row, children: [...new Set([...(row.children || []), normalizedName])] } : row);
+      const repairedDeleted = { ...(committed.deletedDefaultFolders || {}) };
+      const repairedSectionDeleted = repairedDeleted[sectionKey] || {};
+      const repairedChildren = { ...(repairedSectionDeleted.children || {}) };
+      repairedChildren[parentName] = (repairedChildren[parentName] || []).filter(value => getFolderNameValue(value).normalize('NFC') !== normalizedName);
+      repairedDeleted[sectionKey] = { ...repairedSectionDeleted, children: repairedChildren };
+      const repaired = { ...committed, sectionFolders: { ...(committed.sectionFolders || {}), [sectionKey]: repairedRows }, deletedDefaultFolders: repairedDeleted };
+      await saveFolderAdmin(repaired, 'manageFolders');
+    }
     setNewSubFolderName('');
-    setSubfolderVisibleLimit(current => Math.max(current, parent.children.length));
-    Alert.alert('فولډر جوړ شو', `«${name}» د «${parentName}» لاندې خوندي شو.`);
+    setSubfolderVisibleLimit(current => Math.max(current, (parent.children || []).length));
+    Alert.alert('فولډر جوړ شو', `«${name}» د «${parentName}» لاندې خوندي شو او د فولډرونو په لېست کې ښکاره شو.`);
   }
 
   function makeCopyName(original, siblings) {
@@ -8288,6 +8333,16 @@ export default function App() {
       }
     }
     return index;
+  }, [globalItems]);
+
+  const allLessonsSectionCounts = useMemo(() => {
+    const counts = new Map();
+    for (const item of globalItems || []) {
+      if (!item || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.premiumLessonId || item.accessType === 'private' || item.visibility === 'private') continue;
+      const key = canonicalSection(item.section);
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return counts;
   }, [globalItems]);
 
   const folderHierarchyIndex = useMemo(() => {
@@ -12082,78 +12137,84 @@ export default function App() {
         {screen === 'allLessons' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader
-              title="ټول درسونه"
-              subtitle="د کتابونو او بابونو ټول درسونه په یوه ځای کې"
+              title="د ټولو درسونو ډاونلوډ"
+              subtitle="لومړی علمي برخه، بیا فولډر او بیا اړوند درسونه وټاکئ"
               onBack={goBack}
             />
             <Field
               textColor={settings.textColor}
-              label="د درس، کتاب، باب یا استاد نوم ولټوئ"
+              label="د علمي برخې، فولډر یا درس نوم ولټوئ"
               value={allLessonsSearch}
-              onChangeText={setAllLessonsSearch}
-              placeholder="د درس نوم ولیکئ..."
+              onChangeText={value => { setAllLessonsSearch(value); setAllLessonsFolderVisibleLimit(30); }}
+              placeholder="د درس یا فولډر نوم ولیکئ..."
             />
-            <Text style={styles.smallMuted}>د باب شمېره په هر باب کې له ۱ څخه پیلېږي؛ د کتاب شمېره د ټولو بابونو په اوږدو کې مسلسل ده.</Text>
-            <View style={{ flexDirection: 'row-reverse', gap: 8, marginVertical: 8 }}><View style={{ flex: 1 }}><GoldButton title="⬇ ټول عام درسونه ZIP" secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial && !item.isPrivate && !item.isPremium), 'Mirath-Islam-All-Public-Lessons')} /></View><View style={{ flex: 1 }}><GoldButton title="♫ آف‌لاین کتابتون" secondary onPress={loadOfflineLibrary} /></View></View>
-            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'آف‌لاین ډاونلوډ روان دی...') : '⬇ ټول عام آډیو درسونه آف‌لاین خوندي کړه'} secondary onPress={downloadAllPublicAudioOffline} />
-            {getAllBookLessons()
-              .filter(row => !allLessonsSearch.trim() || `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()))
-              .map(row => (
-                <View key={`${row.bookGroup}-${row.id}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
-                  <TouchableOpacity onPress={() => openCatalogLesson(row)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 6 }}>
-                    <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{row.title || 'بې نومه درس'}</Text>
-                    <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{row.scholar || 'عالم نه دی ټاکل شوی'}</Text>
-                  </TouchableOpacity>
-                  <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <Text style={[styles.smallMuted, { flex: 1, fontSize: 10 }]} numberOfLines={1}>{row.bookTitle} ← {row.chapterTitle} · باب {row.chapterSequence} · کتاب {row.bookSequence}</Text>
-                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
-                      <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="درس پرانیزئ" style={{ padding: 3 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      {(row.lesson?.audio || row.lesson?.audioUrl || row.lesson?.audioMediaId || row.lesson?.audioTracks?.length || row.item?.audio || row.item?.audioUrl || row.item?.audioMediaId || row.item?.audioTracks?.length) ? <>
-                        <TouchableOpacity onPress={() => { const lesson = row.lesson || row.item || row; const track = lesson.audioTracks?.find(t => t?.uri || t?.downloadUrl || t?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || lesson.audio || lesson.audioUrl || (lesson.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(lesson.audioMediaId)}` : ''); if (uri) startAudio({ ...lesson, audio: uri }, 0); else openCatalogLesson(row); }} accessibilityLabel="آډیو واورئ" style={{ padding: 3 }}><Ionicons name="play-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                        <TouchableOpacity onPress={() => downloadLessonAudioOffline(row.lesson || row.item || row)} accessibilityLabel="آډیو ډاونلوډ کړئ" style={{ padding: 3 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                      </> : null}
-                      {(row.lesson?.pdf || row.item?.pdf) ? <TouchableOpacity onPress={() => openCatalogLesson(row)} accessibilityLabel="PDF پرانیزئ" style={{ padding: 3 }}><Ionicons name="document-text-outline" size={19} color={COLORS.gold} /></TouchableOpacity> : null}
-                      {!(row.lesson || row.item || row).isPrivate && !(row.lesson || row.item || row).isPremium && !(row.lesson || row.item || row).premiumOnly && !(row.lesson || row.item || row).premiumCourseId && <TouchableOpacity onPress={() => shareLessonLink(row.lesson || row.item || row)} accessibilityLabel="درس شریک کړئ" style={{ padding: 3 }}><Ionicons name="share-social-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
-                    </View>
-                  </View>
-                </View>
-              ))}
-            {getAllBookLessons().length === 0 && <Text style={styles.emptyText}>تر اوسه په کتابونو کې درسونه نه دي ثبت شوي.</Text>}
-            {getAllBookLessons().length > 0 && allLessonsSearch.trim() && getAllBookLessons().filter(row => `${row.title} ${row.bookTitle} ${row.chapterTitle} ${row.scholar} ${row.section}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).length === 0 && <Text style={styles.emptyText}>د لټون پایله ونه موندل شوه.</Text>}
-            <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>د عامو آډیو او درسي فایلونو بشپړ لېست</Text>
-            {(() => {
-              const audioItems = getOrderedPublicLibraryItems().filter(item =>
-                (item.audio || item.audioUrl || item.audioMediaId ||
-                (Array.isArray(item.audioTracks) && item.audioTracks.some(track => track?.uri || track?.downloadUrl || track?.mediaId))) &&
-                (!allLessonsSearch.trim() || `${item.title || ''} ${item.scholar || ''} ${item.section || ''} ${item.folder || ''} ${item.bookTitle || ''}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()))
-              );
-              const visibleAudioItems = audioItems.slice(0, allLessonsVisibleLimit);
-              return (
-                <>
-                  <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 18 }]}>ټول آډیو درسونه ({audioItems.length})</Text>
-                  {visibleAudioItems.map((item, index) => {
-                    const firstTrack = item.audioTracks?.find(track => track?.uri || track?.downloadUrl || track?.mediaId);
-                    const audioUri = firstTrack?.uri || firstTrack?.downloadUrl || (firstTrack?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(firstTrack.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
-                    return <View key={item.id || `public-audio-${index}`} style={[styles.lessonCard, { flexDirection: 'column', alignItems: 'stretch', width: '100%', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
-                      <TouchableOpacity onPress={() => openItem(item)} onLongPress={() => hasPermission('editContent') && openEditGlobalItem(item)} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }}>
-                        <Text style={[styles.lessonTitle, { width: '100%', textAlign: 'center' }]} numberOfLines={2}>{item.title || 'بې نومه درس'}</Text>
-                        <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 2 }]} numberOfLines={1}>{item.scholar || 'عالم نه دی ټاکل شوی'}</Text>
-                      </TouchableOpacity>
-                      <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <Text style={[styles.smallMuted, { flex: 1, fontSize: 10 }]} numberOfLines={1}>{item.section || ''} · {item.folder || item.bookTitle || 'عمومي کتابتون'}</Text>
-                        <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 8 }}>
-                          <TouchableOpacity accessibilityLabel="آډیو واورئ" onPress={() => startAudio({ ...item, audio: audioUri }, 0)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="play-circle" size={21} color={COLORS.gold} /></TouchableOpacity>
-                          <TouchableOpacity accessibilityLabel="آډیو آف‌لاین خوندي کړئ" onPress={() => downloadLessonAudioOffline(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
-                          <TouchableOpacity accessibilityLabel="درس شریک کړئ" onPress={() => shareLessonLink(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="share-social-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
-                          <TouchableOpacity accessibilityLabel="د درس معلومات پرانیزئ" onPress={() => openItem(item)} style={{ width: 31, height: 30, borderRadius: 8, backgroundColor: COLORS.card2, alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity>
-                        </View>
-                      </View>
-                    </View>;
+            <View style={{ flexDirection: 'row-reverse', gap: 8, marginVertical: 8 }}>
+              <View style={{ flex: 1 }}><GoldButton title="♫ آف‌لاین کتابتون" secondary onPress={loadOfflineLibrary} /></View>
+              <View style={{ flex: 1 }}><GoldButton title="ټولې علمي برخې" secondary onPress={() => { setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} /></View>
+            </View>
+            {!allLessonsSelectedSection ? (
+              <>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>علمي برخې</Text>
+                {SECTIONS.filter(section => !allLessonsSearch.trim() || localizeAcademicName(section, settings.language).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()) || section.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).map((section, index) => {
+                  const count = allLessonsSectionCounts.get(canonicalSection(section)) || 0;
+                  return <TouchableOpacity key={section} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedSection(section); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}>
+                    <Ionicons name="library-outline" size={22} color={COLORS.gold} />
+                    <View style={styles.flexText}><Text style={styles.listCardTitle}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} عام درسونه · فولډرونه او فایلونه</Text></View>
+                    <Ionicons name="chevron-back" size={19} color={COLORS.gold} />
+                  </TouchableOpacity>;
+                })}
+              </>
+            ) : !allLessonsSelectedFolder ? (
+              <>
+                <GoldButton title={`‹ ${localizeAcademicName(allLessonsSelectedSection, settings.language)} ته بېرته`} secondary onPress={() => { setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} />
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{localizeAcademicName(allLessonsSelectedSection, settings.language)} · فولډرونه</Text>
+                {getOrderedSectionFolders(allLessonsSelectedSection).map((folder, index) => {
+                  const name = getFolderNameValue(folder.name);
+                  const children = getOrderedSubFolders(allLessonsSelectedSection, name);
+                  const count = globalItems.filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && (getFolderNameValue(item.folder) === name || getFolderNameValue(item.folderParent) === name) && !item.isPrivate && !item.isPremium && !item.premiumOnly).length;
+                  return <TouchableOpacity key={name} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedFolder(name); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}>
+                    <Ionicons name={children.length ? 'folder-open-outline' : 'folder-outline'} size={22} color={COLORS.gold} />
+                    <View style={styles.flexText}><Text style={styles.listCardTitle}>{name}</Text><Text style={styles.smallMuted}>{children.length} فرعي فولډرونه · {count} درسونه</Text></View>
+                    <Ionicons name="chevron-back" size={19} color={COLORS.gold} />
+                  </TouchableOpacity>;
+                })}
+                <GoldButton title="⬇ د دې علمي برخې ټول عام درسونه ZIP" secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId), allLessonsSelectedSection)} />
+              </>
+            ) : (() => {
+              const childNames = getOrderedSubFolders(allLessonsSelectedSection, allLessonsSelectedFolder);
+              const scopedItems = globalItems.filter(item => {
+                if (!item || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || canonicalSection(item.section) !== canonicalSection(allLessonsSelectedSection)) return false;
+                const folder = getFolderNameValue(item.folder);
+                const parent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder);
+                if (allLessonsSelectedChild) return folder === allLessonsSelectedChild && (parent === allLessonsSelectedFolder || !parent);
+                if (childNames.length) return (folder === allLessonsSelectedFolder && (!parent || parent === allLessonsSelectedFolder));
+                return folder === allLessonsSelectedFolder || parent === allLessonsSelectedFolder;
+              }).sort((a, b) => Number(a.sortOrder ?? 999999) - Number(b.sortOrder ?? 999999));
+              const visibleItems = scopedItems.filter(item => !allLessonsSearch.trim() || `${item.title || ''} ${item.scholar || ''} ${item.bookTitle || ''} ${item.folder || ''}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).slice(0, allLessonsFolderVisibleLimit);
+              return <>
+                <GoldButton title={allLessonsSelectedChild ? `‹ ${allLessonsSelectedFolder} فرعي فولډرونه` : `‹ ${allLessonsSelectedSection} · فولډرونه`} secondary onPress={() => { if (allLessonsSelectedChild) setAllLessonsSelectedChild(''); else setAllLessonsSelectedFolder(''); }} />
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{allLessonsSelectedChild || allLessonsSelectedFolder}</Text>
+                {!allLessonsSelectedChild && childNames.length > 0 && <>
+                  <Text style={styles.smallMuted}>فرعي فولډرونه ({childNames.length})</Text>
+                  {childNames.map((child, index) => {
+                    const childCount = globalItems.filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && getFolderNameValue(item.folder) === child && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === allLessonsSelectedFolder) && !item.isPrivate && !item.isPremium && !item.premiumOnly).length;
+                    return <TouchableOpacity key={child} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedChild(child); setAllLessonsFolderVisibleLimit(30); }}>
+                      <Ionicons name="folder-outline" size={21} color={COLORS.gold} /><View style={styles.flexText}><Text style={styles.listCardTitle}>{index + 1}. {child}</Text><Text style={styles.smallMuted}>{childCount} درسونه</Text></View><Ionicons name="chevron-back" size={18} color={COLORS.gold} />
+                    </TouchableOpacity>;
                   })}
-                  {audioItems.length > allLessonsVisibleLimit && <GoldButton secondary title={`نور آډیو درسونه وښایئ (${audioItems.length - allLessonsVisibleLimit} پاتې)`} onPress={() => setAllLessonsVisibleLimit(limit => limit + 40)} />}
-                  {audioItems.length === 0 && <Text style={styles.emptyText}>په عام کتابتون کې آډیو فایلونه ونه موندل شول.</Text>}
-                </>
-              );
+                </>}
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+                  <Text style={[styles.cardHeading, { color: settings.headingColor }]}>درسونه ({scopedItems.length})</Text>
+                  <TouchableOpacity onPress={() => downloadItemsAsZip(scopedItems, `${allLessonsSelectedSection}-${allLessonsSelectedChild || allLessonsSelectedFolder}`)} style={{ padding: 8, borderRadius: 9, borderWidth: 1, borderColor: COLORS.gold, flexDirection: 'row-reverse', alignItems: 'center', gap: 5 }}><Ionicons name="download-outline" size={18} color={COLORS.gold} /><Text style={{ color: COLORS.gold, fontWeight: '800', fontSize: 12 }}>دا فولډر ZIP</Text></TouchableOpacity>
+                </View>
+                {visibleItems.map((item, index) => <View key={item.id || `${item.title}-${index}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center' }]}>
+                  <Ionicons name="document-text-outline" size={20} color={COLORS.gold} />
+                  <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{index + 1}. {item.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'}{item.audio || item.audioTracks?.length ? ' · آډیو' : ''}{item.pdf || item.pdfMediaId ? ' · PDF' : ''}</Text></TouchableOpacity>
+                  {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} style={{ padding: 7 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                </View>)}
+                {scopedItems.length > allLessonsFolderVisibleLimit && <GoldButton title={`نور درسونه وښایئ (${scopedItems.length - allLessonsFolderVisibleLimit} پاتې)`} secondary onPress={() => setAllLessonsFolderVisibleLimit(limit => limit + 30)} />}
+                {scopedItems.length === 0 && <Text style={styles.emptyText}>په دې فولډر کې عام درسونه نشته.</Text>}
+              </>;
             })()}
           </ScrollView>
         )}
