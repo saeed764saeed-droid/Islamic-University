@@ -3594,6 +3594,17 @@ export default function App() {
     ]);
   }
 
+  async function moveSittaKitab(book, storageTitle, direction) {
+    if (cloudflareRole !== 'superadmin') return;
+    const titles = getSittaKitabTitles(book);
+    const index = titles.indexOf(storageTitle);
+    const nextIndex = index + direction;
+    if (index < 0 || nextIndex < 0 || nextIndex >= titles.length) return;
+    [titles[index], titles[nextIndex]] = [titles[nextIndex], titles[index]];
+    const override = getSittaBookAdminRecord(book.id);
+    await saveSittaBookAdminRecord(book.id, { kitabOrder: titles });
+  }
+
   async function addCustomSittaBook() {
     if (!requireCloudflarePermission('createContent', 'د نوي حدیثي کتاب د جوړولو اجازه نه لرئ.')) return;
     const name = newSittaBookName.trim();
@@ -3658,10 +3669,19 @@ export default function App() {
 
   function getSittaKitabTitles(book) {
     if (!book) return [];
-    const titles = book.custom ? (Array.isArray(book.kitabs) ? book.kitabs : [])
+    const sourceTitles = book.custom ? (Array.isArray(book.kitabs) ? book.kitabs : [])
       : (book.id === 'mishkat' ? MISHKAT_KITAB_TITLES : (SIHAH_SITTA_KITAB_TITLES[book.id] || []));
-    const hidden = getSittaBookAdminRecord(book.id).hiddenKitabs || [];
-    return titles.filter(title => !hidden.includes(title));
+    const override = getSittaBookAdminRecord(book.id);
+    const hidden = override.hiddenKitabs || [];
+    const visible = sourceTitles.filter(title => !hidden.includes(title));
+    const savedOrder = Array.isArray(override.kitabOrder) ? override.kitabOrder : [];
+    return visible.sort((a, b) => {
+      const ai = savedOrder.indexOf(a), bi = savedOrder.indexOf(b);
+      if (ai < 0 && bi < 0) return sourceTitles.indexOf(a) - sourceTitles.indexOf(b);
+      if (ai < 0) return 1;
+      if (bi < 0) return -1;
+      return ai - bi;
+    });
   }
 
   async function addGlobalItem() {
@@ -7099,17 +7119,11 @@ export default function App() {
         knownRoots.add(folderName);
       }
     }
-    // د حدیثي کتابونو پخوانۍ درې جلا کټګورۍ په یوه ګډ کتابتون کې ښیو؛
-    // د پخوانیو فولډرونو او sittaData اصلي ثبتونه نه حذفېږي.
+    // د کتب الحدیث فولډر مستقیم د حدیثي کتابونو منظم فهرست پرانیزي.
+    // پخواني nested فولډرونه او sittaData نه حذفېږي؛ یوازې په UI کې منځګړي پړاوونه پټ دي.
     if (canonical === canonicalSection('حدیث او علوم الحدیث')) {
       const hadithRoot = merged.find(row => row.name === 'کتب الحدیث');
-      if (hadithRoot) {
-        const legacy = new Set(['کتب تسعه', 'مشکاة المصابيح', 'مشكاة المصابيح']);
-        const children = (hadithRoot.children || []).filter(name => !legacy.has(getFolderNameValue(name)));
-        if (!children.includes('ټول حدیثي کتابونه')) children.unshift('ټول حدیثي کتابونه');
-        if (!children.includes('نور حدیثي کتابونه')) children.push('نور حدیثي کتابونه');
-        hadithRoot.children = children;
-      }
+      if (hadithRoot) hadithRoot.children = [];
     }
     return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
   }
@@ -9491,14 +9505,20 @@ export default function App() {
                 <React.Fragment key={folder.name}>
                 <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 6, paddingHorizontal: 10, minHeight: 54 }]}>
                   <TouchableOpacity style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 3, minHeight: 30 }} onPress={() => {
-                    setBulkMoveLessonIds([]); if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                    setBulkMoveLessonIds([]);
+                    if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
+                    else if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
                     else openFolder(folder.name);
                   }}>
                     <Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
                     <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
                   </TouchableOpacity>
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
-                    <TouchableOpacity onPress={() => { if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); } else openFolder(folder.name); }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
+                    <TouchableOpacity onPress={() => {
+                      if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
+                      else if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                      else openFolder(folder.name);
+                    }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                       <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
                       <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, folder.name, '', getFolderSequenceNumber(selectedSection, folder.name, ''))} style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
                         <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, folder.name, '')).padStart(2, '0')}</Text>
@@ -11024,14 +11044,20 @@ export default function App() {
 
         {screen === 'sittaBooks' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title={sittaCollection === 'all' ? 'ټول حدیثي کتابونه' : (sittaCollection === 'mishkat' ? 'مشكاة المصابيح' : 'کتب تسعه')} subtitle={sittaCollection === 'all' ? 'نه حدیثي کتابونه، مشکاة المصابيح او نور ثبت شوي کتابونه په یوه ځای کې' : (sittaCollection === 'mishkat' ? 'د مشکاة المصابيح کتابونه' : 'نه مشهور حدیثي ټولګې')} onBack={goBack} />
+            <PageHeader title="کتب الحدیث" subtitle="د حدیثو کتابونه په منظم او مسلسل ترتیب؛ کتاب وټاکئ، بیا یې فرعي کتابونه او بابونه پرانیزئ." onBack={goBack} />
             {hasPermission('createContent') && <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>نوی حدیثي کتاب جوړ کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaBookName} onChangeText={setNewSittaBookName} placeholder="لکه: مسند أبي يعلى" /><Field textColor={settings.textColor} label="مؤلف" value={newSittaBookAuthor} onChangeText={setNewSittaBookAuthor} placeholder="د مؤلف نوم" /><Field textColor={settings.textColor} label="د کتابونو / Kitab نومونه (هر نوم په نوې کرښه)" value={newSittaBookKitabs} onChangeText={setNewSittaBookKitabs} placeholder="كتاب الإيمان\nكتاب العلم\nكتاب الصلاة" multiline /><GoldButton title="＋ نوی حدیثي کتاب جوړ کړه" onPress={addCustomSittaBook} /></View>}
             {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فایل ښکاره کېدونکی نوم اصلاح کړئ</Text><Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="سم او لنډ نوم ولیکئ" /><View style={{ flexDirection: 'row-reverse', gap: 8 }}><GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} /><GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} /></View></View> : null}
             {getSittaBooksForCollection(sittaCollection).map(book => <React.Fragment key={book.id}>
               <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 11, paddingHorizontal: 12 }]}>
-                <TouchableOpacity onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }} activeOpacity={0.8} style={{ width: '100%', alignItems: 'center', paddingBottom: 7 }}>
-                  <Text style={[styles.listCardTitle, { width: '100%', color: settings.textColor, textAlign: 'center', fontWeight: '900' }]} numberOfLines={2}>{book.name}</Text>
-                  <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 3 }]} numberOfLines={1}>{book.author || 'مؤلف نه دی ټاکل شوی'}</Text>
+                <TouchableOpacity onPress={() => { setSelectedSittaBook(book); setScreen('sittaKitabs'); }} activeOpacity={0.8} style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 10, paddingBottom: 7 }}>
+                  <View style={{ minWidth: 34, height: 30, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '900' }}>{String(getSittaBooksForCollection(sittaCollection).findIndex(row => row.id === book.id) + 1).padStart(2, '0')}</Text>
+                  </View>
+                  <View style={{ flex: 1, alignItems: 'center' }}>
+                    <Text style={[styles.listCardTitle, { width: '100%', color: settings.textColor, textAlign: 'center', fontWeight: '900' }]} numberOfLines={2}>{book.name}</Text>
+                    <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 3 }]} numberOfLines={1}>{book.author || 'مؤلف نه دی ټاکل شوی'}</Text>
+                  </View>
+                  <Ionicons name="library-outline" color={COLORS.gold} size={23} />
                 </TouchableOpacity>
                 <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 4, paddingTop: 5, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', minHeight: 34 }}>
                   <Text style={[styles.smallMuted, { fontSize: 11 }]}>{getSittaKitabTitles(book).length} کتابونه</Text>
@@ -11068,7 +11094,29 @@ export default function App() {
               </View>))}
             </View>
             {selectedSittaBook.custom && hasPermission('createContent') ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>دې کتاب ته نوی Kitab / کتاب اضافه کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaKitabName} onChangeText={setNewSittaKitabName} placeholder="كتاب التوحيد" /><GoldButton title="＋ کتاب اضافه کړئ" onPress={addCustomSittaKitab} /></View> : null}
-            {getSittaKitabTitles(selectedSittaBook).map((title, index) => <View key={`${selectedSittaBook.id}-${index}`} style={styles.listCard}><TouchableOpacity style={{ flex: 1, flexDirection: 'row-reverse', alignItems: 'center' }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'right' }]}>{getSittaKitabDisplayName(selectedSittaBook, title)}</Text><Text style={styles.smallMuted}>کتاب {index + 1}</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>{cloudflareRole === 'superadmin' ? <><TouchableOpacity style={{ padding: 7 }} onPress={() => { setEditingSittaKitabOriginal(title); setEditingSittaKitabName(getSittaKitabDisplayName(selectedSittaBook, title)); }}><Ionicons name="create-outline" color={COLORS.gold} size={19} /></TouchableOpacity><TouchableOpacity style={{ padding: 7 }} onPress={() => hideSittaKitab(selectedSittaBook, title)}><Ionicons name="trash-outline" color={COLORS.red} size={19} /></TouchableOpacity></> : null}</View>)}{cloudflareRole === 'superadmin' && !!editingSittaKitabOriginal ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د داخلي فولډر نوی نوم" value={editingSittaKitabName} onChangeText={setEditingSittaKitabName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => renameSittaKitab(selectedSittaBook, editingSittaKitabOriginal, editingSittaKitabName)} /><GoldButton title="لغوه" secondary onPress={() => { setEditingSittaKitabOriginal(''); setEditingSittaKitabName(''); }} /></View> : null}
+            {getSittaKitabTitles(selectedSittaBook).map((title, index, rows) => <View key={`${selectedSittaBook.id}-${title}`} style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
+              <TouchableOpacity style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 10 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }} activeOpacity={0.8}>
+                <View style={{ minWidth: 36, height: 32, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
+                  <Text style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text>
+                </View>
+                <View style={{ flex: 1, alignItems: 'flex-end' }}>
+                  <Text style={[styles.listCardTitle, { width: '100%', color: settings.textColor, textAlign: 'right', fontWeight: '900' }]} numberOfLines={2}>{getSittaKitabDisplayName(selectedSittaBook, title)}</Text>
+                  <Text style={styles.smallMuted}>داخلي کتاب · {index + 1}</Text>
+                </View>
+                <Ionicons name="folder-open-outline" color={COLORS.gold} size={23} />
+              </TouchableOpacity>
+              {cloudflareRole === 'superadmin' ? <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 8, paddingTop: 6, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={[styles.smallMuted, { fontSize: 11 }]}>د اډمین تنظیمات</Text>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 17 }}>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }} accessibilityLabel="داخلي کتاب پرانیزئ"><Ionicons name="folder-open-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => moveSittaKitab(selectedSittaBook, title, -1)} disabled={index === 0} accessibilityLabel="پورته انتقال"><Ionicons name="arrow-up" color={index === 0 ? COLORS.muted : COLORS.gold} size={20} /></TouchableOpacity>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => moveSittaKitab(selectedSittaBook, title, 1)} disabled={index === rows.length - 1} accessibilityLabel="ښکته انتقال"><Ionicons name="arrow-down" color={index === rows.length - 1 ? COLORS.muted : COLORS.gold} size={20} /></TouchableOpacity>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => { setEditingSittaKitabOriginal(title); setEditingSittaKitabName(getSittaKitabDisplayName(selectedSittaBook, title)); }} accessibilityLabel="نوم اصلاح کړئ"><Ionicons name="create-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => hideSittaKitab(selectedSittaBook, title)} accessibilityLabel="داخلي فولډر پټ کړئ"><Ionicons name="trash-outline" color={COLORS.red} size={20} /></TouchableOpacity>
+                </View>
+              </View> : null}
+            </View>)}
+            {cloudflareRole === 'superadmin' && !!editingSittaKitabOriginal ? <View style={styles.formCard}><Field textColor={settings.textColor} label="د داخلي فولډر نوی نوم" value={editingSittaKitabName} onChangeText={setEditingSittaKitabName} placeholder="نوی نوم" /><GoldButton title="نوم خوندي کړه" onPress={() => renameSittaKitab(selectedSittaBook, editingSittaKitabOriginal, editingSittaKitabName)} /><GoldButton title="لغوه" secondary onPress={() => { setEditingSittaKitabOriginal(''); setEditingSittaKitabName(''); }} /></View> : null}
           </ScrollView>
         )}
 
