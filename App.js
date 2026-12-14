@@ -860,6 +860,7 @@ export default function App() {
 
   const [searchText, setSearchText] = useState('');
   const [allLessonsSearch, setAllLessonsSearch] = useState('');
+  const [allLessonsSelectedScholar, setAllLessonsSelectedScholar] = useState('');
   const [allLessonsSelectedSection, setAllLessonsSelectedSection] = useState('');
   const [allLessonsSelectedFolder, setAllLessonsSelectedFolder] = useState('');
   const [allLessonsSelectedChild, setAllLessonsSelectedChild] = useState('');
@@ -4497,6 +4498,54 @@ export default function App() {
     return [...(globalItems || []), ...legacyBooks, ...(adhkar || []), ...sittaMediaRows];
   }
 
+  // یوازې د ټولو درسونو د ډاونلوډ سکرین لپاره: پخواني کتابونه/حدیثي ثبتونه هم د فولډر ونې ته ورزیاتوي.
+  // د اپلیکیشن عمومي فولډر مدیریت او نور سکرینونه په خپل اصلي globalItems جوړښت پاتې کېږي.
+  function getDownloadSectionFolders(section) {
+    const rows = getOrderedSectionFolders(section).map(row => ({ ...row, children: [...(row.children || [])] }));
+    const byName = new Map(rows.map(row => [getFolderNameValue(row.name), row]));
+    for (const item of allLessonsCatalogItems || []) {
+      if (!item || item.deletedFolderId || canonicalSection(item.section) !== canonicalSection(section)) continue;
+      const folder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const parent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+      if (parent) {
+        if (!byName.has(parent)) {
+          const row = { name: parent, children: [] };
+          rows.push(row); byName.set(parent, row);
+        }
+        const root = byName.get(parent);
+        if (folder && folder !== parent && !root.children.some(name => getFolderNameValue(name) === folder)) root.children.push(folder);
+      } else if (folder && !byName.has(folder)) {
+        const row = { name: folder, children: [] };
+        rows.push(row); byName.set(folder, row);
+      }
+    }
+    const order = normalizeFolderOrder(rows.map(row => row.name), folderAdmin.sectionOrder?.[canonicalSection(section)] || folderAdmin.sectionOrder?.[section]);
+    const rank = new Map(order.map((name, index) => [name, index]));
+    return rows.sort((a, b) => (rank.get(getFolderNameValue(a.name)) ?? Number.MAX_SAFE_INTEGER) - (rank.get(getFolderNameValue(b.name)) ?? Number.MAX_SAFE_INTEGER));
+  }
+
+  function getDownloadItemFolder(item) {
+    return getFolderNameValue(item?.folder ?? item?.folderName ?? item?.folder_name);
+  }
+
+  function getDownloadItemParent(item) {
+    return getFolderNameValue(item?.folderParent ?? item?.folder_parent ?? item?.parentFolder ?? item?.parent_folder ?? item?.folderParentName ?? item?.generalParentFolder);
+  }
+
+  function getDownloadSubFolders(section, parent) {
+    const base = getOrderedSubFolders(section, parent).map(getFolderNameValue).filter(Boolean);
+    for (const item of allLessonsCatalogItems || []) {
+      if (!item || item.deletedFolderId || canonicalSection(item.section) !== canonicalSection(section)) continue;
+      const folder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+      if (folder && folder !== getFolderNameValue(parent) && itemParent === getFolderNameValue(parent) && !base.includes(folder)) base.push(folder);
+    }
+    const key = `${canonicalSection(section)}::${getFolderNameValue(parent)}`;
+    const order = normalizeFolderOrder(base, folderAdmin.sectionOrder?.[key]);
+    const rank = new Map(order.map((name, index) => [name, index]));
+    return base.sort((a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER));
+  }
+
   function buildBulkLessonIndex(items) {
     const rows = [];
     const seen = new Set();
@@ -6994,18 +7043,24 @@ export default function App() {
     const savedByName = new Map(saved.map(row => [row.name, row]));
     const merged = [];
     for (const base of defaults) {
-      if (deleted.roots.has(base.name)) continue;
       const override = savedByName.get(base.name);
+      // که اصلي فولډر حذف شوی وي، خو په sectionFolders کې بیا په ښکاره ډول ثبت شوی وي،
+      // دا نوی ثبت د پخوانۍ tombstone نښې په پرتله معتبر دی. د حذف عادي عملیات
+      // فولډر له saved rows څخه هم باسي؛ نو قصدي حذف لا هم خوندي پاتې کېږي.
+      if (deleted.roots.has(base.name) && !override) continue;
       const childDeleted = new Set(Array.isArray(deleted.children?.[base.name]) ? deleted.children[base.name].map(getFolderNameValue) : []);
       const baseChildren = (base.children || []).filter(child => !childDeleted.has(child));
       const overrideChildren = override?.children || [];
       const children = [...baseChildren];
-      for (const child of overrideChildren) if (!childDeleted.has(child) && !children.includes(child)) children.push(child);
+      // په saved row کې ښکاره موجود ماشوم د بیا جوړولو/ژوندي کولو څرګند ثبت دی؛
+      // پخوانۍ tombstone باید نوی جوړ شوی فرعي فولډر پټ نه کړي.
+      for (const child of overrideChildren) if (!children.includes(child)) children.push(child);
       merged.push({ ...base, ...(override || {}), name: base.name, children });
       savedByName.delete(base.name);
     }
     for (const row of saved) {
-      if (savedByName.has(row.name) && !deleted.roots.has(row.name)) merged.push(row);
+      // د custom root ښکاره saved row هم د پخوانۍ حذف نښې په پرتله معتبر دی.
+      if (savedByName.has(row.name)) merged.push(row);
     }
     // د زړو نسخو د درسونو له ثبتونو څخه ورک شوي فولډر نومونه هم بېرته راښکاره کوو.
     // دا کار د فولډرونو د نوم/ترتیب metadata د نیمګړتیا پر مهال د درسونو د پټ پاتې کېدو مخه نیسي.
@@ -8335,15 +8390,29 @@ export default function App() {
     return index;
   }, [globalItems]);
 
+  // د ټولو درسونو ډاونلوډ لپاره یوه ګډه سرچینه: اصلي درسونه، پخواني کتابونه او حدیثي مواد.
+  // خصوصي/پریمیم/عمومي مواد نه ښودل کېږي او د تکراري ریکارډونو مخه نیول کېږي.
+  const allLessonsCatalogItems = useMemo(() => {
+    const seen = new Set();
+    return getAllDownloadableItems().filter(item => {
+      if (!item || typeof item !== 'object' || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.premiumLessonId || item.accessType === 'private' || item.visibility === 'private' || item.courseAccess === 'private') return false;
+      const section = canonicalSection(item.section);
+      if (!section) return false;
+      const id = item.id != null ? `id:${item.id}` : `row:${item.title || item.name || ''}|${section}|${item.scholar || ''}|${item.folder || ''}|${item.folderParent || item.folder_parent || ''}`;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [globalItems, books, adhkar, sittaData]);
+
   const allLessonsSectionCounts = useMemo(() => {
     const counts = new Map();
-    for (const item of globalItems || []) {
-      if (!item || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.premiumLessonId || item.accessType === 'private' || item.visibility === 'private') continue;
+    for (const item of allLessonsCatalogItems) {
       const key = canonicalSection(item.section);
       counts.set(key, (counts.get(key) || 0) + 1);
     }
     return counts;
-  }, [globalItems]);
+  }, [allLessonsCatalogItems]);
 
   const folderHierarchyIndex = useMemo(() => {
     const index = new Map();
@@ -12062,7 +12131,7 @@ export default function App() {
         )}
 
         {screen === 'scholarQA' && (
-          <ScholarQA user={cloudflareUser} role={cloudflareRole} language={settings.language} canManageAudioRoute={hasPermission('editSettings')} onBack={goBack} />
+          <ScholarQA user={cloudflareUser} role={cloudflareRole} language={settings.language} palette={{ background: COLORS.background, background2: COLORS.background2, card: COLORS.card, card2: COLORS.card2, gold: COLORS.gold, goldLight: COLORS.goldLight, white: COLORS.white, muted: COLORS.muted, border: COLORS.border, green: COLORS.green, red: COLORS.red }} canManageAudioRoute={hasPermission('editSettings')} onBack={goBack} />
         )}
 
         {screen === 'formalLearning' && (
@@ -12150,11 +12219,16 @@ export default function App() {
             />
             <View style={{ flexDirection: 'row-reverse', gap: 8, marginVertical: 8 }}>
               <View style={{ flex: 1 }}><GoldButton title="♫ آف‌لاین کتابتون" secondary onPress={loadOfflineLibrary} /></View>
-              <View style={{ flex: 1 }}><GoldButton title="ټولې علمي برخې" secondary onPress={() => { setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} /></View>
+              <View style={{ flex: 1 }}><GoldButton title="ټولې کټګورۍ" secondary onPress={() => { setAllLessonsSelectedScholar(''); setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} /></View>
             </View>
-            {!allLessonsSelectedSection ? (
+            {!allLessonsSelectedSection && !allLessonsSelectedScholar ? (
               <>
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>علمي برخې</Text>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د مشایخو درسونه</Text>
+                {Array.from(new Set([...(scholarNames || []), ...allLessonsCatalogItems.map(item => item?.scholar).filter(Boolean)])).filter(name => (!allLessonsSearch.trim() || String(name).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) && allLessonsCatalogItems.some(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(name) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId)).map(name => {
+                  const count = allLessonsCatalogItems.filter(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(name) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId).length;
+                  return <TouchableOpacity key={`all-scholar-${name}`} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedScholar(name); setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}><Ionicons name="person-circle-outline" size={23} color={COLORS.gold} /><View style={styles.flexText}><Text style={styles.listCardTitle}>{name}</Text><Text style={styles.smallMuted}>{count} عام درسونه · د عالم فولډرونه</Text></View><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>;
+                })}
+                <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>علمي برخې</Text>
                 {SECTIONS.filter(section => !allLessonsSearch.trim() || localizeAcademicName(section, settings.language).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()) || section.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())).map((section, index) => {
                   const count = allLessonsSectionCounts.get(canonicalSection(section)) || 0;
                   return <TouchableOpacity key={section} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedSection(section); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}>
@@ -12164,27 +12238,36 @@ export default function App() {
                   </TouchableOpacity>;
                 })}
               </>
+            ) : allLessonsSelectedScholar && !allLessonsSelectedSection ? (
+              <>
+                <GoldButton title={`‹ د مشایخو لېست ته بېرته`} secondary onPress={() => { setAllLessonsSelectedScholar(''); setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} />
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{allLessonsSelectedScholar} · علمي برخې</Text>
+                {SECTIONS.filter(section => (!allLessonsSearch.trim() || localizeAcademicName(section, settings.language).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase()) || section.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) && allLessonsCatalogItems.some(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar) && canonicalSection(item.section) === canonicalSection(section) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId)).map(section => {
+                  const count = allLessonsCatalogItems.filter(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar) && canonicalSection(item.section) === canonicalSection(section) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId).length;
+                  return <TouchableOpacity key={`scholar-section-${section}`} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedSection(section); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}><Ionicons name="library-outline" size={22} color={COLORS.gold} /><View style={styles.flexText}><Text style={styles.listCardTitle}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} د همدې عالم درسونه</Text></View><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>;
+                })}
+              </>
             ) : !allLessonsSelectedFolder ? (
               <>
-                <GoldButton title={`‹ ${localizeAcademicName(allLessonsSelectedSection, settings.language)} ته بېرته`} secondary onPress={() => { setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} />
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{localizeAcademicName(allLessonsSelectedSection, settings.language)} · فولډرونه</Text>
-                {getOrderedSectionFolders(allLessonsSelectedSection).map((folder, index) => {
+                <GoldButton title={allLessonsSelectedScholar ? `‹ ${allLessonsSelectedScholar} · علمي برخې` : `‹ ${localizeAcademicName(allLessonsSelectedSection, settings.language)} ته بېرته`} secondary onPress={() => { setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} />
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{localizeAcademicName(allLessonsSelectedSection, settings.language)} · {allLessonsSelectedScholar ? `${allLessonsSelectedScholar} · فولډرونه` : 'فولډرونه'}</Text>
+                {getDownloadSectionFolders(allLessonsSelectedSection).filter(folder => (!allLessonsSearch.trim() || getFolderNameValue(folder.name).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) && (!allLessonsSelectedScholar || allLessonsCatalogItems.some(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar) && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && (getDownloadItemFolder(item) === getFolderNameValue(folder.name) || getDownloadItemParent(item) === getFolderNameValue(folder.name)) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId))).map((folder, index) => {
                   const name = getFolderNameValue(folder.name);
-                  const children = getOrderedSubFolders(allLessonsSelectedSection, name);
-                  const count = globalItems.filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && (getFolderNameValue(item.folder) === name || getFolderNameValue(item.folderParent) === name) && !item.isPrivate && !item.isPremium && !item.premiumOnly).length;
+                  const children = getDownloadSubFolders(allLessonsSelectedSection, name);
+                  const count = allLessonsCatalogItems.filter(item => item && !item.isGeneralMaterial && (!allLessonsSelectedScholar || getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar)) && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && (getDownloadItemFolder(item) === name || getDownloadItemParent(item) === name) && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId).length;
                   return <TouchableOpacity key={name} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedFolder(name); setAllLessonsSelectedChild(''); setAllLessonsFolderVisibleLimit(30); }}>
                     <Ionicons name={children.length ? 'folder-open-outline' : 'folder-outline'} size={22} color={COLORS.gold} />
                     <View style={styles.flexText}><Text style={styles.listCardTitle}>{name}</Text><Text style={styles.smallMuted}>{children.length} فرعي فولډرونه · {count} درسونه</Text></View>
                     <Ionicons name="chevron-back" size={19} color={COLORS.gold} />
                   </TouchableOpacity>;
                 })}
-                <GoldButton title="⬇ د دې علمي برخې ټول عام درسونه ZIP" secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId), allLessonsSelectedSection)} />
+                <GoldButton title={allLessonsSelectedScholar ? `⬇ د ${allLessonsSelectedScholar} د دې علمي برخې درسونه ZIP` : "⬇ د دې علمي برخې ټول عام درسونه ZIP"} secondary onPress={() => downloadItemsAsZip(allLessonsCatalogItems.filter(item => item && !item.isGeneralMaterial && (!allLessonsSelectedScholar || getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar)) && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection)), `${allLessonsSelectedScholar || ''}-${allLessonsSelectedSection}`)} />
               </>
             ) : (() => {
-              const childNames = getOrderedSubFolders(allLessonsSelectedSection, allLessonsSelectedFolder);
-              const scopedItems = globalItems.filter(item => {
-                if (!item || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || canonicalSection(item.section) !== canonicalSection(allLessonsSelectedSection)) return false;
-                const folder = getFolderNameValue(item.folder);
+              const childNames = getDownloadSubFolders(allLessonsSelectedSection, allLessonsSelectedFolder).filter(child => (!allLessonsSearch.trim() || getFolderNameValue(child).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) && (!allLessonsSelectedScholar || allLessonsCatalogItems.some(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar) && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && getDownloadItemFolder(item) === getFolderNameValue(child) && (!getDownloadItemParent(item) || getDownloadItemParent(item) === allLessonsSelectedFolder) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId)));
+              const scopedItems = allLessonsCatalogItems.filter(item => {
+                if (!item || item.isGeneralMaterial || item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || (allLessonsSelectedScholar && getFolderNameValue(item.scholar) !== getFolderNameValue(allLessonsSelectedScholar)) || canonicalSection(item.section) !== canonicalSection(allLessonsSelectedSection)) return false;
+                const folder = getDownloadItemFolder(item);
                 const parent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder);
                 if (allLessonsSelectedChild) return folder === allLessonsSelectedChild && (parent === allLessonsSelectedFolder || !parent);
                 if (childNames.length) return (folder === allLessonsSelectedFolder && (!parent || parent === allLessonsSelectedFolder));
@@ -12197,7 +12280,7 @@ export default function App() {
                 {!allLessonsSelectedChild && childNames.length > 0 && <>
                   <Text style={styles.smallMuted}>فرعي فولډرونه ({childNames.length})</Text>
                   {childNames.map((child, index) => {
-                    const childCount = globalItems.filter(item => item && !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && getFolderNameValue(item.folder) === child && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === allLessonsSelectedFolder) && !item.isPrivate && !item.isPremium && !item.premiumOnly).length;
+                    const childCount = allLessonsCatalogItems.filter(item => item && !item.isGeneralMaterial && (!allLessonsSelectedScholar || getFolderNameValue(item.scholar) === getFolderNameValue(allLessonsSelectedScholar)) && canonicalSection(item.section) === canonicalSection(allLessonsSelectedSection) && getDownloadItemFolder(item) === child && (!getDownloadItemParent(item) || getDownloadItemParent(item) === allLessonsSelectedFolder) && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId).length;
                     return <TouchableOpacity key={child} style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center' }]} onPress={() => { setAllLessonsSelectedChild(child); setAllLessonsFolderVisibleLimit(30); }}>
                       <Ionicons name="folder-outline" size={21} color={COLORS.gold} /><View style={styles.flexText}><Text style={styles.listCardTitle}>{index + 1}. {child}</Text><Text style={styles.smallMuted}>{childCount} درسونه</Text></View><Ionicons name="chevron-back" size={18} color={COLORS.gold} />
                     </TouchableOpacity>;
@@ -12210,7 +12293,7 @@ export default function App() {
                 {visibleItems.map((item, index) => <View key={item.id || `${item.title}-${index}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center' }]}>
                   <Ionicons name="document-text-outline" size={20} color={COLORS.gold} />
                   <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}><Text style={styles.lessonTitle}>{index + 1}. {item.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'}{item.audio || item.audioTracks?.length ? ' · آډیو' : ''}{item.pdf || item.pdfMediaId ? ' · PDF' : ''}</Text></TouchableOpacity>
-                  {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <TouchableOpacity onPress={() => downloadLessonAudioOffline(item)} style={{ padding: 7 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                  {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <TouchableOpacity accessibilityLabel="آډیو ډاونلوډ" onPress={() => downloadLessonAudioOffline(item)} style={{ padding: 7 }}><Ionicons name="headset-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}{!!(item.pdf || item.pdfUrl || item.remotePdfUri || item.pdfMediaId || item.pdfFiles?.length) && <TouchableOpacity accessibilityLabel="PDF ډاونلوډ" onPress={() => downloadLessonPdfOffline(item)} style={{ padding: 7 }}><Ionicons name="document-text-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
                 </View>)}
                 {scopedItems.length > allLessonsFolderVisibleLimit && <GoldButton title={`نور درسونه وښایئ (${scopedItems.length - allLessonsFolderVisibleLimit} پاتې)`} secondary onPress={() => setAllLessonsFolderVisibleLimit(limit => limit + 30)} />}
                 {scopedItems.length === 0 && <Text style={styles.emptyText}>په دې فولډر کې عام درسونه نشته.</Text>}
