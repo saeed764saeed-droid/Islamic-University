@@ -12145,7 +12145,8 @@ async function deleteGlobalItem(id) {
                 <GoldButton title="له Cloudflare څخه وتل" secondary onPress={cloudflareAdminLogout} />
               </> : cloudflareUser ? <>
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>حساب تایید شو</Text>
-                <Text style={styles.smallMuted}>دا حساب د مدیریت اجازه نه لري. کله چې ستر اډمین یا مجاز مدیر اجازه درکړي، اړوندې اسانتیاوې به فعالې شي.</Text>
+                <Text style={styles.smallMuted}>دا حساب د مدیریت اجازه نه لري. که دا د Cloudflare په Secret کې ټاکل شوی اصلي Gmail وي، د ستر اډمین د فعالولو غوښتنه دلته لېږلای شئ. سرور به د Gmail او د پخواني ستر اډمین د موجودیت امنیتي شرطونه پخپله تایید کړي.</Text>
+                <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : 'د ټاکل شوي Gmail ستر اډمین فعالول'} onPress={bootstrapMySuperAdminAccess} />
                 <GoldButton title="له حسابه وتل" secondary onPress={cloudflareAdminLogout} />
               </> : <>
                 <GoldButton title={cloudflareLoginExpanded ? 'د ننوتلو برخه پټه کړه' : 'د اډمین / اپلوډر ننوتل'} secondary onPress={() => setCloudflareLoginExpanded(value => !value)} />

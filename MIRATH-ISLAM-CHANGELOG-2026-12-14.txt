@@ -1,0 +1,59 @@
+د میراث اسلام – د دې نسخې د اصلاحاتو یادښت
+
+۱) د کتب الحدیث د کتابونو په دننه کې د هر Kitab فرعي فولډر لپاره ساده مستقیم درس-پاڼه ورزیاته شوه. د څو آډیو او څو PDF فایلونو ثبت، پرانیستل، بدلول، نوم اصلاح او حذف پکې شته. پخوانی د بابونو جوړښت د ساتنې لپاره لا هم د «پخواني بابونه وګورئ» له لارې موجود دی.
+۲) د فولډر د نومونو ډله‌ییز merge منطق د ثابت ID پر بنسټ پیاوړی شو، څو د یوه علمي برخې پرله‌پسې بدلونونه د نورو هممهالو فولډرونو بدلونونه په اسانۍ له منځه یونه سي.
+۳) د آنلاین پاتې بدلونونو د بیا همغږۍ تڼۍ ورزیاته شوه.
+۴) د هر علمي فولډر د ټولو درسونو د نومونو د یوځای اصلاح فورم ورزیات شو؛ د هر درس د انفرادي اصلاح موجوده تڼۍ هماغسې پاتې ده.
+۵) د رولونو په صلاحیتونو کې «د سوال او جواب په برخه کې د عالم په توګه ځواب ورکول» ورزیات شو. Worker هم دا اجازه په سرور کې تاییدوي؛ د خپرولو صلاحیت په خپله نه ورکول کېږي.
+۶) د موقتي ستر اډمین د جوړولو فورم او د هغه غیر-Gmail bootstrap API بند شول. د ستر اډمین Gmail ننوتل او د عادي موقتي همکارانو جوړولو سیستم نه دي بدل شوي.
+
+ازموینې:
+- App.js د JSX parser له لارې: بریالی، ۰ parse diagnostics.
+- Worker او cloudflareClient.js: node --check بریالی.
+- app.json، package.json او eas.json: JSON parse بریالی.
+- worker/schema.sql: په SQLite کې parse بریالی.
+
+محدودیت:
+دا نسخه په واقعي Android موبایل، EAS build، Cloudflare Worker deployment یا ژوندۍ D1/R2 ډیټابېس کې نه ده ازمویل شوې. د آنلاین همغږۍ وروستی تایید د Worker له deployment وروسته په دوو موبایلونو کې عملي ازموینې ته اړتیا لري.
+
+
+۷) د کتب الحدیث د Kitab مستقیم درسونه اوس د عادي محلي Sitta فایلونو په شان نه پاتې کېږي:
+- د هر کتاب/Kitab لپاره ثابت canonical lesson ID کارول کېږي؛ د هماغه Kitab د بیا اپلوډ/نوم اصلاح د بل مستقل اصلي درس پر ځای هماغه ریکارډ تازه کوي.
+- آډیو او PDF د موجود R2 upload pipeline له لارې پورته کېږي؛ د فایل metadata په D1 کې ثبتېږي.
+- د درس Pending ریکارډ د `pendingLessons` ټولګې ته سپارل کېږي؛ تر منظورۍ مخکې په `publishedLessons` کې نه خپرېږي.
+- د منظورۍ وروسته د `publishedLessons` له لارې د نورو هغو اپلیکیشنونو لپاره لوستل کېدای شي چې همدا Cloudflare کتابتون کاروي.
+- د Kitab پاڼه له Cloudflare څخه منظور شوي فایلونه په اتومات ډول هر ۱۵ ثانیې تازه کوي.
+- د `manageAudio` اجازه لرونکي مجاز اډمینان هم د R2 upload مسیر کارولی شي؛ Worker یې هم سرور کې تاییدوي.
+- د پخواني/نوي Pending نسخو د غلط ترتیب د مخنیوي لپاره د Kitab ریکارډ revision ساتل کېږي.
+
+د دې بدلون د ازموینې محدودیتونه او پاتې کار:
+- د Kitab مستقیم آډیو/PDF پاڼه د Cloudflare approval مسیر سره تړل شوې؛ د کتاب عمومي فایلونه او د پخوانیو باب/حدیث جلا فایلونه لا هم د پخواني محلي `sittaData` جوړښت کاروي او بشپړ Cloudflare migration ته اړتیا لري.
+- د حدیثي کتاب او Kitab مسیر د `حدیث او علوم الحدیث > کتب الحدیث > کتاب > Kitab` په توګه په D1 کې ثبتېږي. د یوه Kitab د ځانګړي معاصر عالم فولډر ته دوهمه حواله لا نه ده اتومات شوې؛ د دې لپاره د عالم/Kitab اړیکې باید په معلوماتو کې وټاکل شي، نه دا چې د کتاب د مؤلف له نومه اټکل شي.
+- د R2 فایل اپلوډ د انټرنېټ پر شتون متکي دی. د D1 لیکنې offline queue لري، خو د نیمګړي binary/R2 upload لپاره مستقل background retry لا نه شته.
+- په واقعي Cloudflare حساب، R2/D1 او دوو جلا موبایلونو کې end-to-end ازموینه نه ده شوې؛ Worker باید Deploy شي او بیا د ستر اډمین د منظورۍ، دوهم موبایل او بل اپلیکیشن له لارې وازمویل شي.
+
+
+د ۲۰۲۶-۱۲-۱۵ د بیاکتنې/اصلاح د ازموینو پایله:
+- `App.js`: د TypeScript JSX parser له لارې ۰ نحوي تشخیصونه.
+- `worker/index.js`, `cloudflareClient.js`, `FormalLearning.js`, `ScholarQA.js` او plugin JS: `node --check` بریالی.
+- `app.json`, `package.json`, `eas.json`: JSON parse بریالی.
+- `worker/schema.sql`: په SQLite کې د schema اجرا بریالۍ.
+- دا ازموینې د کوډ/فایلونو static validation دي؛ د Android build، Cloudflare deployment، واقعي R2 upload او د دوو موبایلونو live sync ازموینه نه ده.
+
+
+۲۰۲۶-۱۲-۱۵ – د ټولو علمي برخو د نوي درس د Pending ثبت اصلاح
+- د `setDocOnline` مستقیم D1 لیکلو میتود ورزیات شو؛ د Pending lesson ریکارډونه نور په offline queue کې د آنلاین بریا په نوم نه ساتل کېږي.
+- د `addGlobalItem` عمومي ثبت مسیر د Cloudflare فعال session غوښتдагوي؛ د session نشتون پر مهال یوازې محلي ثبت نه ترسره کېږي.
+- د عادي درسونو او د حدیثي Kitab د Pending لیکنه دواړه د مستقیم آنلاین لیکلو له لارې تاییدېږي.
+
+2026-12-15 – Navigation performance
+- Optimized folder item counting to avoid repeatedly rebuilding the folder tree and rescanning the entire lesson library inside each lesson filter.
+- Added a memoized per-section lesson index reused by folder-tree construction and count calculations.
+- Replaced 114 separate Quran surah lesson scans with one memoized pass for the current academic type.
+- Replaced repeated parent-folder linear lookup with a Map lookup during legacy folder reconstruction.
+- No folders, lessons, permissions, or backend data were intentionally changed.
+
+2026-12-15 — Cloudflare authentication wiring
+- Exported signInWithEmailAndPassword and createUserWithEmailAndPassword compatibility functions in cloudflareClient.js.
+- Added the server-guarded bootstrap super-admin action for an authenticated account in Settings.
+- No existing user roles or D1 records were migrated or overwritten. Existing super-admin ownership is still enforced by the Worker.

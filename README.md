@@ -48,3 +48,16 @@
 
 ## د عالم د ځواب غږیز فایلونه او ضمیمې
 د Scholar QA په ځواب فورمه کې د غږ ثبت/غږیز فایل ټاکل او د سند یا انځور ضمیمه کول فعال دي. د تفصیل او ازموینو لپاره `CHANGELOG-QA-ANSWER-AUDIO-FILES-PS.md` وګورئ.
+
+
+## د کتب الحدیث Cloudflare خپرونه
+د Kitab مستقیم درسونه د `publishedLessons` له لارې له نورو هغو اپلیکیشنونو سره شریکېږي چې همدې Worker/D1/R2 کتابتون ته نښتي وي:
+- `section`: `حدیث او علوم الحدیث`
+- `folder`: `کتب الحدیث`
+- `folderParent`: د حدیثي کتاب نوم
+- `item.contentType`: `sittaKitabMedia`
+- `item.sittaKitabName`: د Kitab ثابت داخلي نوم؛ `item.sittaKitabDisplayName` د ښودلو نوم دی.
+- آډیو په `item.audioTracks` او PDF په `item.attachments` کې راځي.
+- نوی/بدل شوی ریکارډ لومړی `pendingLessons` ته ځي؛ د منظورۍ وروسته `publishedLessons` ته خپرېږي. اصلي فایلونه په R2 کې وي او metadata په D1 کې.
+
+یادونه: د کتاب عمومي سرچینې او د پخواني باب/حدیث جلا فایلونه لا هم د محلي `sittaData` د مهاجرت جلا کار ته اړتیا لري. د معاصر عالم فولډر ته دوهمه حواله هم تر اوسه نه ده ټاکل شوې. د R2 binary upload لپاره انټرنېټ اړین دی؛ د D1 د لیکنو offline queue د فایلونو د binary upload بدیل نه دی.

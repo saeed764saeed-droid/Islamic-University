@@ -58,6 +58,20 @@ async function authRequest(path, email, password) {
   token = result.token; currentUser = withToken(result.user); await AsyncStorage.setItem(TOKEN_KEY, token); notify();
   return { user: currentUser };
 }
+
+// Firebase-compatible auth exports used by App.js. These were missing from the
+// Cloudflare client, so the login/register buttons attempted to call undefined.
+export async function signInWithEmailAndPassword(_auth, email, password) {
+  return authRequest('/v1/auth/login', email, password);
+}
+export async function createUserWithEmailAndPassword(_auth, email, password) {
+  await loadSession();
+  const result = await api('/v1/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ email: String(email).trim().toLowerCase(), password })
+  });
+  return { user: null, pendingVerification: result.pendingVerification === true, email: result.email };
+}
 export async function confirmEmailVerification(email,code) {
   await loadSession();
   const result=await api('/v1/auth/verify-email',{method:'POST',body:JSON.stringify({email:String(email).trim().toLowerCase(),code:String(code).trim()})});
