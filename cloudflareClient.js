@@ -58,12 +58,6 @@ async function authRequest(path, email, password) {
   token = result.token; currentUser = withToken(result.user); await AsyncStorage.setItem(TOKEN_KEY, token); notify();
   return { user: currentUser };
 }
-export async function bootstrapTemporarySuperAdmin({code,username,displayName,password}) { await loadSession(); const response=await fetch(`${API_BASE_URL}/bootstrap/temporary-superadmin`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,username,displayName,password})}); const result=await response.json().catch(()=>({})); if(!response.ok)throw new Error(result.error||`Server error ${response.status}`); token=result.token; currentUser=withToken(result.user); await AsyncStorage.setItem(TOKEN_KEY,token); notify(); return {user:currentUser}; }
-export const signInWithEmailAndPassword = (_auth,email,password) => authRequest('/v1/auth/login',email,password);
-export const createUserWithEmailAndPassword = async (_auth,email,password) => {
-  await loadSession();
-  return api('/v1/auth/register', { method:'POST', body:JSON.stringify({email:String(email).trim().toLowerCase(),password}) });
-};
 export async function confirmEmailVerification(email,code) {
   await loadSession();
   const result=await api('/v1/auth/verify-email',{method:'POST',body:JSON.stringify({email:String(email).trim().toLowerCase(),code:String(code).trim()})});
@@ -91,6 +85,17 @@ export function query(ref, ...constraints) { return { ...ref, constraints }; }
 function snapDoc(path, data) { const id = path.split('/').pop(); return { id, ref:{kind:'document',path}, exists:()=>data!==undefined&&data!==null, data:()=>data??undefined, get:(key)=>data?.[key] }; }
 export async function getDoc(ref) { await loadSession(); const r=await api(`/v1/docs/${encodeURIComponent(ref.path)}`); return snapDoc(ref.path,r.exists?r.data:undefined); }
 export async function getDocs(ref) { await loadSession(); const r=await api('/v1/query',{method:'POST',body:JSON.stringify({path:ref.path,constraints:ref.constraints||[]})}); const docs=(r.docs||[]).map(x=>snapDoc(x.path,x.data)); return {docs,empty:docs.length===0,size:docs.length,forEach:fn=>docs.forEach(fn)}; }
+// Critical moderation records must be written to D1 immediately. Unlike ordinary
+// metadata writes, they must never be reported as successful while only queued locally.
+export async function setDocOnline(ref, data, options={}) {
+  await loadSession();
+  const payload = { data, merge: !!options.merge };
+  return api(`/v1/docs/${encodeURIComponent(ref.path)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function setDoc(ref, data, options={}) {
   const payload = { data, merge: !!options.merge };
   // Media metadata must exist in D1 before the binary upload request reaches R2.

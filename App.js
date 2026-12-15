@@ -23,7 +23,7 @@ import {
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, bootstrapTemporarySuperAdmin, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -576,10 +576,6 @@ export default function App() {
   const [cloudflareBusy, setCloudflareBusy] = useState(false);
   const [cloudflareStatus, setCloudflareStatus] = useState('');
   const [cloudflareLoginExpanded, setCloudflareLoginExpanded] = useState(false);
-  const [bootstrapAdminCode, setBootstrapAdminCode] = useState('');
-  const [bootstrapAdminUsername, setBootstrapAdminUsername] = useState('');
-  const [bootstrapAdminName, setBootstrapAdminName] = useState('');
-  const [bootstrapAdminPassword, setBootstrapAdminPassword] = useState('');
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
   const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(null);
@@ -694,6 +690,7 @@ export default function App() {
   const [adhkarReminderSound, setAdhkarReminderSound] = useState(true);
   const [adhkarReminderEnabled, setAdhkarReminderEnabled] = useState(true);
   const [sittaData, setSittaData] = useState({});
+  const [batchSittaRenameText, setBatchSittaRenameText] = useState('');
   const [selectedSittaBook, setSelectedSittaBook] = useState(null);
   const [sittaCollection, setSittaCollection] = useState('kutubTisah');
   const [selectedSittaKitab, setSelectedSittaKitab] = useState('');
@@ -824,6 +821,8 @@ export default function App() {
   const [formLanguage, setFormLanguage] = useState('پښتو');
   const [formReuseSourceId, setFormReuseSourceId] = useState('');
   const [bulkMoveLessonIds, setBulkMoveLessonIds] = useState([]);
+  const [showBatchLessonRename, setShowBatchLessonRename] = useState(false);
+  const [batchLessonNamesText, setBatchLessonNamesText] = useState('');
   const [bulkMoveSearch, setBulkMoveSearch] = useState('');
   const [bulkMoveTargetSection, setBulkMoveTargetSection] = useState('');
   const [bulkMoveTargetFolder, setBulkMoveTargetFolder] = useState('');
@@ -1002,6 +1001,7 @@ export default function App() {
     ['editSettings','د اپلیکیشن عمومي تنظیمات بدلول'],
     ['editHomeDesign','د کورپاڼې ډیزاین او بڼه بدلول'],
     ['review','د درسونو کتنه او ارزونه'],
+    ['qaAnswer','د سوال او جواب په برخه کې د عالم په توګه ځواب ورکول'],
     ['viewAudit','د فعالیتونو تاریخچه لیدل']
   ];
   function hasPermission(permission) {
@@ -1310,18 +1310,19 @@ export default function App() {
   }
 
   function uploaderCanUseFolder(section, folder) {
-    if (cloudflareRole === 'superadmin' || (cloudflareRole === 'admin' && hasPermission('upload'))) return true;
-    if (!hasPermission('upload')) return false;
+    const canUploadMedia = hasPermission('upload') || hasPermission('manageAudio');
+    if (cloudflareRole === 'superadmin' || (cloudflareRole === 'admin' && canUploadMedia)) return true;
+    if (!canUploadMedia) return false;
     const sectionKeys = Array.isArray(cloudflareRoleData?.sectionKeys) ? cloudflareRoleData.sectionKeys : [];
     const folderKeys = Array.isArray(cloudflareRoleData?.folderKeys) ? cloudflareRoleData.folderKeys : [];
     return sectionKeys.includes(section) || folderKeys.includes(`${section}::${folder}`);
   }
 
-  async function uploadLocalMediaFile(file, mediaType, itemId, section, folder) {
+  async function uploadLocalMediaFile(file, mediaType, itemId, section, folder, identitySuffix = '') {
     if (!file?.uri || /^https?:\/\//i.test(file.uri)) return file;
     if (file.storageProvider === 'cloudflare-r2' && file.mediaId && file.storagePath) return file;
     if (/^pending\//i.test(String(file.uri))) throw new Error('دا د پخواني سرور Pending فایل دی؛ اصلي فایل له موبایل څخه بیا انتخاب کړئ.');
-    if (!auth.currentUser || !hasPermission('upload')) {
+    if (!auth.currentUser || !(hasPermission('upload') || hasPermission('manageAudio'))) {
       throw new Error('د آنلاین فایل پورته کولو لپاره مجاز اداري حساب ته ننوزئ.');
     }
     if (!uploaderCanUseFolder(section, folder)) throw new Error('ستاسو حساب دې فولډر ته د اپلوډ اجازه نه لري.');
@@ -1331,7 +1332,7 @@ export default function App() {
     const fileName = suggestCorrectedMediaFilename(approvedWithExt).replace(/[\/\\]/g, '_').slice(-120) || `${mediaType}.bin`;
     const uid = auth.currentUser.uid;
     // د هماغه فایل د بیا انتخاب پر مهال ثابت mediaId، څو نیمګړی multipart اپلوډ وموندل او بشپړ شي.
-    const uploadIdentity = `${uid}|${String(itemId)}|${section}|${folder}|${fileName}|${Number(file.size || 0)}`;
+    const uploadIdentity = `${uid}|${String(itemId)}|${section}|${folder}|${fileName}|${Number(file.size || 0)}|${String(identitySuffix || '')}`;
     const uploadHash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, uploadIdentity);
     const mediaId = `m_${uploadHash.slice(0, 32)}`;
     const storagePath = `pending/${uid}/${mediaId}/${fileName}`;
@@ -1353,7 +1354,7 @@ export default function App() {
       if (existingMedia.exists()) {
         const existingData = existingMedia.data() || {};
         if (Number(existingData.size || 0) !== size || existingData.ownerUid !== uid) throw new Error('د همدې فایل د اپلوډ پېژندنه له بل فایل سره ټکر لري؛ د فایل نوم یا اړوند درس تایید کړئ.');
-        if (existingData.uploadComplete === true) return { ...file, mediaId, storagePath: existingData.storagePath || storagePath, storageProvider: 'cloudflare-r2' };
+        if (existingData.uploadComplete === true) return { ...file, mediaId, storagePath: existingData.storagePath || storagePath, storageProvider: 'cloudflare-r2', reviewStatus: existingData.status === 'approved' ? 'approved' : 'pending' };
       } else {
         await setDoc(mediaRef, {
           mediaId, ownerUid: uid, itemId: String(itemId), section, folder, mediaType,
@@ -1541,10 +1542,13 @@ export default function App() {
         })),
         cloudReviewStatus: 'pending'
       };
-      await setDoc(doc(db, 'pendingLessons', pendingId), {
+      const pendingWrite = await setDocOnline(doc(db, 'pendingLessons', pendingId), {
         item: cloudItem, ownerUid: auth.currentUser.uid, section, folder, scopeKey: `${section}::${folder}`,
         status: 'pending', mediaIds, updatedAt: serverTimestamp()
       });
+      if (pendingWrite?.queuedOffline || pendingWrite?.queued || pendingWrite?.success !== true) {
+        throw new Error('د درس د کتنې غوښتنه په Cloudflare D1 کې ثبت نه شوه؛ درس یوازې محلي مه ګڼئ. انټرنېټ او د سرور ځواب وګورئ.');
+      }
       if (isReviewer) await loadPendingLessons();
       setCloudflareStatus(`«${item.title || 'نوی درس'}» د تایید په تمه آنلاین ثبت شو.`);
       // په همدې موبایل کې اصلي محلي فایلونه ساتل کېږي؛ عام URL د تایید وروسته راځي.
@@ -1703,6 +1707,16 @@ export default function App() {
     }
   }, [loading, screen, selectedSection, selectedFolder, selectedFolderParent]);
 
+  useEffect(() => {
+    if (loading || screen !== 'sittaKitabLessons' || !selectedSittaBook?.id || !selectedSittaKitab) return undefined;
+    const sync = () => syncPublishedSittaKitabMedia(selectedSittaBook.id, selectedSittaKitab).catch(error => {
+      console.warn('Published hadith Kitab sync failed:', error?.message || error);
+    });
+    sync();
+    const timer = setInterval(sync, 15000);
+    return () => clearInterval(timer);
+  }, [loading, screen, selectedSittaBook?.id, selectedSittaKitab, sittaData]);
+
   // فعال علمي فولډر په ۱۵ ثانیو کې د سرور له تازه خپرو شوو درسونو سره همغږی کېږي.
   // دا د عادي کاروونکو لپاره د اډمین د اصلاح، انتقال او حذف بدلونونه ژر ښکاره کوي.
   useEffect(() => {
@@ -1837,11 +1851,6 @@ export default function App() {
     }
   }
 
-  async function bootstrapFirstSuperAdmin() {
-    if(!bootstrapAdminCode||!bootstrapAdminUsername.trim()||!bootstrapAdminName.trim()||bootstrapAdminPassword.length<12){Alert.alert('اړین معلومات','د Cloudflare یوځلنی کوډ، کارن نوم، بشپړ نوم او لږ تر لږه ۱۲ توري پاسورډ ولیکئ.');return;}
-    try{setCloudflareBusy(true);await bootstrapTemporarySuperAdmin({code:bootstrapAdminCode,username:bootstrapAdminUsername.trim().toLowerCase(),displayName:bootstrapAdminName.trim(),password:bootstrapAdminPassword});setBootstrapAdminCode('');setBootstrapAdminPassword('');setCloudflareLoginExpanded(false);Alert.alert('ستر اډمین فعال شو','لومړنی ستر اډمین په بریالیتوب جوړ شو. اوس کولای شئ له Gmail پرته موقتي همکاران او علما وټاکئ.');}catch(error){Alert.alert('د ستر اډمین فعالول ناکام شول',error?.message||'د لومړني ستر اډمین د جوړولو ستونزه.');}finally{setCloudflareBusy(false);}
-  }
-
   async function cloudflareAdminLogin() {
     if (!cloudflareEmail.trim() || !cloudflarePassword) {
       Alert.alert('اړین معلومات', 'د مدیر/اپلوډر Gmail یا موقتي کارن نوم او پاسورډ ولیکئ.');
@@ -1876,6 +1885,24 @@ export default function App() {
     STORAGE.scholarNames, STORAGE.folderAdmin, STORAGE.sharedResources,
     STORAGE.customSittaBooks, STORAGE.scholarTaxonomy
   ];
+
+
+  async function retryPendingCloudSync() {
+    try {
+      setCloudflareBusy(true);
+      await retryOfflineSync();
+      const status = await getOfflineSyncStatus();
+      const pending = Number(status?.pending || 0);
+      Alert.alert(
+        pending ? 'ځینې بدلونونه لا پاتې دي' : 'همغږي بشپړه شوه',
+        pending ? `${pending} آنلاین بدلونونه لا د شبکې یا سرور د ځواب په تمه دي. اپلیکیشن آنلاین وساتئ او بیا هڅه وکړئ.` : 'د انتظار په کتار کې پاتې بدلونونه له سرور سره همغږي شول.'
+      );
+    } catch (error) {
+      Alert.alert('د همغږۍ ستونزه', error?.message || 'د آنلاین بدلونونو بیا لېږل ناکام شول.');
+    } finally {
+      setCloudflareBusy(false);
+    }
+  }
 
   async function uploadLibraryToCloudflare() {
     if (!auth.currentUser || !hasPermission('manageLibrary')) {
@@ -2512,6 +2539,7 @@ export default function App() {
       quranSurah: 'quran',
       sittaBooks: 'sectionFolder',
       sittaKitabs: 'sittaBooks',
+      sittaKitabLessons: 'sittaKitabs',
       sittaBabs: 'sittaKitabs',
       sittaBabDetails: 'sittaBabs',
       dhikrDetails: 'adhkarFolder',
@@ -2982,7 +3010,17 @@ export default function App() {
         bookRows[selectedSittaKitab] = babRows;
       }
       const updatedData = { ...sittaData, [bookId]: bookRows };
-      await saveSittaData(updatedData);
+      const saved = await saveSittaData(updatedData);
+      if (saved && fileNameEdit.level === 'kitab') {
+        try {
+          const cloudRecord = await submitSittaKitabMediaForApproval(selectedSittaBook, selectedSittaKitab, bookRows.__kitabMedia?.[selectedSittaKitab] || {});
+          const nextBookRows = { ...(updatedData[bookId] || {}), __kitabMedia: { ...(updatedData[bookId]?.__kitabMedia || {}), [selectedSittaKitab]: cloudRecord } };
+          const nextData = { ...updatedData, [bookId]: nextBookRows };
+          setSittaData(nextData); await saveData(STORAGE.sitta, nextData);
+        } catch (cloudError) {
+          Alert.alert('نوم محلي بدل شو؛ آنلاین تایید ته ونه لېږل شو', cloudError?.message || 'Cloudflare ته د بدلون لېږل ناکام شول.');
+        }
+      }
       if (fileNameEdit.level !== 'kitab' && fileNameEdit.level !== 'book') {
         const updatedBab = (bookRows[selectedSittaKitab] || []).find(row => row.id === fileNameEdit.targetId);
         if (updatedBab?.id === selectedSittaBab?.id) setSelectedSittaBab(updatedBab);
@@ -3019,6 +3057,43 @@ export default function App() {
   // ==================================================
   // 18 - د PDF فایل ټاکل
   // ==================================================
+
+  async function saveBatchSittaKitabNames() {
+    if (!requireCloudflarePermission('editContent', 'د درسونو د نومونو د اصلاح اجازه نه لرئ.')) return;
+    if (!selectedSittaBook?.id || !selectedSittaKitab) return;
+    const record = getSittaKitabMedia() || {};
+    const audioFiles = getSittaMediaFiles(record, 'audio');
+    const pdfFiles = getSittaMediaFiles(record, 'pdf');
+    const current = [...audioFiles, ...pdfFiles];
+    const names = String(batchSittaRenameText || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+    if (!current.length) { Alert.alert('خبرتیا', 'په دې فرعي فولډر کې د نوم بدلولو لپاره فایل نشته.'); return; }
+    if (names.length !== current.length) {
+      Alert.alert('د نومونو شمېر ناسم دی', `ټول ${current.length} فایلونه شته؛ همدومره نومونه، هر نوم په جلا کرښه، ولیکئ.`);
+      return;
+    }
+    const nextRecord = {
+      ...record,
+      audioFiles: audioFiles.map((file, index) => ({ ...file, originalName: file.originalName || file.name || `audio ${index + 1}`, name: names[index], displayName: names[index] })),
+      pdfFiles: pdfFiles.map((file, index) => ({ ...file, originalName: file.originalName || file.name || `pdf ${index + 1}`, name: names[audioFiles.length + index], displayName: names[audioFiles.length + index] }))
+    };
+    const bookRows = { ...(sittaData[selectedSittaBook.id] || {}) };
+    bookRows.__kitabMedia = { ...(bookRows.__kitabMedia || {}), [selectedSittaKitab]: nextRecord };
+    const updatedData = { ...sittaData, [selectedSittaBook.id]: bookRows };
+    const saved = await saveSittaData(updatedData, 'editContent');
+    if (saved) {
+      try {
+        const cloudRecord = await submitSittaKitabMediaForApproval(selectedSittaBook, selectedSittaKitab, nextRecord);
+        const nextBookRows = { ...(updatedData[selectedSittaBook.id] || {}), __kitabMedia: { ...(updatedData[selectedSittaBook.id]?.__kitabMedia || {}), [selectedSittaKitab]: cloudRecord } };
+        const nextData = { ...updatedData, [selectedSittaBook.id]: nextBookRows };
+        setSittaData(nextData); await saveData(STORAGE.sitta, nextData);
+      } catch (cloudError) {
+        Alert.alert('نومونه محلي بدل شول؛ آنلاین تایید ته ونه لېږل شول', cloudError?.message || 'Cloudflare ته د بدلون لېږل ناکام شول.');
+      }
+    }
+    setBatchSittaRenameText('');
+    Alert.alert('بشپړ شو', `د ${current.length} درسونو نومونه په یوه ځل اصلاح شول.`);
+  }
+
 
   async function pickPDF() {
     try {
@@ -3686,6 +3761,11 @@ export default function App() {
 
   async function addGlobalItem() {
     if (editingGlobalItemId ? !requireCloudflarePermission('editContent', 'د موجودو موادو د اصلاح اجازه نه لرئ.') : !requireCloudflarePermission('createContent', 'د نویو موادو د ثبت اجازه نه لرئ.')) return;
+    // Never silently save a new lesson as a local-only record when the Cloudflare session is missing.
+    if (!auth.currentUser) {
+      Alert.alert('Cloudflare حساب وصل نه دی', 'نوی درس یوازې هغه وخت ثبتېږي چې اداري حساب مو Cloudflare سره وصل وي. مهرباني وکړئ بیا ننوځئ او وروسته اپلوډ وکړئ.');
+      return;
+    }
     if (cloudflareUser && cloudflareRole === 'sectionAdmin' && !uploaderCanUseFolder(selectedSection, selectedFolder)) {
       Alert.alert('اجازه نشته', 'تاسو یوازې خپلې ټاکل شوې علمي برخې کې درس ثبتولای شئ.');
       return;
@@ -4013,7 +4093,25 @@ export default function App() {
     }
   }
 
-  async function deleteGlobalItem(id) {
+  
+  async function saveBatchLessonNames() {
+    if (!requireCloudflarePermission('editContent', 'د درسونو د نومونو د اصلاح اجازه نه لرئ.')) return;
+    const rows = (visibleFolderItems || []).filter(item => item && item.resourceType !== 'arabicAcademicBook');
+    const names = String(batchLessonNamesText || '').split(/\r?\n/).map(value => value.trim()).filter(Boolean);
+    if (!rows.length) { Alert.alert('خبرتیا', 'په دې فولډر کې د نوم بدلولو لپاره درسونه نشته.'); return; }
+    if (names.length !== rows.length) {
+      Alert.alert('د نومونو شمېر ناسم دی', `په دې فولډر کې ${rows.length} درسونه دي؛ همدومره نومونه، هر نوم په جلا کرښه، ولیکئ.`);
+      return;
+    }
+    const nameById = new Map(rows.map((item, index) => [String(item.id), names[index]]));
+    const updated = globalItems.map(item => nameById.has(String(item.id)) ? { ...item, title: nameById.get(String(item.id)) } : item);
+    await saveGlobalItems(updated);
+    setBatchLessonNamesText('');
+    setShowBatchLessonRename(false);
+    Alert.alert('بشپړ شو', `د ${rows.length} درسونو نومونه اصلاح شول.`);
+  }
+
+async function deleteGlobalItem(id) {
     if (!requireCloudflarePermission('deleteContent', 'د درسونو او فایلونو د حذف اجازه نه لرئ.')) return;
     Alert.alert('د درس حذف', 'دا درس به د کاروونکو له عام لېست څخه لرې او د اډمین د بېرته راګرځولو لپاره په حذف شوو درسونو کې خوندي شي. آډیو فایلونه به لا نه حذف کېږي.', [
       { text: 'نه', style: 'cancel' },
@@ -5760,7 +5858,188 @@ export default function App() {
   async function saveSittaData(updated, permission = 'editContent') {
     if (!requireCloudflarePermission(permission, 'د حدیثي کتابتون د بدلولو اجازه نه لرئ.')) return false;
     setSittaData(updated);
+    return await saveData(STORAGE.sitta, updated);
+  }
+
+  // د Kitab مستقیم درسونه د یو ثابت اصلي ریکارډ په توګه Cloudflare ته سپارل کېږي.
+  // اصلي آډیو/PDF په R2 کې او د درس/فولډر اړیکې په D1 کې ساتل کېږي.
+  async function submitSittaKitabMediaForApproval(book, kitabName, record) {
+    if (!auth.currentUser) throw new Error('د Cloudflare اپلوډ لپاره لومړی اداري حساب ته ننوځئ.');
+    const section = 'حدیث او علوم الحدیث';
+    const folder = 'کتب الحدیث';
+    const folderParent = String(book?.name || '').trim();
+    const subfolder = String(kitabName || '').trim();
+    const displaySubfolder = getSittaKitabDisplayName(book, subfolder);
+    if (!book?.id || !folderParent || !subfolder) throw new Error('د حدیثي کتاب او Kitab پېژندنه بشپړه نه ده.');
+
+    const lessonHash = await Crypto.digestStringAsync(
+      Crypto.CryptoDigestAlgorithm.SHA256,
+      `mirath-sitta-kitabs-v1|${book.id}|${subfolder}`
+    );
+    const lessonId = `sitta_${lessonHash.slice(0, 32)}`;
+    const audioSource = getSittaMediaFiles(record, 'audio');
+    const pdfSource = getSittaMediaFiles(record, 'pdf');
+    const audioTracks = [];
+    const attachments = [];
+    for (const file of audioSource) {
+      audioTracks.push(await uploadLocalMediaFile(
+        { ...file, name: file.name || file.originalName || 'حدیثي آډیو' },
+        'audio', lessonId, section, folder, file.id || `audio-${audioTracks.length}`
+      ));
+    }
+    for (const file of pdfSource) {
+      attachments.push(await uploadLocalMediaFile(
+        { ...file, name: file.name || file.originalName || 'حدیثي PDF', mimeType: file.mimeType || 'application/pdf' },
+        'pdf', lessonId, section, folder, file.id || `pdf-${attachments.length}`
+      ));
+    }
+
+    const pendingId = `${auth.currentUser.uid}_${lessonId}_${Date.now()}`;
+    const mediaIds = [...new Set([...audioTracks, ...attachments]
+      .filter(file => file?.mediaId && file?.storagePath && file?.reviewStatus === 'pending')
+      .map(file => String(file.mediaId)))];
+    if (mediaIds.length > 50) throw new Error('په یوه Kitab کې تر ۵۰ ډېر نوي فایلونه مه سپارئ؛ په څو پړاوونو کې یې اپلوډ کړئ.');
+
+    const pendingUri = file => file?.reviewStatus === 'pending' && file?.storagePath ? file.storagePath : file?.uri;
+    const item = {
+      id: lessonId,
+      canonicalId: lessonId,
+      revision: Date.now(),
+      contentType: 'sittaKitabMedia',
+      sittaBookId: String(book.id),
+      sittaBookName: folderParent,
+      sittaKitabName: subfolder,
+      sittaKitabDisplayName: displaySubfolder,
+      title: displaySubfolder,
+      section,
+      folder,
+      folderParent,
+      subfolder,
+      audioTracks: audioTracks.map(file => ({ ...file, uri: pendingUri(file) })),
+      audio: audioTracks[0] ? pendingUri(audioTracks[0]) : '',
+      attachments: attachments.map(file => ({ ...file, kind: 'pdf', uri: pendingUri(file) })),
+      cloudReviewStatus: 'pending',
+      isArchived: audioTracks.length === 0 && attachments.length === 0,
+      folderRefs: [{
+        refId: `${section}::${folder}::${folderParent}::${subfolder}`,
+        section, folder, folderParent, subfolder: displaySubfolder, subfolderId: subfolder, type: 'hadith-book-kitab'
+      }]
+    };
+
+    const pendingWrite = await setDocOnline(doc(db, 'pendingLessons', pendingId), {
+      item,
+      ownerUid: auth.currentUser.uid,
+      section,
+      folder,
+      folderParent,
+      scopeKey: `${section}::${folder}`,
+      scopeKeys: [`${section}::${folder}`, `${section}::${folder}::${folderParent}`, `${section}::${folder}::${folderParent}::${subfolder}`],
+      folderRefs: item.folderRefs,
+      status: 'pending',
+      mediaIds,
+      updatedAt: serverTimestamp()
+    });
+    if (pendingWrite?.queuedOffline || pendingWrite?.queued || pendingWrite?.success !== true) {
+      throw new Error('د حدیثي Kitab د کتنې غوښتنه په Cloudflare D1 کې ثبت نه شوه.');
+    }
+    if (isReviewer) await loadPendingLessons();
+    setCloudflareStatus(`«${folderParent}» د ستر اډمین/مجاز کتونکي د منظورۍ په تمه ثبت شو.`);
+    return {
+      ...record,
+      audioFiles: audioTracks,
+      pdfFiles: attachments,
+      audio: audioTracks[0]?.uri || '',
+      pdf: attachments[0]?.uri || '',
+      cloudReviewStatus: 'pending',
+      canonicalId: lessonId,
+      pendingLessonId: pendingId
+    };
+  }
+
+  async function syncPublishedSittaKitabMedia(bookId, kitabName) {
+    if (!bookId || !kitabName) return false;
+    const baseQuery = [
+      collection(db, 'publishedLessons'),
+      where('item.contentType', '==', 'sittaKitabMedia'),
+      where('item.sittaBookId', '==', String(bookId)),
+      where('item.sittaKitabName', '==', String(kitabName)),
+      limit(10)
+    ];
+    const approvedSnapshot = await getDocs(query(...baseQuery, where('status', '==', 'approved')));
+    const archivedSnapshot = approvedSnapshot.empty
+      ? await getDocs(query(...baseQuery, where('status', '==', 'archived')))
+      : null;
+    const snapshot = approvedSnapshot.empty ? archivedSnapshot : approvedSnapshot;
+    const publishedDoc = snapshot?.docs?.[0]?.data?.() || null;
+    const published = publishedDoc?.item || null;
+    if (!published) return false;
+
+    const bookRows = { ...(sittaData[bookId] || {}) };
+    const mediaRows = { ...(bookRows.__kitabMedia || {}) };
+    const local = mediaRows[kitabName] || {};
+    const mergeRemote = (kind, remoteRows) => {
+      const localRows = getSittaMediaFiles(local, kind);
+      const merged = new Map();
+      localRows.filter(file =>
+        file.reviewStatus === 'pending' || (!file.mediaId && file.storageProvider !== 'cloudflare-r2')
+      ).forEach((file, index) => merged.set(String(file.id || `local-${kind}-${index}`), file));
+      remoteRows.forEach((file, index) => {
+        const id = String(file.id || file.mediaId || `remote-${kind}-${index}`);
+        merged.set(id, {
+          ...file,
+          id: file.id || file.mediaId,
+          storageProvider: 'cloudflare-r2',
+          reviewStatus: 'approved'
+        });
+      });
+      return [...merged.values()];
+    };
+    const nextRecord = published.isArchived ? {
+      ...local,
+      audioFiles: getSittaMediaFiles(local, 'audio').filter(file => file.reviewStatus === 'pending' || (!file.mediaId && file.storageProvider !== 'cloudflare-r2')),
+      pdfFiles: getSittaMediaFiles(local, 'pdf').filter(file => file.reviewStatus === 'pending' || (!file.mediaId && file.storageProvider !== 'cloudflare-r2')),
+      audio: '',
+      pdf: '',
+      canonicalId: published.canonicalId || published.id,
+      cloudReviewStatus: 'approved',
+      isArchived: true
+    } : {
+      ...local,
+      audioFiles: mergeRemote('audio', Array.isArray(published.audioTracks) ? published.audioTracks : []),
+      pdfFiles: mergeRemote('pdf', Array.isArray(published.attachments) ? published.attachments : []),
+      audio: published.audioTracks?.[0]?.uri || '',
+      pdf: published.attachments?.[0]?.uri || '',
+      canonicalId: published.canonicalId || published.id,
+      cloudReviewStatus: 'approved',
+      isArchived: false
+    };
+    if (JSON.stringify(local) === JSON.stringify(nextRecord)) return false;
+    mediaRows[kitabName] = nextRecord;
+    bookRows.__kitabMedia = mediaRows;
+    const updated = { ...sittaData, [bookId]: bookRows };
+    setSittaData(updated);
     await saveData(STORAGE.sitta, updated);
+    return true;
+  }
+
+  async function submitCurrentSittaKitabToCloud() {
+    if (!selectedSittaBook?.id || !selectedSittaKitab) return;
+    try {
+      const record = getSittaKitabMedia();
+      if (!getSittaMediaFiles(record, 'audio').length && !getSittaMediaFiles(record, 'pdf').length) {
+        Alert.alert('خبرتیا', 'په دې Kitab کې لا آډیو یا PDF نشته.');
+        return;
+      }
+      const cloudRecord = await submitSittaKitabMediaForApproval(selectedSittaBook, selectedSittaKitab, record);
+      const bookId = selectedSittaBook.id;
+      const bookRows = { ...(sittaData[bookId] || {}), __kitabMedia: { ...(sittaData[bookId]?.__kitabMedia || {}), [selectedSittaKitab]: cloudRecord } };
+      const updated = { ...sittaData, [bookId]: bookRows };
+      setSittaData(updated);
+      await saveData(STORAGE.sitta, updated);
+      Alert.alert('Cloudflare ته وسپارل شو', 'د دې Kitab آډیو او PDF فایلونه R2 ته پورته شول. د ستر اډمین له منظورۍ وروسته به په نورو وصلو اپلیکیشنونو کې ښکاره شي.');
+    } catch (error) {
+      Alert.alert('آنلاین ثبت ناکام شو', error?.message || 'د Kitab فایلونه Cloudflare ته ونه لېږل شول.');
+    }
   }
 
   async function addCustomSittaKitab() {
@@ -5843,12 +6122,26 @@ export default function App() {
         });
         bookRows[selectedSittaKitab] = kitabRows;
       }
-      await saveSittaData({ ...sittaData, [bookId]: bookRows }, hasPermission('manageAudio') ? 'manageAudio' : 'upload');
+      const localUpdated = { ...sittaData, [bookId]: bookRows };
+      const savedLocally = await saveSittaData(localUpdated, hasPermission('manageAudio') ? 'manageAudio' : 'upload');
+      if (savedLocally && level === 'kitab') {
+        try {
+          const record = bookRows.__kitabMedia?.[selectedSittaKitab] || {};
+          const cloudRecord = await submitSittaKitabMediaForApproval(selectedSittaBook, selectedSittaKitab, record);
+          const latestBookRows = { ...(localUpdated[bookId] || {}), __kitabMedia: { ...(localUpdated[bookId]?.__kitabMedia || {}), [selectedSittaKitab]: cloudRecord } };
+          const latestData = { ...localUpdated, [bookId]: latestBookRows };
+          setSittaData(latestData);
+          await saveData(STORAGE.sitta, latestData);
+          Alert.alert('آنلاین ثبت شو', 'فایلونه R2 ته پورته شول او د خپرېدو لپاره د منظورۍ کتار ته ولېږل شول. تر منظورۍ مخکې نورو اپلیکیشنونو ته نه ښکاري.');
+        } catch (cloudError) {
+          Alert.alert('محلي ثبت شو؛ آنلاین اپلوډ ناکام شو', cloudError?.message || 'انټرنېټ، د اپلوډ اجازه او Cloudflare تنظیمات وګورئ. د فایلونو محلي نسخه خوندي ده.');
+        }
+      }
       if (level === 'bab' || level === 'hadith') {
         const updatedBab = (bookRows[selectedSittaKitab] || []).find(row => row.id === targetId);
         if (updatedBab?.id === selectedSittaBab?.id) setSelectedSittaBab(updatedBab);
       }
-      Alert.alert('بریالی شو', kind === 'audio' ? 'آډیو ثبت شوه.' : 'PDF ثبت شو.');
+      if (level !== 'kitab') Alert.alert('بریالی شو', kind === 'audio' ? 'آډیو ثبت شوه.' : 'PDF ثبت شو.');
     } catch (error) { Alert.alert('ستونزه', 'فایل ثبت نه شو.'); }
   }
 
@@ -5880,7 +6173,18 @@ export default function App() {
       });
       bookRows[selectedSittaKitab] = kitabRows;
     }
-    await saveSittaData({ ...sittaData, [bookId]: bookRows }, 'deleteContent');
+    const updatedData = { ...sittaData, [bookId]: bookRows };
+    const saved = await saveSittaData(updatedData, 'deleteContent');
+    if (saved && level === 'kitab') {
+      try {
+        const cloudRecord = await submitSittaKitabMediaForApproval(selectedSittaBook, selectedSittaKitab, bookRows.__kitabMedia?.[selectedSittaKitab] || {});
+        const nextBookRows = { ...(updatedData[bookId] || {}), __kitabMedia: { ...(updatedData[bookId]?.__kitabMedia || {}), [selectedSittaKitab]: cloudRecord } };
+        const nextData = { ...updatedData, [bookId]: nextBookRows };
+        setSittaData(nextData); await saveData(STORAGE.sitta, nextData);
+      } catch (cloudError) {
+        Alert.alert('محلي حذف شو؛ آنلاین بدلون pending پاتې شو', cloudError?.message || 'Cloudflare ته د حذف غوښتنه ونه لېږل شوه.');
+      }
+    }
     if (level === 'bab' || level === 'hadith') {
       const updatedBab = (bookRows[selectedSittaKitab] || []).find(row => row.id === targetId);
       if (updatedBab?.id === selectedSittaBab?.id) setSelectedSittaBab(updatedBab);
@@ -7085,7 +7389,9 @@ export default function App() {
     // د زړو نسخو د درسونو له ثبتونو څخه ورک شوي فولډر نومونه هم بېرته راښکاره کوو.
     // دا کار د فولډرونو د نوم/ترتیب metadata د نیمګړتیا پر مهال د درسونو د پټ پاتې کېدو مخه نیسي.
     // قصداً حذف شوي اصلي فولډرونه د deleted tombstone له مخې نه راګرځوو.
-    const legacyRows = globalItems.filter(item => item && canonicalSection(item.section) === canonical);
+    // د برخې درسونه له مخکې د section-index له لارې اخیستل کېږي؛
+    // د هر فولډر د جوړولو پر مهال د ټول کتابتون له سره فلټر مه کوئ.
+    const legacyRows = globalItemsBySection.get(canonical) || [];
     // که د فولډر د حذف/rename نیمګړي عملیاتو له امله درسونه لا هم په زاړه نوم وي،
     // خو deletedFolderId ونه لري، فولډر پټول یې د درسونو د ورکېدو سبب کېږي؛ بېرته یې ښکاره کړه.
     for (const item of legacyRows) {
@@ -7100,16 +7406,19 @@ export default function App() {
     }
     const knownRoots = new Set(merged.map(row => row.name));
     const knownChildren = new Set(merged.flatMap(row => (row.children || []).map(getFolderNameValue)));
+    const mergedByName = new Map(merged.map(row => [row.name, row]));
     for (const item of legacyRows) {
       const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
       const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.generalParentFolder);
       if (!folderName) continue;
       if (parentName) {
         if (!knownRoots.has(parentName) && !deleted.roots.has(parentName)) {
-          merged.push({ name: parentName, children: [] });
+          const newParent = { name: parentName, children: [] };
+          merged.push(newParent);
+          mergedByName.set(parentName, newParent);
           knownRoots.add(parentName);
         }
-        const parent = merged.find(row => row.name === parentName);
+        const parent = mergedByName.get(parentName);
         if (parent && !knownChildren.has(folderName) && !(deleted.children?.[parentName] || []).map(getFolderNameValue).includes(folderName)) {
           parent.children = [...(parent.children || []), folderName];
           knownChildren.add(folderName);
@@ -7681,8 +7990,10 @@ export default function App() {
       const unassigned = parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${folderName}`) || 0) : 0;
       return direct + unassigned;
     }
-    return globalItems.filter(item => {
-      if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
+    const configuredNames = selectedSectionFolderNames;
+    const sectionRows = globalItemsBySection.get(canonicalSection(selectedSection)) || [];
+    return sectionRows.filter(item => {
+      if (!item || item.isGeneralMaterial) return false;
       const itemFolder = getFolderNameValue(item.folder);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName || itemParent === folderName);
@@ -7692,7 +8003,6 @@ export default function App() {
       );
       const childMatch = !childNames.length && !!parentName && itemFolder === folderName && (!itemParent || itemParent === parentName);
       const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
-      const configuredNames = new Set(getSectionFolders(selectedSection).flatMap(row => [row.name, ...(row.children || [])]).map(getFolderNameValue).filter(Boolean));
       const unassignedLegacyMatch = folderName === 'نور پخواني مواد' && (!itemFolder || (!configuredNames.has(itemFolder) && itemFolder !== folderName)) && (parentName ? itemParent === parentName : !itemParent);
       return directRootMatch || rootWithChildrenMatch || childMatch || legacyMatch || unassignedLegacyMatch ||
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
@@ -7708,7 +8018,55 @@ export default function App() {
       const mapKeys = new Set(['sectionFolders','quranExtra','sectionOrder','generalMaterialAssignments']);
       for (const key of Object.keys(next || {})) {
         if (JSON.stringify(next[key]) === JSON.stringify(base?.[key])) continue;
-        if (mapKeys.has(key) && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
+        if (key === 'sectionFolders' && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
+          const currentMap = { ...(latest.sectionFolders || {}) };
+          const baseMap = base?.sectionFolders || {};
+          const rowKey = (sectionName, row) => String(row?.id || `folder-${encodeURIComponent(sectionName)}-${encodeURIComponent(getFolderNameValue(row?.name))}`);
+          for (const sectionName of Object.keys(next[key])) {
+            const baseRows = Array.isArray(baseMap[sectionName]) ? baseMap[sectionName] : [];
+            const nextRows = Array.isArray(next[key][sectionName]) ? next[key][sectionName] : [];
+            if (JSON.stringify(nextRows) === JSON.stringify(baseRows)) continue;
+            const latestRows = Array.isArray(currentMap[sectionName]) ? currentMap[sectionName] : [];
+            const baseByKey = new Map(baseRows.map(row => [rowKey(sectionName, row), row]));
+            const nextByKey = new Map(nextRows.map(row => [rowKey(sectionName, row), row]));
+            const latestByKey = new Map(latestRows.map(row => [rowKey(sectionName, row), row]));
+            // حذف یوازې هغه وخت تطبیق کړه چې په همدې عملیاتو کې حذف شوی وي.
+            for (const keyValue of baseByKey.keys()) {
+              if (!nextByKey.has(keyValue)) latestByKey.delete(keyValue);
+            }
+            // د فولډر/ماشوم بدلونونه د ثابت ID له مخې merge کړه؛ د بل هممهاله بدلون پاتې برخې مه غورځوه.
+            for (const [keyValue, nextRow] of nextByKey.entries()) {
+              const baseRow = baseByKey.get(keyValue);
+              const latestRow = latestByKey.get(keyValue);
+              if (!baseRow) {
+                if (!latestRow) latestByKey.set(keyValue, nextRow);
+                continue;
+              }
+              if (!latestRow) continue;
+              if (JSON.stringify(baseRow) === JSON.stringify(nextRow)) continue;
+              let mergedRow = { ...latestRow, ...nextRow };
+              if (Array.isArray(baseRow.children) || Array.isArray(nextRow.children) || Array.isArray(latestRow?.children)) {
+                const baseChildren = Array.isArray(baseRow.children) ? baseRow.children.map(getFolderNameValue) : [];
+                const nextChildren = Array.isArray(nextRow.children) ? nextRow.children.map(getFolderNameValue) : [];
+                const latestChildren = Array.isArray(latestRow?.children) ? latestRow.children.map(getFolderNameValue) : baseChildren;
+                const removedChildren = new Set(baseChildren.filter(value => !nextChildren.includes(value)));
+                const addedChildren = nextChildren.filter(value => !baseChildren.includes(value));
+                const kept = latestChildren.filter(value => !removedChildren.has(value));
+                const ordered = [...nextChildren.filter(value => kept.includes(value) || addedChildren.includes(value)), ...kept.filter(value => !nextChildren.includes(value))];
+                mergedRow.children = [...new Set(ordered)];
+              }
+              latestByKey.set(keyValue, mergedRow);
+            }
+            // ترتیب د وروستي غوښتل شوي ترتیب مطابق وي؛ هممهاله نوي فولډرونه په پای کې خوندي پاتې کېږي.
+            const orderedKeys = nextRows.map(row => rowKey(sectionName, row)).filter(keyValue => latestByKey.has(keyValue));
+            const remainingKeys = [...latestByKey.keys()].filter(keyValue => !orderedKeys.includes(keyValue));
+            currentMap[sectionName] = [...orderedKeys, ...remainingKeys].map(keyValue => latestByKey.get(keyValue));
+          }
+          for (const sectionName of Object.keys(baseMap)) {
+            if (!Object.prototype.hasOwnProperty.call(next[key], sectionName)) delete currentMap[sectionName];
+          }
+          merged.sectionFolders = currentMap;
+        } else if (mapKeys.has(key) && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
           const currentMap = { ...(latest[key] || {}) };
           const baseMap = base?.[key] || {};
           for (const mapKey of Object.keys(next[key])) {
@@ -8403,6 +8761,45 @@ export default function App() {
     }
     return index;
   }, [globalItems]);
+
+  // د هرې علمي برخې درسونه په یوه ځل ډلبندي کېږي. getSectionFolders او د فولډر
+  // د شمېر محاسبه نور د هر کارت لپاره ټول globalItems نه ګرځوي.
+  const globalItemsBySection = useMemo(() => {
+    const grouped = new Map();
+    for (const item of globalItems) {
+      if (!item) continue;
+      const key = canonicalSection(item.section);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(item);
+    }
+    return grouped;
+  }, [globalItems]);
+
+  // د تفسیر/ژباړې د ۱۱۴ سورتونو شمېرې په یوه تېرېدنه کې جوړېږي؛
+  // پخوانی render د هر سورت لپاره جلا جلا د ټول کتابتون filter کاوه.
+  const selectedSectionFolderNames = useMemo(() => new Set(
+    getSectionFolders(selectedSection).flatMap(row => [row.name, ...(row.children || [])]).map(getFolderNameValue).filter(Boolean)
+  ), [selectedSection, globalItemsBySection, folderAdmin]);
+
+  const quranAcademicSurahCounts = useMemo(() => {
+    const counts = new Map();
+    const sectionRows = globalItemsBySection.get(canonicalSection('قرآن کریم او علوم القرآن')) || [];
+    const translationTypes = new Set(['ژباړه', 'ترجمه', 'ژباړه او ترجمه', 'لفظي ترجمه', 'لفظي ژباړه']);
+    for (const item of sectionRows) {
+      if (!item) continue;
+      const typeMatches = selectedAcademicType === 'ژباړه'
+        ? (!item.academicType || translationTypes.has(String(item.academicType).trim()))
+        : (!item.academicType || item.academicType === selectedAcademicType);
+      const isNewAcademicItem = item.academicQuran === true && typeMatches;
+      const legacyCategories = selectedAcademicType === 'ژباړه'
+        ? translationTypes : new Set(['تفسیر']);
+      const isLegacyQuranItem = item.resourceType === 'quran' && legacyCategories.has(item.resourceCategory);
+      if (!isNewAcademicItem && !isLegacyQuranItem) continue;
+      const surahNumber = resolveQuranSurahNumber(item);
+      if (surahNumber) counts.set(Number(surahNumber), (counts.get(Number(surahNumber)) || 0) + 1);
+    }
+    return counts;
+  }, [globalItemsBySection, selectedAcademicType]);
 
   // د ټولو درسونو ډاونلوډ لپاره یوه ګډه سرچینه: اصلي درسونه، پخواني کتابونه او حدیثي مواد.
   // خصوصي/پریمیم/عمومي مواد نه ښودل کېږي او د تکراري ریکارډونو مخه نیول کېږي.
@@ -9662,7 +10059,7 @@ export default function App() {
               </View>
             ))}
             {QURAN_SURAHS.map(surah => {
-              const count = getQuranAcademicItems(surah.number, null).length;
+              const count = quranAcademicSurahCounts.get(surah.number) || 0;
               return <TouchableOpacity key={surah.number} style={styles.listCard} onPress={() => openQuranAcademicSurah(surah)}><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{surah.number}. سورة {surah.name}</Text><Text style={styles.smallMuted}>{surah.ayahCount} آیتونه · {count} نوي ثبت شوي درسونه</Text></View><Text style={styles.lessonArrow}>‹</Text></TouchableOpacity>;
             })}
             {globalItems.filter(item => item.section === selectedSection && item.folder === selectedFolder && !item.academicQuran && item.resourceType !== 'quran').length > 0 && <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>پخواني او عمومي مواد</Text>}
@@ -9768,6 +10165,28 @@ export default function App() {
             <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې فولډر ټول درسونه ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(visibleFolderItems, `${selectedSection}-${selectedFolder}`)} />
 
             <GoldButton title={selectedFolderParent ? '▣ د دې فرعي فولډر عمومي مواد' : '▣ د دې اصلي فولډر عمومي مواد'} secondary onPress={openGeneralMaterials} />
+            {hasPermission('editContent') && visibleFolderItems.some(item => item.resourceType !== 'arabicAcademicBook') ? (
+              <View style={{ marginTop: 8 }}>
+                <GoldButton title={showBatchLessonRename ? 'د ډله‌ییز نوم بدلولو فورم بند کړه' : '✎ د دې فولډر د ټولو درسونو نومونه یوځای اصلاح کړه'} secondary onPress={() => {
+                  if (!showBatchLessonRename) {
+                    const rows = visibleFolderItems.filter(item => item && item.resourceType !== 'arabicAcademicBook');
+                    setBatchLessonNamesText(rows.map(item => item.title || '').join('\n'));
+                  }
+                  setShowBatchLessonRename(value => !value);
+                }} />
+                {showBatchLessonRename ? (
+                  <View style={styles.formCard}>
+                    <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د درسونو نومونه</Text>
+                    <Text style={styles.smallMuted}>هر درس په یوه کرښه کې دی. نومونه په همدې ترتیب بدل کړئ؛ د ثبت پر مهال به د همدې فولډر ټول نومونه یوځای اصلاح شي.</Text>
+                    <TextInput value={batchLessonNamesText} onChangeText={setBatchLessonNamesText} multiline textAlign="right" placeholder="هر درس نوم په جلا کرښه" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { minHeight: 160, textAlignVertical: 'top', marginTop: 8 }]} />
+                    <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
+                      <GoldButton title="ټول نومونه تایید او ثبت کړه" onPress={saveBatchLessonNames} />
+                      <GoldButton title="لغوه" secondary onPress={() => { setShowBatchLessonRename(false); setBatchLessonNamesText(''); }} />
+                    </View>
+                  </View>
+                ) : null}
+              </View>
+            ) : null}
 
             {!selectedFolderParent && (
               <View style={styles.formCard}>
@@ -11095,7 +11514,7 @@ export default function App() {
             </View>
             {selectedSittaBook.custom && hasPermission('createContent') ? <View style={styles.formCard}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>دې کتاب ته نوی Kitab / کتاب اضافه کړئ</Text><Field textColor={settings.textColor} label="د کتاب نوم" value={newSittaKitabName} onChangeText={setNewSittaKitabName} placeholder="كتاب التوحيد" /><GoldButton title="＋ کتاب اضافه کړئ" onPress={addCustomSittaKitab} /></View> : null}
             {getSittaKitabTitles(selectedSittaBook).map((title, index, rows) => <View key={`${selectedSittaBook.id}-${title}`} style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 10, paddingHorizontal: 12, marginBottom: 9 }]}>
-              <TouchableOpacity style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 10 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }} activeOpacity={0.8}>
+              <TouchableOpacity style={{ width: '100%', flexDirection: 'row-reverse', alignItems: 'center', gap: 10 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaKitabLessons'); }} activeOpacity={0.8}>
                 <View style={{ minWidth: 36, height: 32, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
                   <Text style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text>
                 </View>
@@ -11108,7 +11527,7 @@ export default function App() {
               {cloudflareRole === 'superadmin' ? <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border + '88', marginTop: 8, paddingTop: 6, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
                 <Text style={[styles.smallMuted, { fontSize: 11 }]}>د اډمین تنظیمات</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 17 }}>
-                  <TouchableOpacity style={{ padding: 4 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaBabs'); }} accessibilityLabel="داخلي کتاب پرانیزئ"><Ionicons name="folder-open-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
+                  <TouchableOpacity style={{ padding: 4 }} onPress={() => { setSelectedSittaKitab(title); setScreen('sittaKitabLessons'); }} accessibilityLabel="داخلي کتاب پرانیزئ"><Ionicons name="folder-open-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
                   <TouchableOpacity style={{ padding: 4 }} onPress={() => moveSittaKitab(selectedSittaBook, title, -1)} disabled={index === 0} accessibilityLabel="پورته انتقال"><Ionicons name="arrow-up" color={index === 0 ? COLORS.muted : COLORS.gold} size={20} /></TouchableOpacity>
                   <TouchableOpacity style={{ padding: 4 }} onPress={() => moveSittaKitab(selectedSittaBook, title, 1)} disabled={index === rows.length - 1} accessibilityLabel="ښکته انتقال"><Ionicons name="arrow-down" color={index === rows.length - 1 ? COLORS.muted : COLORS.gold} size={20} /></TouchableOpacity>
                   <TouchableOpacity style={{ padding: 4 }} onPress={() => { setEditingSittaKitabOriginal(title); setEditingSittaKitabName(getSittaKitabDisplayName(selectedSittaBook, title)); }} accessibilityLabel="نوم اصلاح کړئ"><Ionicons name="create-outline" color={COLORS.gold} size={20} /></TouchableOpacity>
@@ -11120,7 +11539,66 @@ export default function App() {
           </ScrollView>
         )}
 
-        {screen === 'sittaBabs' && selectedSittaBook && selectedSittaKitab && (
+        
+        {screen === 'sittaKitabLessons' && selectedSittaBook && selectedSittaKitab && (
+          <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
+            <PageHeader title={getSittaKitabDisplayName(selectedSittaBook, selectedSittaKitab)} subtitle={selectedSittaBook.name} onBack={goBack} />
+            <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې فرعي فولډر درسونه</Text>
+              <Text style={styles.smallMuted}>دلته د همدې کتاب د دې فرعي فولډر اړوند څو آډیو او PDF درسونه یوځای ټاکلای شئ. د فایلونو اصلي نومونه ساتل کېږي او هر فایل جلا نوم/عملیات لري.</Text>
+              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 }}>
+                {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="♫ څو غږیز درسونه اپلوډ" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'audio')} />}
+                {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="▤ څو PDF درسونه اپلوډ" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'pdf')} />}
+                {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="☁ موجوده درسونه Cloudflare ته وسپارئ" secondary onPress={submitCurrentSittaKitabToCloud} />}
+                <GoldButton title="پخواني بابونه وګورئ" secondary onPress={() => setScreen('sittaBabs')} />
+              </View>
+            </View>
+            {hasPermission('editContent') && (getSittaMediaFiles(getSittaKitabMedia(), 'audio').length + getSittaMediaFiles(getSittaKitabMedia(), 'pdf').length > 0) ? (
+              <View style={styles.formCard}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ټولو درسونو نومونه یوځای اصلاح کړئ</Text>
+                <Text style={styles.smallMuted}>د نومونو ترتیب: لومړی ټول غږیز فایلونه، بیا ټول PDF فایلونه. د هر فایل نوی نوم په جلا کرښه ولیکئ؛ د نومونو شمېر باید د فایلونو له شمېر سره برابر وي.</Text>
+                <TextInput value={batchSittaRenameText} onChangeText={setBatchSittaRenameText} multiline placeholder="د هر درس نوی نوم په جلا کرښه" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { minHeight: 110, textAlignVertical: 'top', marginTop: 8 }]} textAlign="right" />
+                <GoldButton title="د ټولو نومونو اصلاح او تایید" onPress={saveBatchSittaKitabNames} />
+              </View>
+            ) : null}
+            {hasPermission('editContent') && fileNameEdit?.type === 'sittaMedia' && fileNameEdit.level === 'kitab' ? (
+              <View style={styles.formCard}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د درس نوم اصلاح کړئ</Text>
+                <Field textColor={settings.textColor} label="نوی نوم" value={fileNameEdit.value} onChangeText={value => setFileNameEdit(previous => ({ ...previous, value }))} placeholder="د درس نوی نوم" />
+                <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
+                  <GoldButton title="نوم خوندي کړه" onPress={saveRenamedMediaFile} />
+                  <GoldButton title="لغوه" secondary onPress={() => setFileNameEdit(null)} />
+                </View>
+              </View>
+            ) : null}
+            {['audio','pdf'].map(kind => {
+              const files = getSittaMediaFiles(getSittaKitabMedia(), kind);
+              return (
+                <View key={kind} style={{ marginBottom: 10 }}>
+                  {files.map((file, index) => (
+                    <View key={file.id || `${kind}-${index}`} style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 8, paddingHorizontal: 10, marginBottom: 7 }]}>
+                      <Text numberOfLines={2} style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'center', width: '100%' }]}>{file.name || `${kind === 'audio' ? 'غږیز درس' : 'PDF درس'} ${index + 1}`}</Text>
+                      <View style={{ flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 15, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 6, marginTop: 5 }}>
+                        <TouchableOpacity onPress={() => openSittaMediaFile(file, kind, selectedSittaKitab, `kitab-${selectedSittaKitab}`)} accessibilityLabel={kind === 'audio' ? 'درس واوره' : 'PDF پرانیزه'}>
+                          <Ionicons name={kind === 'audio' ? 'play-circle-outline' : 'document-text-outline'} color={COLORS.gold} size={22} />
+                        </TouchableOpacity>
+                        {hasPermission('editContent') && <TouchableOpacity onPress={() => setFileNameEdit({ type: 'sittaMedia', level: 'kitab', kind, fileId: file.id, value: file.name || '' })} accessibilityLabel="نوم اصلاح کړه"><Ionicons name="create-outline" color={COLORS.gold} size={21} /></TouchableOpacity>}
+                        {(hasPermission('manageAudio') || hasPermission('upload')) && <TouchableOpacity onPress={() => pickAndSaveSittaMedia('kitab', null, null, kind, file.id)} accessibilityLabel="فایل بدل کړه"><Ionicons name="swap-horizontal-outline" color={COLORS.gold} size={21} /></TouchableOpacity>}
+                        {hasPermission('deleteContent') && <TouchableOpacity onPress={() => Alert.alert('د درس حذف', 'دا فایل له دې فرعي فولډر څخه لرې شي؟', [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSittaMediaFile('kitab', null, null, kind, file.id) }])} accessibilityLabel="درس حذف کړه"><Ionicons name="trash-outline" color={COLORS.red} size={21} /></TouchableOpacity>}
+                      </View>
+                      <Text style={[styles.smallMuted, { textAlign: 'center', marginTop: 4 }]}>{formatFileSize(file.size)}{file.durationSeconds ? ` · ${formatDuration(file.durationSeconds * 1000)}` : ''}</Text>
+                    </View>
+                  ))}
+                </View>
+              );
+            })}
+            {!getSittaMediaFiles(getSittaKitabMedia(), 'audio').length && !getSittaMediaFiles(getSittaKitabMedia(), 'pdf').length ? (
+              <Text style={[styles.smallMuted, { textAlign: 'center', padding: 18 }]}>په دې فرعي فولډر کې لا درسونه نه دي ثبت شوي.</Text>
+            ) : null}
+          </ScrollView>
+        )}
+
+{screen === 'sittaBabs' && selectedSittaBook && selectedSittaKitab && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={selectedSittaKitab} subtitle={selectedSittaBook.name} onBack={goBack} />
             <View style={styles.formCard}>
@@ -11569,6 +12047,7 @@ export default function App() {
                 </View> : null}
                 {hasPermission('deleteContent') ? <GoldButton title={deletedLessonsBusy ? 'لېست لوستل کېږي...' : '♻ حذف شوي درسونه او بېرته راګرځول'} secondary onPress={loadDeletedLessons} /> : null}
                 {hasPermission('manageLibrary') ? <>
+                  <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '↻ د پاتې آنلاین بدلونونو بیا همغږي'} secondary onPress={retryPendingCloudSync} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬇ له آنلاین کتابتون څخه بیا راوستل'} secondary onPress={restoreLibraryFromCloudflare} />
                   {cloudflareRole === 'superadmin' ? <>
@@ -11682,15 +12161,6 @@ export default function App() {
                     <GoldButton title={cloudflareBusy ? 'لېږل کېږي...' : 'نوی کوډ بیا لېږل'} secondary onPress={resendCloudflareEmailCode} />
                   </> : null}
                   <Text style={styles.smallMuted}>د عادي نوي حساب لپاره Gmail تایید اړین دی. موقتي همکاران دې د ستر اډمین له خوا جوړ شوي کارن نوم او پاسورډ وکاروي.</Text>
-                  <View style={{marginTop:14,padding:10,borderWidth:1,borderColor:COLORS.gold,borderRadius:10}}>
-                    <Text style={[styles.cardHeading,{color:settings.headingColor}]}>که تر اوسه ستر اډمین نه وي، لومړی ځل یې دلته فعال کړئ</Text>
-                    <Text style={styles.smallMuted}>په Cloudflare Worker کې یوځل BOOTSTRAP_ADMIN_CODE Secret جوړ کړئ (لږ تر لږه ۳۲ تصادفي توري). دا کوډ یوازې یو ځل د لومړني ستر اډمین لپاره کار کوي؛ وروسته دویم لومړنی ستر اډمین نه جوړېږي.</Text>
-                    <TextInput value={bootstrapAdminCode} onChangeText={setBootstrapAdminCode} placeholder="د Cloudflare یوځلني فعالولو کوډ" placeholderTextColor={COLORS.muted} secureTextEntry style={[styles.designColorInput,{marginTop:8}]} textAlign="left" />
-                    <TextInput value={bootstrapAdminName} onChangeText={setBootstrapAdminName} placeholder="د ستر اډمین نوم" placeholderTextColor={COLORS.muted} style={[styles.designColorInput,{marginTop:8}]} textAlign="right" />
-                    <TextInput value={bootstrapAdminUsername} onChangeText={setBootstrapAdminUsername} placeholder="ستر اډمین کارن نوم" placeholderTextColor={COLORS.muted} autoCapitalize="none" style={[styles.designColorInput,{marginTop:8}]} textAlign="left" />
-                    <TextInput value={bootstrapAdminPassword} onChangeText={setBootstrapAdminPassword} placeholder="قوي پاسورډ (۱۲+ توري)" placeholderTextColor={COLORS.muted} secureTextEntry style={[styles.designColorInput,{marginTop:8}]} textAlign="left" />
-                    <GoldButton title={cloudflareBusy?'فعالېږي...':'لومړنی ستر اډمین فعال کړه'} onPress={bootstrapFirstSuperAdmin} />
-                  </View>
                 </> : null}
               </>}
               {cloudflareBusy ? <View style={{ paddingVertical: 8, alignItems: 'center' }}><ActivityIndicator color={COLORS.gold} /><Text style={styles.smallMuted}>د ننوتلو غوښتنه روانه ده...</Text></View> : null}
