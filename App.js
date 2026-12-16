@@ -1648,8 +1648,18 @@ export default function App() {
     try {
       const lastSync = Number(await AsyncStorage.getItem('published_all_sync_v1') || 0);
       const localRaw = await AsyncStorage.getItem(STORAGE.global);
-      const localItems = localRaw ? JSON.parse(localRaw) : [];
-      const hasLocalLibrary = Array.isArray(localItems) && localItems.length > 0;
+      // خراب محلي JSON باید د ټول Cloudflare کتابتون د تازه کولو مخه ونه نیسي.
+      // اصلي raw ارزښت نه حذفوو؛ یوازې د همغږۍ لپاره تش لېست کاروو.
+      let localItems = [];
+      if (localRaw) {
+        try {
+          const parsedLocalItems = JSON.parse(localRaw);
+          localItems = Array.isArray(parsedLocalItems) ? parsedLocalItems : [];
+        } catch (localParseError) {
+          console.warn('Local lesson cache is invalid; attempting full Cloudflare restore:', localParseError?.message || localParseError);
+        }
+      }
+      const hasLocalLibrary = localItems.length > 0;
       // بشپړ کتابتون یوازې د لومړي ځل/خالي حافظې پر مهال او بیا تر ۱۲ ساعتونو وروسته تازه کېږي.
       // د هر فولډر تازه معلومات جلا syncPublishedLessonsForScope راوړي.
       if (!force && hasLocalLibrary && Date.now() - lastSync < 12 * 60 * 60 * 1000) return;
@@ -2019,73 +2029,82 @@ export default function App() {
   async function loadAllData() {
     try {
       setLoading(true);
+      const storageEntries = [
+        ['settings', STORAGE.settings, {}],
+        ['books', STORAGE.books, {}],
+        ['notes', STORAGE.notes, []],
+        ['global', STORAGE.global, []],
+        ['reminders', STORAGE.reminders, []],
+        ['adhkar', STORAGE.adhkar, []],
+        ['favorites', STORAGE.favorites, []],
+        ['audioMarks', STORAGE.audioMarks, []],
+        ['pdfMarks', STORAGE.pdfMarks, []],
+        ['learningProgress', STORAGE.learningProgress, {}],
+        ['sitta', STORAGE.sitta, {}],
+        ['adhkarReminders', STORAGE.adhkarReminders, []],
+        ['scholarNames', STORAGE.scholarNames, []],
+        ['folderAdmin', STORAGE.folderAdmin, {}],
+        ['sharedResources', STORAGE.sharedResources, {}],
+        ['customSittaBooks', STORAGE.customSittaBooks, []],
+        ['scholarTaxonomy', STORAGE.scholarTaxonomy, {}]
+      ];
+      const rawValues = await AsyncStorage.multiGet(storageEntries.map(entry => entry[1]));
+      const values = {};
+      const damaged = [];
 
-      const results = await Promise.all([
-        AsyncStorage.getItem(STORAGE.settings),
-        AsyncStorage.getItem(STORAGE.books),
-        AsyncStorage.getItem(STORAGE.notes),
-        AsyncStorage.getItem(STORAGE.global),
-        AsyncStorage.getItem(STORAGE.reminders),
-        AsyncStorage.getItem(STORAGE.adhkar),
-        AsyncStorage.getItem(STORAGE.favorites),
-        AsyncStorage.getItem(STORAGE.audioMarks),
-        AsyncStorage.getItem(STORAGE.pdfMarks),
-        AsyncStorage.getItem(STORAGE.learningProgress),
-        AsyncStorage.getItem(STORAGE.sitta),
-        AsyncStorage.getItem(STORAGE.adhkarReminders),
-        AsyncStorage.getItem(STORAGE.scholarNames),
-        AsyncStorage.getItem(STORAGE.folderAdmin),
-        AsyncStorage.getItem(STORAGE.sharedResources),
-        AsyncStorage.getItem(STORAGE.customSittaBooks),
-        AsyncStorage.getItem(STORAGE.scholarTaxonomy)
-      ]);
-
-      const [
-        savedSettings,
-        savedBooks,
-        savedNotes,
-        savedGlobal,
-        savedReminders,
-        savedAdhkar,
-        savedFavorites,
-        savedAudioMarks,
-        savedPdfMarks,
-        savedLearningProgress,
-        savedSittaData,
-        savedAdhkarReminders,
-        savedScholarNames,
-        savedFolderAdmin,
-        savedSharedResources,
-        savedCustomSittaBooks,
-        savedScholarTaxonomy
-      ] = results;
-
-      if (savedSettings) {
-        setSettings(old => ({
-          ...old,
-          ...JSON.parse(savedSettings)
-        }));
+      // هره ذخیره شوې برخه جلا لوستل کېږي؛ د یوې خرابې JSON کلیمې له امله
+      // نور درسونه، فولډرونه او کتابتونونه نور د لوستلو له بهیره نه پاتې کېږي.
+      for (let index = 0; index < storageEntries.length; index += 1) {
+        const [name, key, fallback] = storageEntries[index];
+        const raw = rawValues[index]?.[1];
+        if (raw == null || raw === '') {
+          values[name] = fallback;
+          continue;
+        }
+        try {
+          const parsed = JSON.parse(raw);
+          const expectedArray = Array.isArray(fallback);
+          const expectedObject = !expectedArray && fallback && typeof fallback === 'object';
+          if ((expectedArray && !Array.isArray(parsed)) ||
+              (expectedObject && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)))) {
+            throw new Error('د معلوماتو جوړښت ناسم دی');
+          }
+          values[name] = parsed;
+        } catch (parseError) {
+          values[name] = fallback;
+          damaged.push({ name, key, message: parseError?.message || String(parseError) });
+          console.error(`Local storage JSON read failed (${name}/${key}):`, parseError);
+        }
       }
 
-      if (savedBooks) setBooks(JSON.parse(savedBooks));
-      if (savedNotes) setNotes(JSON.parse(savedNotes));
-      if (savedGlobal) setGlobalItems(JSON.parse(savedGlobal));
-      if (savedReminders) setReminders(JSON.parse(savedReminders));
-      if (savedAdhkar) setAdhkar(JSON.parse(savedAdhkar));
-      if (savedFavorites) setFavorites(JSON.parse(savedFavorites));
-      if (savedAudioMarks) setAudioMarks(JSON.parse(savedAudioMarks));
-      if (savedPdfMarks) setPdfMarks(JSON.parse(savedPdfMarks));
-      if (savedLearningProgress) setLearningProgress(JSON.parse(savedLearningProgress));
-      if (savedSittaData) setSittaData(JSON.parse(savedSittaData));
-      if (savedAdhkarReminders) setAdhkarReminders(JSON.parse(savedAdhkarReminders));
-      if (savedScholarNames) setScholarNames(JSON.parse(savedScholarNames));
-      if (savedFolderAdmin) setFolderAdmin(old => ({ ...old, ...JSON.parse(savedFolderAdmin) }));
-      if (savedSharedResources) setSharedResources(JSON.parse(savedSharedResources));
-      if (savedCustomSittaBooks) setCustomSittaBooks(JSON.parse(savedCustomSittaBooks));
-      if (savedScholarTaxonomy) setScholarTaxonomy(JSON.parse(savedScholarTaxonomy));
+      if (values.settings) setSettings(old => ({ ...old, ...values.settings }));
+      setBooks(values.books || {});
+      setNotes(values.notes || []);
+      setGlobalItems(values.global || []);
+      setReminders(values.reminders || []);
+      setAdhkar(values.adhkar || []);
+      setFavorites(values.favorites || []);
+      setAudioMarks(values.audioMarks || []);
+      setPdfMarks(values.pdfMarks || []);
+      setLearningProgress(values.learningProgress || {});
+      setSittaData(values.sitta || {});
+      setAdhkarReminders(values.adhkarReminders || []);
+      setScholarNames(values.scholarNames || []);
+      setFolderAdmin(old => ({ ...old, ...(values.folderAdmin || {}) }));
+      setSharedResources(values.sharedResources || {});
+      setCustomSittaBooks(values.customSittaBooks || []);
+      setScholarTaxonomy(values.scholarTaxonomy || {});
 
+      if (damaged.length) {
+        const damagedNames = damaged.map(item => item.name).join('، ');
+        Alert.alert(
+          'د ځینو معلوماتو د لوستلو ستونزه',
+          `داخلي ذخیره کې د ${damagedNames} معلومات سم JSON نه وو. نورې برخې او درسونه ولوستل شول؛ خراب اصلي معلومات مو نه دي حذف کړي. د بشپړ تشخیص لپاره د اپلیکیشن لاګ وګورئ.`
+        );
+      }
     } catch (error) {
-      Alert.alert('خبرتیا', 'د معلوماتو په لوستلو کې ستونزه رامنځته شوه.');
+      console.error('loadAllData storage read failed:', error);
+      Alert.alert('د معلوماتو لوستل ناکام شول', error?.message || 'د موبایل له ذخیرې څخه معلومات ونه لوستل شول.');
     } finally {
       setLoading(false);
     }
