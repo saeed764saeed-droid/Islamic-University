@@ -163,6 +163,22 @@ const ALLAH_NAMES = 'الله|الرحمن|الرحيم|الملك|القدوس|
 
 const QURAN_SURAH_FOLDER_NAMES = 'الفاتحة|البقرة|آل عمران|النساء|المائدة|الأنعام|الأعراف|الأنفال|التوبة|يونس|هود|يوسف|الرعد|إبراهيم|الحجر|النحل|الإسراء|الكهف|مريم|طه|الأنبياء|الحج|المؤمنون|النور|الفرقان|الشعراء|النمل|القصص|العنكبوت|الروم|لقمان|السجدة|الأحزاب|سبأ|فاطر|يس|الصافات|ص|الزمر|غافر|فصلت|الشورى|الزخرف|الدخان|الجاثية|الأحقاف|محمد|الفتح|الحجرات|ق|الذاريات|الطور|النجم|القمر|الرحمن|الواقعة|الحديد|المجادلة|الحشر|الممتحنة|الصف|الجمعة|المنافقون|التغابن|الطلاق|التحريم|الملك|القلم|الحاقة|المعارج|نوح|الجن|المزمل|المدثر|القيامة|الإنسان|المرسلات|النبأ|النازعات|عبس|التكوير|الانفطار|المطففين|الانشقاق|البروج|الطارق|الأعلى|الغاشية|الفجر|البلد|الشمس|الليل|الضحى|الشرح|التين|العلق|القدر|البينة|الزلزلة|العاديات|القارعة|التكاثر|العصر|الهمزة|الفيل|قريش|الماعون|الكوثر|الكافرون|النصر|المسد|الإخلاص|الفلق|الناس'.split('|');
 
+const QURAN_LEARNING_ROOT = 'د قرآنکریم زده کړه';
+const QURAN_SURAH_CATEGORIES = [
+  'د قرانکریم د سورتونو تلاوت',
+  'د قرانکریم د سورتونو تفسیر',
+  'د قرانکریم د سورتونو لفظی ترجمه',
+  'د قرانکریم مشکلات القران دوره'
+];
+const QURAN_JUZ_CATEGORIES = [
+  'د قرانکریم د سیپارو تلاوت',
+  'د قرانکریم د سیپارو لفظی ترجمه'
+];
+const QURAN_JUZ_FOLDER_NAMES = Array.from({ length: 30 }, (_, index) =>
+  `${String(index + 1).padStart(2, '0')} - ${['لومړۍ','دویمه','درېیمه','څلورمه','پنځمه','شپږمه','اوومه','اتمه','نهمه','لسمه','یوولسمه','دولسمه','دیارلسمه','څوارلسمه','پنځلسمه','شپاړسمه','اوولسمه','اتلسمه','نولسمه','شلمه','یوویشتمه','دوه ویشتمه','درې ویشتمه','څلور ویشتمه','پنځه ویشتمه','شپږ ویشتمه','اووه ویشتمه','اته ویشتمه','نهه ویشتمه','دېرشمه'][index]} سیپاره`
+);
+
+
 const SECTION_FOLDER_TREE = {
   'قرآن کریم او علوم القرآن': [
     { name: 'قرآن کریم' },
@@ -175,9 +191,13 @@ const SECTION_FOLDER_TREE = {
     { id: 'quran-recitation-library', name: 'تلاوت قرآن کریم', children: QURAN_SURAH_FOLDER_NAMES },
     { id: 'quran-tafsir-library', name: 'قرآن کریم تفسیر', children: QURAN_SURAH_FOLDER_NAMES },
     { id: 'quran-word-translation-library', name: 'لفظي ترجمه', children: QURAN_SURAH_FOLDER_NAMES },
+    // منظم درې-پوړیز کتابتون: اصلي فولډر > د زده کړې ډول > سورت/سیپاره > درسونه.
+    { id: 'quran-learning-library-v1', name: QURAN_LEARNING_ROOT, children: [...QURAN_SURAH_CATEGORIES, ...QURAN_JUZ_CATEGORIES] },
     { name: 'نور پخواني مواد' }
   ],
   'حدیث او علوم الحدیث': [
+    // نوی مستقل فولډري کتابتون؛ پخوانی «کتب الحدیث» سیستم قصداً نه بدلېږي.
+    { id: 'hadith-lessons-library-v1', name: 'کتب الحدیث درسونه', children: ['صحیح البخاري', 'صحیح مسلم', 'سنن أبي داود', 'جامع الترمذي', 'سنن النسائي', 'سنن ابن ماجه', 'موطأ الإمام مالك', 'مسند الإمام أحمد', 'سنن الدارمي', 'مشكاة المصابيح'] },
     { name: 'کتب الحدیث', children: ['ټول حدیثي کتابونه', 'نور حدیثي کتابونه'] },
     { name: 'علوم الحدیث', children: ['مصطلح الحدیث', 'علم الرجال', 'جرح او تعدیل', 'تخریج الحدیث', 'علل الحدیث', 'مختلف الحدیث', 'غریب الحدیث', 'شرح الحدیث'] },
     { name: 'نور پخواني مواد' }
@@ -7342,17 +7362,23 @@ async function deleteGlobalItem(id) {
     const sourceRows = Array.isArray(source) ? source : (source && typeof source === 'object'
       ? Object.entries(source).map(([key, value]) => value && typeof value === 'object' && !Array.isArray(value) ? { ...value, name: getFolderNameValue(value) || key } : { name: key, children: value })
       : []);
-    return sourceRows.map((row, index) => {
+    // د یوه نوم لرونکي تکراري ریکارډونه په یوه فولډر کې یوځای کړه؛ ماشومان او ثابت ID وساته.
+    const byName = new Map();
+    sourceRows.forEach(row => {
       const raw = row && typeof row === 'object' && !Array.isArray(row) ? row : { name: row };
       const name = getFolderNameValue(raw.name ?? raw.folderName ?? raw.folder_name ?? raw.title ?? raw.label ?? raw.folder ?? raw);
+      if (!name) return;
       let rawChildren = Array.isArray(raw.children) ? raw.children : [];
       if (!Array.isArray(raw.children) && raw.children && typeof raw.children === 'object') {
         const singleChildName = getFolderNameValue(raw.children);
         rawChildren = singleChildName ? [raw.children] : Object.entries(raw.children).map(([key, value]) => value && typeof value === 'object' ? (getFolderNameValue(value) || key) : (getFolderNameValue(value) || key));
       }
       const children = [...new Set(rawChildren.map(getFolderNameValue).filter(Boolean))];
-      return { ...raw, name: name || `نور پخواني مواد ${index + 1}`, children };
-    }).filter(row => !!row.name);
+      const previous = byName.get(name);
+      if (!previous) byName.set(name, { ...raw, name, children });
+      else byName.set(name, { ...previous, ...raw, id: previous.id || raw.id, name, children: [...new Set([...(previous.children || []), ...children])] });
+    });
+    return [...byName.values()];
   }
 
   // د پخوانیو نیمګړو Cloud/Local لېستونو تر څنګ د سیستم اصلي فولډرونه هم ښکاره ساتي.
@@ -7437,39 +7463,8 @@ async function deleteGlobalItem(id) {
     return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
   }
 
-  // د نوي درې-برخیز قرآن کتابتون مرکزي ونې Cloudflare ته ثبت کړه؛
-  // Worker به همدا ونې د ټولو مشایخو له فولډرونو سره د ثابت ID له مخې همغږې کړي.
-  useEffect(() => {
-    if (loading || cloudflareRole !== 'superadmin' || !hasPermission('manageFolders')) return;
-    const section = canonicalSection('قرآن کریم او علوم القرآن');
-    const required = (SECTION_FOLDER_TREE[section] || []).filter(row =>
-      ['quran-recitation-library', 'quran-tafsir-library', 'quran-word-translation-library'].includes(row.id)
-    );
-    const deleted = folderAdmin.deletedDefaultFolders?.[section]?.roots || [];
-    const savedRows = normalizeFolderRows(folderAdmin.sectionFolders?.[section] || []);
-    const missingRoots = required.filter(row =>
-      !deleted.map(getFolderNameValue).includes(row.name) && !savedRows.some(saved => saved.name === row.name)
-    );
-    const deletedChildMap = folderAdmin.deletedDefaultFolders?.[section]?.children || {};
-    const needsChildrenRepair = required.some(requiredRow => {
-      if (deleted.map(getFolderNameValue).includes(requiredRow.name)) return false;
-      const saved = savedRows.find(row => row.name === requiredRow.name);
-      const savedChildren = new Set((saved?.children || []).map(getFolderNameValue));
-      const removed = new Set((deletedChildMap[requiredRow.name] || []).map(getFolderNameValue));
-      return QURAN_SURAH_FOLDER_NAMES.some(name => !removed.has(name) && !savedChildren.has(name));
-    });
-    if (!missingRoots.length && !needsChildrenRepair) return;
-    const rows = getSectionFolders(section).map(row => {
-      const requiredRow = required.find(item => item.name === row.name);
-      if (!requiredRow) return row;
-      const removed = new Set((deletedChildMap[row.name] || []).map(getFolderNameValue));
-      return { ...row, children: [...new Set([...(row.children || []).map(getFolderNameValue), ...QURAN_SURAH_FOLDER_NAMES.filter(name => !removed.has(name))])] };
-    });
-    saveFolderAdmin({
-      ...folderAdmin,
-      sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows }
-    }, 'manageFolders').catch(error => console.warn('Quran folder sync skipped:', error?.message || error));
-  }, [loading, cloudflareRole, folderAdmin]);
+  // د قرآن د درې کتابتونونو اتومات Cloudflare writeback قصداً بند شو.
+  // default ونې په UI کې ښکاري؛ سرور ته بدلون یوازې د کارن د ښکاره مدیریت عملیاتو پر مهال لېږل کېږي.
 
   function getAllahNames() {
     const deleted = new Set(Array.isArray(folderAdmin.deletedDefaultAllahNames) ? folderAdmin.deletedDefaultAllahNames.map(cleanAllahFolderName) : []);
@@ -7543,6 +7538,20 @@ async function deleteGlobalItem(id) {
     if (!parentName) { Alert.alert('خبرتیا', 'لومړی اصلي فولډر وټاکئ.'); return; }
 
     const latestAdmin = folderAdminRef.current || folderAdmin;
+    const hadithLessonBook = [...SIHAH_SITTA, MISHKAT_BOOK].find(row => row.name === parentName);
+    if (canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && hadithLessonBook) {
+      const currentChildren = getOrderedSubFolders(selectedSection, parentName);
+      const normalizedName = name.normalize('NFC');
+      if (currentChildren.some(value => getFolderNameValue(value).normalize('NFC') === normalizedName)) {
+        Alert.alert('خبرتیا', 'دا فرعي کتاب له مخکې شته.');
+        return;
+      }
+      const customMap = { ...(latestAdmin.hadithLessonBookFolders || {}) };
+      customMap[parentName] = [...(customMap[parentName] || []), normalizedName];
+      const saved = await saveFolderAdmin({ ...latestAdmin, hadithLessonBookFolders: customMap }, 'manageFolders');
+      if (saved) setNewSubFolderName('');
+      return;
+    }
     const sectionKey = canonicalSection(selectedSection);
     const latestSaved = normalizeFolderRows(latestAdmin.sectionFolders?.[sectionKey] || []);
     const currentRows = normalizeFolderRows(getSectionFolders(selectedSection));
@@ -8015,7 +8024,7 @@ async function deleteGlobalItem(id) {
     const perform = async () => {
       const latest = folderAdminRef.current || base;
       const merged = { ...latest };
-      const mapKeys = new Set(['sectionFolders','quranExtra','sectionOrder','generalMaterialAssignments']);
+      const mapKeys = new Set(['sectionFolders','quranExtra','sectionOrder','generalMaterialAssignments','hadithLessonBookFolders']);
       for (const key of Object.keys(next || {})) {
         if (JSON.stringify(next[key]) === JSON.stringify(base?.[key])) continue;
         if (key === 'sectionFolders' && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
@@ -8326,9 +8335,19 @@ async function deleteGlobalItem(id) {
 
   function getOrderedSubFolders(section, parent) {
     const parentName = getFolderNameValue(parent);
+    const hadithLessonBook = [...SIHAH_SITTA, MISHKAT_BOOK].find(row => row.name === parentName);
+    const defaultHadithKitabs = hadithLessonBook
+      ? (hadithLessonBook.id === 'mishkat' ? MISHKAT_KITAB_TITLES : (SIHAH_SITTA_KITAB_TITLES[hadithLessonBook.id] || []))
+      : [];
     const configured = parentName === 'اسماء او صفات'
       ? getAllahNames()
-      : (getSectionFolders(section).find(row => getFolderNameValue(row.name) === parentName)?.children || []).map(getFolderNameValue).filter(Boolean);
+      : QURAN_SURAH_CATEGORIES.includes(parentName)
+        ? QURAN_SURAH_FOLDER_NAMES.map((name, index) => `${String(index + 1).padStart(3, '0')} - ${name}`)
+        : QURAN_JUZ_CATEGORIES.includes(parentName)
+          ? QURAN_JUZ_FOLDER_NAMES
+          : hadithLessonBook
+            ? [...defaultHadithKitabs, ...(folderAdmin.hadithLessonBookFolders?.[parentName] || [])]
+            : (getSectionFolders(section).find(row => getFolderNameValue(row.name) === parentName)?.children || []).map(getFolderNameValue).filter(Boolean);
     // زاړه ثبتونه کله ناکله د folderAdmin په children کې نه وي؛ له درسونو څخه یې هم راوباسو
     // څو د قرآن د لفظي ژباړې ۳۰ پخواني فولډرونه او نور میراثي فولډرونه ورک نه شي.
     const inferred = [...(folderHierarchyIndex.get(`${canonicalSection(section)}\u0000${parentName}`) || new Set())]
@@ -9986,11 +10005,23 @@ async function deleteGlobalItem(id) {
             {visibleSubFolders.map((child, index) => (
               <React.Fragment key={child}>
               <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }]}>
-                <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
+                <TouchableOpacity onPress={() => {
+                  if ((canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && selectedFolderParent === 'کتب الحدیث درسونه' && [...SIHAH_SITTA, MISHKAT_BOOK].some(row => row.name === child)) || QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
+                    setSelectedFolderParent(child);
+                    setSubfolderVisibleLimit(30);
+                    setScreen('sectionSubFolders');
+                  } else {
+                    openFolder(child, selectedFolderParent);
+                  }
+                }} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
                   <Text numberOfLines={1} style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || '#FFF4D0', fontSize: Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
                 </TouchableOpacity>
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
-                  <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
+                  <TouchableOpacity onPress={() => {
+                    if (QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
+                      setSelectedFolderParent(child); setSubfolderVisibleLimit(30); setScreen('sectionSubFolders');
+                    } else openFolder(child, selectedFolderParent);
+                  }} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
                     <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolderParent, getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></TouchableOpacity>
                     <View style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 14, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
@@ -10203,9 +10234,13 @@ async function deleteGlobalItem(id) {
                     </TouchableOpacity>
                     <View style={{ minHeight: 27, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 4, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
                       <TouchableOpacity onPress={() => {
-                        if (selectedSection === 'حدیث او علوم الحدیث' && selectedFolder === 'کتب الحدیث' && child === 'ټول حدیثي کتابونه') {
+                        if (canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && selectedFolderParent === 'کتب الحدیث درسونه' && [...SIHAH_SITTA, MISHKAT_BOOK].some(row => row.name === child)) {
+                          setSelectedFolderParent(child);
+                          setSubfolderVisibleLimit(30);
+                          setScreen('sectionSubFolders');
+                        } else if (selectedSection === 'حدیث او علوم الحدیث' && selectedFolder === 'کتب الحدیث' && child === 'ټول حدیثي کتابونه') {
                           setSittaCollection('all'); setScreen('sittaBooks');
-                        } else openFolder(child, selectedFolder);
+                        } else openFolder(child, selectedFolderParent);
                       }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                         <Ionicons name="folder-open" size={19} color={COLORS.gold} />
                         <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolder, getFolderSequenceNumber(selectedSection, child, selectedFolder))} style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
