@@ -56,7 +56,9 @@ function mergeAcademicRows(...lists){
 function sameJson(a,b){return JSON.stringify(a??null)===JSON.stringify(b??null);}
 // هره علمي ونه د یوه ثابت ID او منظم ترتیب سره ساتل کېږي؛ همدا ID د علمي برخې او د عالم د کتابتون ترمنځ شریکېږي.
 function ensureAcademicRowIds(rows,prefix){
- return (Array.isArray(rows)?rows:[]).map((raw,index)=>{
+ // د نوم/ثابت ID له مخې duplicate roots او children د D1 په canonical tree کې یوځای کړه.
+ const unique=mergeAcademicRows(Array.isArray(rows)?rows:[]);
+ return unique.map((raw,index)=>{
   const src=raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
   const name=academicName(raw);if(!name)return null;
   const id=String(src.id||`academic-${encodeURIComponent(prefix)}-${encodeURIComponent(name)}`).slice(0,240);
