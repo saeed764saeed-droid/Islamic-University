@@ -89,9 +89,10 @@ async function reconcileAcademicStructure(env, cfg, previous){
   if(taxonomyChanged&&!folderChanged){
    // د موجود عالم د ونې یو اړخیز بدلون علمي برخې ته بېرته لېږدول کېږي؛ د نوي عالم تشه ونه هېڅکله پخوانی جوړښت نه حذفوي.
    // که څو عالمان په یو وخت کې بدلون ولري، د دواړو خواوو ونې د ثابت ID/نوم له مخې یوځای کېږي.
-   canonical=changedScholars.length===1
-    ? (Array.isArray(taxonomy[changedScholars[0]]?.[section])?taxonomy[changedScholars[0]][section]:canonical)
-    : mergeAcademicRows(canonical,...Object.values(taxonomy).map(t=>t?.[section]));
+   // د یوه عالم taxonomy کېدای شي زوړ/نیمګړی snapshot وي (لکه یوازې څلور فولډرونه).
+   // د taxonomy بدلون باید د مرکزي علمي فولډرونو پاتې ریکارډونه هېڅکله حذف نه کړي؛
+   // یوازې نوي/موجود نومونه او ماشومان له دواړو سرچینو سره یوځای کوو.
+   canonical=mergeAcademicRows(canonical,...changedScholars.map(name=>taxonomy[name]?.[section]));
   } else if(folderChanged){
    // مرکزي فولډر ونه د rename/create/delete لپاره اصلي سرچینه ده؛ د عالم زوړ snapshot باید زاړه نومونه بېرته راونه ګرځوي.
    canonical=canonical.map((r,i)=>({...r,sortOrder:i}));
