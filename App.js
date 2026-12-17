@@ -132,6 +132,45 @@ const STORAGE = {
   offlineDownloadResume: 'offline_download_resume_v1'
 };
 
+// Android AsyncStorage د یوه ډېر لوی SQLite row د لوستلو پر مهال CursorWindow خطا ورکولای شي.
+// د عمومي کتابتون JSON په کوچنیو برخو ساتو؛ پخوانی کلید د مهاجرت تر بشپړېدو پورې نه حذفېږي.
+const GLOBAL_STORAGE_META = `${STORAGE.global}__chunks_v1_meta`;
+const GLOBAL_STORAGE_CHUNK_PREFIX = `${STORAGE.global}__chunks_v1_`;
+const GLOBAL_STORAGE_CHUNK_SIZE = 180 * 1024;
+
+async function getGlobalStorageRaw() {
+  const metaRaw = await AsyncStorage.getItem(GLOBAL_STORAGE_META);
+  if (metaRaw) {
+    const meta = JSON.parse(metaRaw);
+    const count = Number(meta?.count);
+    if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('د کتابتون د برخو معلومات ناسم دي.');
+    const parts = await AsyncStorage.multiGet(Array.from({ length: count }, (_, index) => `${GLOBAL_STORAGE_CHUNK_PREFIX}${index}`));
+    let raw = '';
+    for (let index = 0; index < count; index += 1) {
+      const part = parts[index]?.[1];
+      if (typeof part !== 'string') throw new Error(`د کتابتون ${index + 1} برخه نشته.`);
+      raw += part;
+    }
+    return raw;
+  }
+  // د زړو نسخو معلومات یوازې لوستل کېږي؛ که Android یې د CursorWindow له امله ونه شي لوستلای، اصلي ارزښت نه حذفوو.
+  return await AsyncStorage.getItem(STORAGE.global);
+}
+
+async function setGlobalStorageRaw(raw) {
+  if (typeof raw !== 'string') throw new Error('د کتابتون معلومات باید متن وي.');
+  const parts = raw.match(/[\s\S]{1,184320}/g) || [''];
+  const pairs = parts.map((part, index) => [`${GLOBAL_STORAGE_CHUNK_PREFIX}${index}`, part]);
+  await AsyncStorage.multiSet(pairs);
+  // Meta په پای کې لیکل کېږي، څو نیمګړی Save د بشپړ معلوماتو په توګه ونه لوستل شي.
+  await AsyncStorage.setItem(GLOBAL_STORAGE_META, JSON.stringify({ version: 1, count: parts.length, updatedAt: Date.now() }));
+  // زوړ لوی row یوازې د نوي chunk جوړښت له تایید وروسته لرې کېږي.
+  await AsyncStorage.removeItem(STORAGE.global).catch(() => {});
+  const allKeys = await AsyncStorage.getAllKeys();
+  const stale = allKeys.filter(key => key.startsWith(GLOBAL_STORAGE_CHUNK_PREFIX) && key !== GLOBAL_STORAGE_META && !pairs.some(([newKey]) => newKey === key));
+  if (stale.length) await AsyncStorage.multiRemove(stale);
+}
+
 // د علماوو فولډرونه د اډمین له خوا جوړېږي او د اپلوډ شوو درسونو له نومونو سره په اتومات ډول زیاتېږي.
 
 // ==================================================
@@ -842,6 +881,8 @@ export default function App() {
   const [formReuseSourceId, setFormReuseSourceId] = useState('');
   const [bulkMoveLessonIds, setBulkMoveLessonIds] = useState([]);
   const [showBatchLessonRename, setShowBatchLessonRename] = useState(false);
+  const [showFolderQuickTools, setShowFolderQuickTools] = useState(false);
+  const [showSubfolderManager, setShowSubfolderManager] = useState(false);
   const [batchLessonNamesText, setBatchLessonNamesText] = useState('');
   const [bulkMoveSearch, setBulkMoveSearch] = useState('');
   const [bulkMoveTargetSection, setBulkMoveTargetSection] = useState('');
@@ -1647,7 +1688,7 @@ export default function App() {
   async function syncAllPublishedLessons(force = false) {
     try {
       const lastSync = Number(await AsyncStorage.getItem('published_all_sync_v1') || 0);
-      const localRaw = await AsyncStorage.getItem(STORAGE.global);
+      const localRaw = await getGlobalStorageRaw();
       // خراب محلي JSON باید د ټول Cloudflare کتابتون د تازه کولو مخه ونه نیسي.
       // اصلي raw ارزښت نه حذفوو؛ یوازې د همغږۍ لپاره تش لېست کاروو.
       let localItems = [];
@@ -1711,7 +1752,7 @@ export default function App() {
         }
         const merged = [...additions.reverse(), ...latest];
         setGlobalItems(merged);
-        await AsyncStorage.setItem(STORAGE.global, JSON.stringify(merged));
+        await setGlobalStorageRaw(JSON.stringify(merged));
         if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
       await AsyncStorage.setItem('published_all_sync_v1', String(Date.now()));
@@ -1772,7 +1813,7 @@ export default function App() {
             return { ...row, ...incomingById.get(key) };
           });
           for (const item of incoming) if (!present.has(String(item.id))) merged.unshift(item);
-          AsyncStorage.setItem(STORAGE.global, JSON.stringify(merged)).catch(() => {});
+          setGlobalStorageRaw(JSON.stringify(merged)).catch(() => {});
           if (removed.length) removeOfflineFilesForRemovedLessons(removed, merged).catch(() => {});
           return merged;
         });
@@ -1950,7 +1991,7 @@ export default function App() {
             setCloudflareStatus('د کتابتون معلومات چمتو کېږي...');
             const manifest = { schemaVersion: 1, projectId: 'mirath-islam-cloudflare', updatedAt: new Date().toISOString(), updatedBy: auth.currentUser.uid, keys: CLOUDFLARE_LIBRARY_KEYS, chunkCounts: {} };
             for (const key of CLOUDFLARE_LIBRARY_KEYS) {
-              const raw = await AsyncStorage.getItem(key);
+              const raw = key === STORAGE.global ? await getGlobalStorageRaw() : await AsyncStorage.getItem(key);
               let value = raw == null ? 'null' : raw;
               if (key === STORAGE.global && raw != null) {
                 const rows = JSON.parse(raw);
@@ -2011,7 +2052,10 @@ export default function App() {
             }
             const validPairs = pairs.filter(([, value]) => value !== null);
             if (!validPairs.length) throw new Error('No library data to restore');
-            await AsyncStorage.multiSet(validPairs);
+            for (const [key, value] of validPairs) {
+              if (key === STORAGE.global) await setGlobalStorageRaw(value);
+              else await AsyncStorage.setItem(key, value);
+            }
             await loadAllData();
             setCloudflareStatus(`آنلاین کتابتون بېرته راوستل شو: ${manifest.updatedAt || ''}`);
             Alert.alert('بشپړ شو', 'د آنلاین کتابتون معلومات دې موبایل ته راوستل شول. که د آډیو یا PDF فایلونه په دې موبایل کې نه وي، د هغوی فایلونه به لا جلا انتقال ته اړتیا ولري.');
@@ -2048,7 +2092,11 @@ export default function App() {
         ['customSittaBooks', STORAGE.customSittaBooks, []],
         ['scholarTaxonomy', STORAGE.scholarTaxonomy, {}]
       ];
-      const rawValues = await AsyncStorage.multiGet(storageEntries.map(entry => entry[1]));
+      const globalRawResult = await getGlobalStorageRaw().then(value => ({ value, error: null })).catch(error => ({ value: null, error }));
+      const nonGlobalEntries = storageEntries.filter(entry => entry[0] !== 'global');
+      const nonGlobalRawValues = await AsyncStorage.multiGet(nonGlobalEntries.map(entry => entry[1]));
+      const rawByKey = new Map(nonGlobalRawValues);
+      rawByKey.set(STORAGE.global, globalRawResult.value);
       const values = {};
       const damaged = [];
 
@@ -2056,7 +2104,13 @@ export default function App() {
       // نور درسونه، فولډرونه او کتابتونونه نور د لوستلو له بهیره نه پاتې کېږي.
       for (let index = 0; index < storageEntries.length; index += 1) {
         const [name, key, fallback] = storageEntries[index];
-        const raw = rawValues[index]?.[1];
+        const raw = rawByKey.get(key);
+        if (name === 'global' && globalRawResult.error) {
+          values[name] = fallback;
+          damaged.push({ name, key, message: globalRawResult.error?.message || String(globalRawResult.error) });
+          console.error('Global library storage read failed:', globalRawResult.error);
+          continue;
+        }
         if (raw == null || raw === '') {
           values[name] = fallback;
           continue;
@@ -2118,10 +2172,9 @@ export default function App() {
     try {
       setSaving(true);
 
-      await AsyncStorage.setItem(
-        key,
-        JSON.stringify(value)
-      );
+      const serialized = JSON.stringify(value);
+      if (key === STORAGE.global) await setGlobalStorageRaw(serialized);
+      else await AsyncStorage.setItem(key, serialized);
 
       return true;
 
@@ -2279,7 +2332,7 @@ export default function App() {
           try {
             const localNamesRaw = await AsyncStorage.getItem(STORAGE.scholarNames);
             const localNames = localNamesRaw ? JSON.parse(localNamesRaw) : [];
-            const localItemsRaw = await AsyncStorage.getItem(STORAGE.global);
+            const localItemsRaw = await getGlobalStorageRaw();
             const localItemsForScholars = localItemsRaw ? JSON.parse(localItemsRaw) : [];
             const mergedScholarNames = [...new Set([
               ...(Array.isArray(config.scholarNames) ? config.scholarNames : []),
@@ -5193,10 +5246,12 @@ async function deleteGlobalItem(id) {
     let workDir = '';
     let archiveUri = '';
     try {
-      const allKeys = Object.values(STORAGE);
+      const allKeys = Object.values(STORAGE).filter(key => key !== STORAGE.global);
       const entries = await AsyncStorage.multiGet(allKeys);
       const storage = {};
       entries.forEach(([key, value]) => { if (value !== null) storage[key] = value; });
+      const globalRaw = await getGlobalStorageRaw();
+      if (globalRaw !== null) storage[STORAGE.global] = globalRaw;
 
       // د هر ذخیره شوي JSON دننه ټول محلي فایل URI ګانې پیدا کړه.
       const localUris = new Set();
@@ -5292,7 +5347,14 @@ async function deleteGlobalItem(id) {
         Alert.alert('زوړ JSON بیک‌اپ', 'دا پخوانی بیک‌اپ یوازې د اپ معلومات او د فایلونو پتې لري؛ اصلي آډیو او PDF فایلونه پکې نشته. غواړئ معلومات یې بېرته راوګرځوئ؟', [
           { text: 'لغوه', style: 'cancel', onPress: () => { setBackupBusy(false); setBackupStatus(''); } },
           { text: 'بېرته راوستل', style: 'destructive', onPress: async () => {
-            try { await AsyncStorage.multiSet(legacyEntries); await loadAllData(); Alert.alert('بریالی شو', 'د JSON بیک‌اپ معلومات بېرته راوګرځېدل. د آډیو او PDF اصلي فایلونه په دې پخواني بیک‌اپ کې نه وو.'); }
+            try {
+              for (const [key, value] of legacyEntries) {
+                if (key === STORAGE.global) await setGlobalStorageRaw(value);
+                else await AsyncStorage.setItem(key, value);
+              }
+              await loadAllData();
+              Alert.alert('بریالی شو', 'د JSON بیک‌اپ معلومات بېرته راوګرځېدل. د آډیو او PDF اصلي فایلونه په دې پخواني بیک‌اپ کې نه وو.');
+            }
             catch (e) { Alert.alert('Restore ستونزه', 'د JSON بیک‌اپ معلومات بېرته خوندي نه شول.'); }
             finally { setBackupBusy(false); setBackupStatus(''); }
           } }
@@ -5355,7 +5417,10 @@ async function deleteGlobalItem(id) {
           { text: 'هو، بېرته یې راوړه', style: 'destructive', onPress: async () => {
             try {
               if (missingStorageKeys.length) await AsyncStorage.multiRemove(missingStorageKeys);
-              await AsyncStorage.multiSet(restoredEntries);
+              for (const [key, value] of restoredEntries) {
+                if (key === STORAGE.global) await setGlobalStorageRaw(value);
+                else await AsyncStorage.setItem(key, value);
+              }
               await loadAllData();
               Alert.alert('بریالی شو', `معلومات او ${mediaEntries.length} فایلونه بېرته راوګرځېدل.`);
             } catch (restoreError) {
@@ -10214,35 +10279,59 @@ async function deleteGlobalItem(id) {
               subtitle={selectedFolderParent ? `${localizeAcademicName(selectedSection, settings.language)} · ${localizeAcademicName(selectedFolderParent, settings.language)}` : localizeAcademicName(selectedSection, settings.language)}
               onBack={goBack}
             />
-            <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې فولډر ټول درسونه ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(visibleFolderItems, `${selectedSection}-${selectedFolder}`)} />
-
-            <GoldButton title={selectedFolderParent ? '▣ د دې فرعي فولډر عمومي مواد' : '▣ د دې اصلي فولډر عمومي مواد'} secondary onPress={openGeneralMaterials} />
-            {hasPermission('editContent') && visibleFolderItems.some(item => item.resourceType !== 'arabicAcademicBook') ? (
-              <View style={{ marginTop: 8 }}>
-                <GoldButton title={showBatchLessonRename ? 'د ډله‌ییز نوم بدلولو فورم بند کړه' : '✎ د دې فولډر د ټولو درسونو نومونه یوځای اصلاح کړه'} secondary onPress={() => {
-                  if (!showBatchLessonRename) {
-                    const rows = visibleFolderItems.filter(item => item && item.resourceType !== 'arabicAcademicBook');
-                    setBatchLessonNamesText(rows.map(item => item.title || '').join('\n'));
-                  }
-                  setShowBatchLessonRename(value => !value);
-                }} />
-                {showBatchLessonRename ? (
-                  <View style={styles.formCard}>
-                    <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د درسونو نومونه</Text>
-                    <Text style={styles.smallMuted}>هر درس په یوه کرښه کې دی. نومونه په همدې ترتیب بدل کړئ؛ د ثبت پر مهال به د همدې فولډر ټول نومونه یوځای اصلاح شي.</Text>
-                    <TextInput value={batchLessonNamesText} onChangeText={setBatchLessonNamesText} multiline textAlign="right" placeholder="هر درس نوم په جلا کرښه" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { minHeight: 160, textAlignVertical: 'top', marginTop: 8 }]} />
-                    <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
-                      <GoldButton title="ټول نومونه تایید او ثبت کړه" onPress={saveBatchLessonNames} />
-                      <GoldButton title="لغوه" secondary onPress={() => { setShowBatchLessonRename(false); setBatchLessonNamesText(''); }} />
-                    </View>
-                  </View>
-                ) : null}
+            <View style={{ marginBottom: 8, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.card2, overflow: 'hidden' }}>
+              <TouchableOpacity onPress={() => setShowFolderQuickTools(value => !value)} accessibilityRole="button" style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
+                  <Ionicons name="options-outline" size={18} color={COLORS.gold} />
+                  <Text style={{ color: COLORS.goldLight, fontWeight: '900', fontSize: 14 }}>د فولډر تنظیمات او نورې چارې</Text>
+                </View>
+                <Ionicons name={showFolderQuickTools ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.gold} />
+              </TouchableOpacity>
+              {showFolderQuickTools ? (
+                <View style={{ paddingHorizontal: 8, paddingBottom: 8, flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7 }}>
+                  <TouchableOpacity onPress={() => downloadItemsAsZip(visibleFolderItems, `${selectedSection}-${selectedFolder}`)} disabled={bulkDownloadBusy} style={{ width: '48%', minHeight: 39, borderRadius: 9, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}>
+                    <Text numberOfLines={1} style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '800' }}>{bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ ټول درسونه ډاونلوډ'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={openGeneralMaterials} style={{ width: '48%', minHeight: 39, borderRadius: 9, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}>
+                    <Text numberOfLines={1} style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '800' }}>▣ عمومي مواد</Text>
+                  </TouchableOpacity>
+                  {hasPermission('editContent') && visibleFolderItems.some(item => item.resourceType !== 'arabicAcademicBook') ? (
+                    <TouchableOpacity onPress={() => {
+                      if (!showBatchLessonRename) {
+                        const rows = visibleFolderItems.filter(item => item && item.resourceType !== 'arabicAcademicBook');
+                        setBatchLessonNamesText(rows.map(item => item.title || '').join('\n'));
+                      }
+                      setShowBatchLessonRename(value => !value);
+                    }} style={{ width: '48%', minHeight: 39, borderRadius: 9, backgroundColor: COLORS.green, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 5 }}>
+                      <Text numberOfLines={1} style={{ color: COLORS.goldLight, fontSize: 12, fontWeight: '800' }}>{showBatchLessonRename ? '✕ د نومونو فورم بند' : '✎ د ټولو نومونو اصلاح'}</Text>
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+              ) : null}
+            </View>
+            {showBatchLessonRename ? (
+              <View style={[styles.formCard, { marginTop: 5, padding: 10 }]}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor, fontSize: 15 }]}>د درسونو نومونه</Text>
+                <Text style={styles.smallMuted}>هر درس په یوه کرښه کې ولیکئ؛ نومونه به په همدې ترتیب ثبت شي.</Text>
+                <TextInput value={batchLessonNamesText} onChangeText={setBatchLessonNamesText} multiline textAlign="right" placeholder="هر درس نوم په جلا کرښه" placeholderTextColor={COLORS.muted} style={[styles.designColorInput, { minHeight: 130, textAlignVertical: 'top', marginTop: 7 }]} />
+                <View style={{ flexDirection: 'row-reverse', gap: 8 }}>
+                  <View style={{ flex: 1 }}><GoldButton title="ثبت نومونه" onPress={saveBatchLessonNames} /></View>
+                  <View style={{ flex: 1 }}><GoldButton title="لغوه" secondary onPress={() => { setShowBatchLessonRename(false); setBatchLessonNamesText(''); }} /></View>
+                </View>
               </View>
             ) : null}
 
             {!selectedFolderParent && (
-              <View style={styles.formCard}>
-                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("د دې اصلي فولډر فرعي فولډرونه")}</Text>
+              <View style={{ marginBottom: 9, borderRadius: 12, borderWidth: 1, borderColor: COLORS.border, backgroundColor: COLORS.card2, overflow: 'hidden' }}>
+                <TouchableOpacity onPress={() => setShowSubfolderManager(value => !value)} style={{ minHeight: 42, paddingHorizontal: 12, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7 }}>
+                    <Ionicons name="folder-outline" size={18} color={COLORS.gold} />
+                    <Text style={{ color: COLORS.goldLight, fontWeight: '900', fontSize: 14 }}>فرعي فولډرونه اداره کړئ ({getOrderedSubFolders(selectedSection, selectedFolder).length})</Text>
+                  </View>
+                  <Ionicons name={showSubfolderManager ? 'chevron-up' : 'chevron-down'} size={18} color={COLORS.gold} />
+                </TouchableOpacity>
+                {showSubfolderManager ? <View style={{ padding: 9 }}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor, fontSize: 15 }]}>{t("د دې اصلي فولډر فرعي فولډرونه")}</Text>
                 {hasPermission('manageFolders') && <><Field textColor={settings.textColor} label={t("نوی فرعي فولډر")} value={newSubFolderName} onChangeText={setNewSubFolderName} placeholder="د فرعي فولډر نوم" /><GoldButton title={t("＋ فرعي فولډر اضافه کړئ")} onPress={addSubFolder} /></>}
                 {getOrderedSubFolders(selectedSection, selectedFolder).map((child, index) => (
                   <View key={child} style={{ backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.2, borderRadius: 12, minHeight: 58, paddingVertical: 6, paddingHorizontal: 10, marginBottom: 7 }}>
@@ -10272,7 +10361,7 @@ async function deleteGlobalItem(id) {
                       <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 13 }}>
                         {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, -1)}><Ionicons name="arrow-up-outline" size={17} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(`${selectedSection}::${selectedFolder}`, index, 1)}><Ionicons name="arrow-down-outline" size={17} color={COLORS.gold} /></TouchableOpacity></>}
                         {hasPermission('manageFolders') && <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
-                        {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
+                        {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setShowSubfolderManager(true); setEditingFolderKey(`child:${child}`); setEditingFolderName(child); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
                         {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                       </View>
                     </View>
@@ -10285,6 +10374,7 @@ async function deleteGlobalItem(id) {
                     <GoldButton title="لغوه" secondary onPress={() => setEditingFolderKey('')} />
                   </View>
                 )}
+                </View> : null}
               </View>
             )}
 
