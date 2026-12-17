@@ -2039,12 +2039,12 @@ export default function App() {
         ['favorites', STORAGE.favorites, []],
         ['audioMarks', STORAGE.audioMarks, []],
         ['pdfMarks', STORAGE.pdfMarks, []],
-        ['learningProgress', STORAGE.learningProgress, {}],
+        ['learningProgress', STORAGE.learningProgress, []],
         ['sitta', STORAGE.sitta, {}],
         ['adhkarReminders', STORAGE.adhkarReminders, []],
         ['scholarNames', STORAGE.scholarNames, []],
         ['folderAdmin', STORAGE.folderAdmin, {}],
-        ['sharedResources', STORAGE.sharedResources, {}],
+        ['sharedResources', STORAGE.sharedResources, []],
         ['customSittaBooks', STORAGE.customSittaBooks, []],
         ['scholarTaxonomy', STORAGE.scholarTaxonomy, {}]
       ];
@@ -2086,12 +2086,12 @@ export default function App() {
       setFavorites(values.favorites || []);
       setAudioMarks(values.audioMarks || []);
       setPdfMarks(values.pdfMarks || []);
-      setLearningProgress(values.learningProgress || {});
+      setLearningProgress(values.learningProgress || []);
       setSittaData(values.sitta || {});
       setAdhkarReminders(values.adhkarReminders || []);
       setScholarNames(values.scholarNames || []);
       setFolderAdmin(old => ({ ...old, ...(values.folderAdmin || {}) }));
-      setSharedResources(values.sharedResources || {});
+      setSharedResources(values.sharedResources || []);
       setCustomSittaBooks(values.customSittaBooks || []);
       setScholarTaxonomy(values.scholarTaxonomy || {});
 
@@ -7613,7 +7613,7 @@ async function deleteGlobalItem(id) {
         [sectionKey]: { ...sectionDeleted, children: deletedChildren }
       }
     };
-    const saved = await saveFolderAdmin(next, 'manageFolders');
+    const saved = await saveFolderAdmin(next, 'manageFolders', latestAdmin);
     if (!saved) return;
     // د راتلونکو پرله‌پسې بدلونونو لپاره تازه ref او state یو شان وساتو.
     const committed = folderAdminRef.current || next;
@@ -8038,8 +8038,10 @@ async function deleteGlobalItem(id) {
     }).length;
   }
 
-  async function saveFolderAdmin(next, permission = 'manageFolders') {
-    const base = folderAdmin;
+  async function saveFolderAdmin(next, permission = 'manageFolders', baseSnapshot = folderAdmin) {
+    // د delta محاسبه باید له هماغه snapshot سره وشي چې caller ترې next جوړ کړی؛
+    // که stale React closure وکارول شي، نوی فرعي فولډر د merge پر مهال ورک کېدای شي.
+    const base = baseSnapshot || folderAdmin;
     const perform = async () => {
       const latest = folderAdminRef.current || base;
       const merged = { ...latest };
