@@ -805,6 +805,11 @@ export default function App() {
   const [playlistMode, setPlaylistMode] = useState(false);
   const playlistModeRef = useRef(false);
   const [audioHistory, setAudioHistory] = useState([]);
+  const [audioScheduleDate, setAudioScheduleDate] = useState('');
+  const [audioScheduleTime, setAudioScheduleTime] = useState('');
+  const [audioScheduleLabel, setAudioScheduleLabel] = useState('');
+  const [audioScheduleNotice, setAudioScheduleNotice] = useState('');
+  const audioScheduleTimerRef = useRef(null);
   const audioLoopRef = useRef({ startMillis: null, endMillis: null, enabled: false });
   const audioLoopSeekingRef = useRef(false);
   const sleepTimerRef = useRef(null);
@@ -817,6 +822,19 @@ export default function App() {
   const audioSoundRef = useRef(null);
   const audioQueueRef = useRef([]);
   const audioItemRef = useRef(null);
+
+  useEffect(() => {
+    const subscription = Notifications.addNotificationReceivedListener(notification => {
+      const data = notification?.request?.content?.data || {};
+      if (data.type !== 'audioAutoStart' || !data.audioId) return;
+      const scheduledItem = (globalItems || []).find(item => String(item.id) === String(data.audioId));
+      if (scheduledItem) {
+        startAudio(scheduledItem, 0);
+        setScreen('audioPlayer');
+      }
+    });
+    return () => subscription.remove();
+  }, [globalItems]);
 
   // د سکرین‌شاټ او عادي سکرین‌ریکارډ مخنیوی یوازې د نښه شویو خصوصي/قیمتي موادو پر مهال.
   useEffect(() => {
@@ -7973,6 +7991,43 @@ async function deleteGlobalItem(id) {
     Alert.alert('کاپي جوړه شوه', level === 'root' ? `«${copiedRootName}» فولډر کاپي شو. د هغه فرعي فولډرونه او اړوند مواد هم کاپي شول.` : `«${copiedFolderName}» فرعي فولډر کاپي شو. اړوند درسونه هم ورسره کاپي شول.`);
   }
 
+
+  async function scheduleCurrentAudioStart() {
+    const item = audioItemRef.current || selectedItem;
+    if (!item) { Alert.alert('مهالویش', 'لومړی یو بیان پرانیزئ.'); return; }
+    const dateText = String(audioScheduleDate || '').trim();
+    const timeText = String(audioScheduleTime || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateText) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(timeText)) {
+      Alert.alert('نېټه او وخت', 'نېټه د YYYY-MM-DD په بڼه او وخت د 24 ساعته HH:MM په بڼه ولیکئ.'); return;
+    }
+    const scheduledAt = new Date(`${dateText}T${timeText}:00`);
+    if (!Number.isFinite(scheduledAt.getTime()) || scheduledAt <= new Date()) {
+      Alert.alert('ناسم وخت', 'راتلونکې نېټه او وخت وټاکئ.'); return;
+    }
+    const allowed = await requestNotificationPermission();
+    if (!allowed) return;
+    try {
+      const notificationId = await Notifications.scheduleNotificationAsync({
+        content: {
+          title: 'میراث اسلام – د بیان وخت',
+          body: `${audioScheduleLabel.trim() || item.title || 'ټاکل شوی بیان'} د پیل وخت راورسېد.`,
+          sound: true,
+          data: { type: 'audioAutoStart', audioId: String(item.id), title: item.title || 'بیان' },
+          ...(Platform.OS === 'android' ? { channelId: 'lesson-reminders' } : {})
+        },
+        trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: scheduledAt }
+      });
+      const saved = { id: `audio-start-${Date.now()}`, notificationId, audioId: String(item.id), title: item.title || 'بیان', date: dateText, time: timeText, createdAt: new Date().toISOString() };
+      const raw = await AsyncStorage.getItem('mirath_audio_start_schedules');
+      const schedules = raw ? JSON.parse(raw) : [];
+      await AsyncStorage.setItem('mirath_audio_start_schedules', JSON.stringify([saved, ...schedules]));
+      setAudioScheduleNotice(`ثبت شو: ${dateText} · ${timeText}`);
+      Alert.alert('مهالویش ثبت شو', 'په ټاکلي وخت به خبرتیا ښکاره شي. که اپلیکیشن پرانیستی او فعال وي، بیان به خپله پیل شي؛ د Android د شالید محدودیت له امله د اپ له بشپړ تړل کېدو سره د غږ اتومات پیل تضمین نه دی.');
+    } catch (error) {
+      Alert.alert('ستونزه', 'د بیان مهالویش ثبت نه شو. د خبرتیاوو اجازه وګورئ.');
+    }
+  }
+
   async function renameManagedFolder(level, oldName) {
     if (!requireCloudflarePermission('renameFolders')) return;
     if (level === 'root' && oldName === 'نور پخواني مواد') { Alert.alert('خبرتیا', 'دا د زړو موادو د ساتنې ځانګړی فولډر دی؛ نوم یې نه بدلېږي.'); return; }
@@ -8000,7 +8055,7 @@ async function deleteGlobalItem(id) {
         const parent = rows.find(x => x.name === parentFolderName);
         if (!parent) return;
         if ((parent.children || []).includes(name)) { Alert.alert('خبرتیا', 'دا فرعي فولډر له مخکې شته.'); return; }
-        parent.children = (parent.children || []).map(x => x === oldName ? name : x);
+        parent.children = [...new Set((parent.children || []).map(x => getFolderNameValue(x) === oldName ? name : getFolderNameValue(x)).filter(Boolean))];
       }
       const canonical = canonicalSection(selectedSection);
       const deletedDefaultFolders = { ...(folderAdmin.deletedDefaultFolders || {}) };
@@ -9572,7 +9627,6 @@ async function deleteGlobalItem(id) {
                       onPress={() => setScreen('prayer')}
                       activeOpacity={0.75}
                     >
-                      <Text style={styles.homePrayerIcon}>{prayer.icon}</Text>
                       <Text style={styles.homePrayerName}>{homeDesign.prayerLabels?.[prayer.key] || t(prayer.title)}</Text>
                       <Text style={styles.homePrayerTime}>
                         {prayerTimes ? formatTime(prayerTimes[prayer.key]) : '--:--'}
@@ -11493,12 +11547,30 @@ async function deleteGlobalItem(id) {
                 <GoldButton title={audioLoopRange.enabled ? 'A-B تکرار فعال دی' : 'A-B تکرار فعال کړه'} secondary onPress={() => { if (audioLoopRange.startMillis != null && audioLoopRange.endMillis != null && audioLoopRange.endMillis > audioLoopRange.startMillis) { const next = { ...audioLoopRange, enabled: true }; audioLoopRef.current = next; setAudioLoopRange(next); audioSoundRef.current?.seekTo(next.startMillis / 1000); } else Alert.alert('A-B تکرار', 'د A او B دواړه نقطې وټاکئ.'); }} />
                 <GoldButton title="پاکول" secondary onPress={clearAudioLoop} />
               </View>
-              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
-                <TouchableOpacity style={styles.audioFeatureChip} onPress={openSleepTimer}><Text style={styles.audioFeatureButtonText}>◷ د خوب ټایمر</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioFeatureChip} onPress={addCurrentAudioToPlaylist}><Text style={styles.audioFeatureButtonText}>＋ Playlist</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioFeatureChip} onPress={showAudioPlaylist}><Text style={styles.audioFeatureButtonText}>♫ زما لېست ({audioPlaylist.length})</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioFeatureChip} onPress={shareAudioTimestamp}><Text style={styles.audioFeatureButtonText}>↗ دا ځای شریک کړه</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioFeatureChip} onPress={shareAudioRange}><Text style={styles.audioFeatureButtonText}>↗ د A-B لینک</Text></TouchableOpacity>
+              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', justifyContent: 'space-between', gap: 7, marginTop: 10 }}>
+                {[
+                  { icon: '⏱', label: 'د خوب ټایمر', action: openSleepTimer },
+                  { icon: '＋', label: 'Playlist ته زیاتول', action: addCurrentAudioToPlaylist },
+                  { icon: '♫', label: `زما لېست (${audioPlaylist.length})`, action: showAudioPlaylist },
+                  { icon: '↗', label: 'دا ځای شریکول', action: shareAudioTimestamp },
+                  { icon: '🔗', label: 'د A-B لینک', action: shareAudioRange },
+                  { icon: '★', label: 'خوندي نښې', action: () => setScreen('audioMarks') }
+                ].map((feature, index) => (
+                  <TouchableOpacity key={index} onPress={feature.action} style={[styles.audioFeatureChip, { width: '31.5%', minHeight: 54, paddingVertical: 7, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center' }]}>
+                    <Text style={{ color: COLORS.gold, fontSize: 17, marginBottom: 2 }}>{feature.icon}</Text>
+                    <Text style={[styles.audioFeatureButtonText, { textAlign: 'center', fontSize: 10 }]} numberOfLines={2}>{feature.label}</Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+              <View style={{ marginTop: 12, padding: 10, borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, backgroundColor: 'rgba(0,0,0,0.10)' }}>
+                <Text style={[styles.audioFeatureButtonText, { textAlign: 'right', marginBottom: 7 }]}>◷ د بیان د پیل نېټه او وخت وټاکئ</Text>
+                <View style={{ flexDirection: 'row-reverse', gap: 7 }}>
+                  <NativeTextInput value={audioScheduleDate} onChangeText={setAudioScheduleDate} placeholder="نېټه: 2026-12-25" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { flex: 1, minHeight: 40, textAlign: 'center', fontSize: 12 }]} />
+                  <NativeTextInput value={audioScheduleTime} onChangeText={setAudioScheduleTime} placeholder="وخت: 18:30" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { flex: 0.75, minHeight: 40, textAlign: 'center', fontSize: 12 }]} />
+                </View>
+                <NativeTextInput value={audioScheduleLabel} onChangeText={setAudioScheduleLabel} placeholder="د مهالویش نوم (اختیاري)" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { minHeight: 38, marginTop: 6, textAlign: 'right', fontSize: 12 }]} />
+                <GoldButton title="◷ د بیان وخت ثبت کړه" secondary onPress={scheduleCurrentAudioStart} />
+                {!!audioScheduleNotice && <Text style={[styles.smallMuted, { textAlign: 'right', marginTop: 5 }]}>{audioScheduleNotice}</Text>}
               </View>
               {!!sleepTimerLabel && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}><Text style={styles.bookmarkPosition}>فعال ټایمر: {sleepTimerLabel}</Text><TouchableOpacity onPress={clearSleepTimer}><Text style={styles.audioFeatureButtonText}>ټایمر لغوه</Text></TouchableOpacity></View>}
             </View>
@@ -13448,10 +13520,10 @@ const styles = StyleSheet.create({
 
   prayerCard: {
     backgroundColor: '#08452C',
-    borderWidth: 3,
-    borderColor: COLORS.gold,
-    borderRadius: 27,
-    padding: 4,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: 16,
+    padding: 8,
     marginBottom: 5,
     elevation: 6,
     shadowColor: '#000000',
@@ -13528,8 +13600,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 1,
-    borderRightWidth: 1.5,
-    borderRightColor: COLORS.gold
+    borderRightWidth: 0.5,
+    borderRightColor: COLORS.border
   },
 
   homePrayerIcon: {
@@ -13540,14 +13612,14 @@ const styles = StyleSheet.create({
 
   homePrayerName: {
     color: '#FFFFFF',
-    fontSize: 9,
+    fontSize: 10,
     fontWeight: 'bold',
     marginBottom: 0
   },
 
   homePrayerTime: {
     color: '#FFFFFF',
-    fontSize: 10,
+    fontSize: 11,
     fontWeight: 'bold'
   },
 
