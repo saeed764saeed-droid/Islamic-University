@@ -119,6 +119,8 @@ const STORAGE = {
   audioMarks: 'audio_bookmarks_v1',
   pdfMarks: 'pdf_bookmarks_v1',
   audioProgress: 'audio_playback_progress_v1',
+  audioPlaylist: 'audio_personal_playlist_v1',
+  audioHistory: 'audio_listening_history_v1',
   pdfProgress: 'pdf_reading_progress_v1',
   learningProgress: 'learning_progress_v1',
   sitta: 'sihah_sitta_folders_v1',
@@ -253,7 +255,37 @@ const SECTION_FOLDER_TREE = {
     { name: 'اصول الفقه' }, { name: 'قواعد فقهیه' }, { name: 'مقاصد الشریعة' }, { name: 'دلیل او استنباط' }, { name: 'نور پخواني مواد' }
   ],
   'سیرت او شمائل نبوي ﷺ': [
-    { name: 'سیرت الأنبياء' },
+    {
+      id: 'prophets-seerah-library-v1',
+      name: 'د انبیاء کرامو علیهم السلام سیرت',
+      children: [
+        '01 - د آدم علیه السلام سیرت',
+        '02 - د ادریس علیه السلام سیرت',
+        '03 - د نوح علیه السلام سیرت',
+        '04 - د هود علیه السلام سیرت',
+        '05 - د صالح علیه السلام سیرت',
+        '06 - د ابراهیم علیه السلام سیرت',
+        '07 - د لوط علیه السلام سیرت',
+        '08 - د اسماعیل علیه السلام سیرت',
+        '09 - د اسحاق علیه السلام سیرت',
+        '10 - د یعقوب علیه السلام سیرت',
+        '11 - د یوسف علیه السلام سیرت',
+        '12 - د ایوب علیه السلام سیرت',
+        '13 - د شعیب علیه السلام سیرت',
+        '14 - د موسی علیه السلام سیرت',
+        '15 - د هارون علیه السلام سیرت',
+        '16 - د ذوالکفل علیه السلام سیرت',
+        '17 - د داود علیه السلام سیرت',
+        '18 - د سلیمان علیه السلام سیرت',
+        '19 - د الیاس علیه السلام سیرت',
+        '20 - د الیسع علیه السلام سیرت',
+        '21 - د یونس علیه السلام سیرت',
+        '22 - د زکریا علیه السلام سیرت',
+        '23 - د یحیی علیه السلام سیرت',
+        '24 - د عیسی علیه السلام سیرت',
+        '25 - د محمد رسول الله ﷺ سیرت'
+      ]
+    },
     { name: 'سیرت النبی ﷺ', children: ['مکي ژوند', 'مدني ژوند', 'غزوات او سریې', 'شمائل او خصائص'] },
     { name: 'نور پخواني مواد' }
   ],
@@ -767,6 +799,15 @@ export default function App() {
   const [audioStatus, setAudioStatus] = useState({ isLoaded: false, isPlaying: false, positionMillis: 0, durationMillis: 0, rate: 1 });
   const [audioBookmarkText, setAudioBookmarkText] = useState('');
   const [audioTrackWidth, setAudioTrackWidth] = useState(1);
+  const [audioLoopRange, setAudioLoopRange] = useState({ startMillis: null, endMillis: null, enabled: false });
+  const [sleepTimerLabel, setSleepTimerLabel] = useState('');
+  const [audioPlaylist, setAudioPlaylist] = useState([]);
+  const [playlistMode, setPlaylistMode] = useState(false);
+  const playlistModeRef = useRef(false);
+  const [audioHistory, setAudioHistory] = useState([]);
+  const audioLoopRef = useRef({ startMillis: null, endMillis: null, enabled: false });
+  const audioLoopSeekingRef = useRef(false);
+  const sleepTimerRef = useRef(null);
   const [pdfBookmarkText, setPdfBookmarkText] = useState('');
   const [pdfCurrentPage, setPdfCurrentPage] = useState(1);
   const [pdfPageInput, setPdfPageInput] = useState('');
@@ -2082,6 +2123,8 @@ export default function App() {
         ['adhkar', STORAGE.adhkar, []],
         ['favorites', STORAGE.favorites, []],
         ['audioMarks', STORAGE.audioMarks, []],
+        ['audioPlaylist', STORAGE.audioPlaylist, []],
+        ['audioHistory', STORAGE.audioHistory, []],
         ['pdfMarks', STORAGE.pdfMarks, []],
         ['learningProgress', STORAGE.learningProgress, []],
         ['sitta', STORAGE.sitta, {}],
@@ -2139,6 +2182,8 @@ export default function App() {
       setAdhkar(values.adhkar || []);
       setFavorites(values.favorites || []);
       setAudioMarks(values.audioMarks || []);
+      setAudioPlaylist(values.audioPlaylist || []);
+      setAudioHistory(values.audioHistory || []);
       setPdfMarks(values.pdfMarks || []);
       setLearningProgress(values.learningProgress || []);
       setSittaData(values.sitta || {});
@@ -4353,6 +4398,7 @@ async function deleteGlobalItem(id) {
       saved._last = progress;
       await AsyncStorage.setItem(STORAGE.audioProgress, JSON.stringify(saved));
       setResumeEntry({ ...progress, type: 'audio' });
+      setAudioHistory(previous => { const next = previous.map(row => row.id === resourceId ? { ...row, lastPositionMillis: progress.positionMillis, playedAt: progress.updatedAt } : row); AsyncStorage.setItem(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
     } catch (error) {}
   }
 
@@ -4872,6 +4918,8 @@ async function deleteGlobalItem(id) {
       }
       if (!String(item.id || '').startsWith('offline-')) audioQueueRef.current = getAudioQueue(item);
       audioFinishHandledRef.current = false;
+      audioLoopRef.current = { startMillis: null, endMillis: null, enabled: false };
+      setAudioLoopRange({ startMillis: null, endMillis: null, enabled: false });
       let startAt = Number.isFinite(requestedPosition) ? requestedPosition : Math.max(0, Number(item.audioStartSeconds || 0)) * 1000;
       const endAt = item.audioEndSeconds == null || item.audioEndSeconds === '' ? null : Math.max(0, Number(item.audioEndSeconds)) * 1000;
       if (!Number.isFinite(requestedPosition)) {
@@ -4908,6 +4956,10 @@ async function deleteGlobalItem(id) {
       const offlineCoverUri = await getOfflineMediaUri(`${item.audio}::cover`);
       if (offlineCoverUri) item = { ...item, audioCoverUri: offlineCoverUri };
       audioItemRef.current = item;
+      if (!item.previewOnly) {
+        const historyRow = { id: String(item.id).split('::')[0], title: item.title || 'بې نومه بیان', scholar: item.scholar || '', section: item.section || '', lastPositionMillis: Math.max(0, startAt), playedAt: new Date().toISOString() };
+        setAudioHistory(previous => { const next = [historyRow, ...previous.filter(row => row.id !== historyRow.id)].slice(0, 100); AsyncStorage.setItem(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
+      }
       const premiumHeaders = item?.premiumSession ? await getMediaAuthHeaders() : undefined;
       const audioSource = premiumHeaders ? { uri: item.audio, headers: premiumHeaders } : (offlineUri || item.audio);
       const player = createAudioPlayer(audioSource, { updateInterval: 500, downloadFirst: false });
@@ -4922,6 +4974,11 @@ async function deleteGlobalItem(id) {
           rate: status.playbackRate || 1
         };
         setAudioStatus(mapped);
+        const loopRange = audioLoopRef.current;
+        if (loopRange.enabled && Number.isFinite(loopRange.startMillis) && Number.isFinite(loopRange.endMillis) && loopRange.endMillis > loopRange.startMillis && mapped.positionMillis >= loopRange.endMillis && !audioLoopSeekingRef.current) {
+          audioLoopSeekingRef.current = true;
+          player.seekTo(loopRange.startMillis / 1000).catch(() => {}).finally(() => { audioLoopSeekingRef.current = false; });
+        }
         if (pendingAudioSeekRef.current !== null) {
           const pending = pendingAudioSeekRef.current;
           pendingAudioSeekRef.current = null;
@@ -5017,17 +5074,147 @@ async function deleteGlobalItem(id) {
   async function playNextAudio(previous = false) {
     const current = audioItemRef.current;
     const isOfflineQueue = String(current?.id || '').startsWith('offline-');
-    const queue = isOfflineQueue && audioQueueRef.current.length ? audioQueueRef.current : getAudioQueue(current);
+    const playlistQueue = playlistModeRef.current ? audioPlaylist.map(row => globalItems.find(item => String(item.id) === row.id) || row).filter(row => row?.audio) : [];
+    const queue = playlistQueue.length ? playlistQueue : (isOfflineQueue && audioQueueRef.current.length ? audioQueueRef.current : getAudioQueue(current));
     if (!isOfflineQueue) audioQueueRef.current = queue;
     const index = queue.findIndex(item => item.id === current?.id);
     const nextIndex = previous ? index - 1 : index + 1;
     if (nextIndex < 0 || nextIndex >= queue.length) {
+      if (playlistModeRef.current) { playlistModeRef.current = false; setPlaylistMode(false); }
       if (audioSoundRef.current) {
         try { await audioSoundRef.current.stopAsync(); } catch (error) {}
       }
       return;
     }
     await startAudio(queue[nextIndex], 0);
+  }
+
+  function setAudioLoopPoint(which) {
+    const position = Math.max(0, audioStatus.positionMillis || 0);
+    const current = audioLoopRef.current;
+    let next = { ...current };
+    if (which === 'start') {
+      next.startMillis = position;
+      if (next.endMillis != null && next.endMillis <= position) next.endMillis = null;
+    } else {
+      if (next.startMillis == null || position <= next.startMillis) {
+        Alert.alert('ناسم پای ټکی', 'لومړی د A پیل ټکی وټاکئ، بیا تر هغه وروسته د B پای ټکی وټاکئ.');
+        return;
+      }
+      next.endMillis = position;
+      next.enabled = true;
+    }
+    audioLoopRef.current = next;
+    setAudioLoopRange(next);
+  }
+
+  function clearAudioLoop() {
+    const empty = { startMillis: null, endMillis: null, enabled: false };
+    audioLoopRef.current = empty;
+    setAudioLoopRange(empty);
+  }
+
+  function openSleepTimer() {
+    Alert.alert('د خوب ټایمر', 'د آډیو د بندېدو وخت وټاکئ.', [
+      { text: '۱۵ دقیقې', onPress: () => startSleepTimer(15 * 60 * 1000, '۱۵ دقیقې') },
+      { text: '۳۰ دقیقې', onPress: () => startSleepTimer(30 * 60 * 1000, '۳۰ دقیقې') },
+      { text: 'نور انتخابونه', onPress: () => Alert.alert('د ټایمر نور وختونه', 'وخت وټاکئ.', [
+        { text: '۵ دقیقې', onPress: () => startSleepTimer(5 * 60 * 1000, '۵ دقیقې') },
+        { text: '۱۰ دقیقې', onPress: () => startSleepTimer(10 * 60 * 1000, '۱۰ دقیقې') },
+        { text: 'نور', onPress: () => Alert.alert('وروستي انتخابونه', 'وخت وټاکئ.', [
+          { text: '۴۵ دقیقې', onPress: () => startSleepTimer(45 * 60 * 1000, '۴۵ دقیقې') },
+          { text: '۶۰ دقیقې', onPress: () => startSleepTimer(60 * 60 * 1000, '۶۰ دقیقې') },
+          { text: 'د دې درس تر پای', onPress: () => startSleepTimer(Math.max(1000, (audioStatus.durationMillis || 0) - (audioStatus.positionMillis || 0)), 'د درس تر پای') }
+        ]) }
+      ]) }
+    ]);
+  }
+
+  function clearSleepTimer() {
+    if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
+    sleepTimerRef.current = null;
+    setSleepTimerLabel('');
+    try { if (audioSoundRef.current) audioSoundRef.current.volume = 1; } catch (_) {}
+  }
+
+  function startSleepTimer(milliseconds, label) {
+    clearSleepTimer();
+    setSleepTimerLabel(label);
+    sleepTimerRef.current = setTimeout(async () => {
+      const player = audioSoundRef.current;
+      if (player) {
+        // نرم بندول: په څو پړاوونو کې غږ کمېږي، بیا پلیر درول کېږي.
+        for (let step = 4; step >= 0; step--) {
+          try { player.volume = step / 4; } catch (_) {}
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        try { player.pause(); player.volume = 1; } catch (_) {}
+        if (audioItemRef.current) persistAudioProgress(audioItemRef.current, audioStatus.positionMillis);
+      }
+      setSleepTimerLabel('');
+      sleepTimerRef.current = null;
+    }, Math.max(1000, milliseconds));
+  }
+
+  async function addCurrentAudioToPlaylist() {
+    const active = audioItemRef.current;
+    if (!active?.id) return;
+    const original = globalItems.find(row => String(row.id) === String(active.id).split('::')[0]) || active;
+    if (original.isPremium || original.isPrivate || original.premiumOnly || original.premiumCourseId) {
+      Alert.alert('خصوصي درس', 'خصوصي درسونه په شخصي Playlist کې نه خوندي کېږي.');
+      return;
+    }
+    const row = { id: String(original.id), title: original.title || 'بې نومه بیان', audio: original.audio || active.audio, scholar: original.scholar || '', section: original.section || '' };
+    const next = [row, ...audioPlaylist.filter(item => item.id !== row.id)];
+    setAudioPlaylist(next);
+    await saveData(STORAGE.audioPlaylist, next);
+    Alert.alert('Playlist', 'درس ستا شخصي لېست ته اضافه شو.');
+  }
+
+  async function showAudioPlaylist() {
+    if (!audioPlaylist.length) { Alert.alert('شخصي لېست', 'تر اوسه دې Playlist ته درس نه دی اضافه کړی.'); return; }
+    Alert.alert('زما د آډیو لېست', `په لېست کې ${audioPlaylist.length} درسونه دي. ټول درسونه به په ثبت شوي ترتیب واورېدل شي.`, [
+      { text: '▶ ټول په ترتیب واوره', onPress: () => { playlistModeRef.current = true; setPlaylistMode(true); const first = audioPlaylist[0]; const item = globalItems.find(value => String(value.id) === first.id) || first; startAudio(item, 0); } },
+      { text: 'وروستی اضافه شوی درس', onPress: () => { playlistModeRef.current = false; setPlaylistMode(false); const last = audioPlaylist[0]; const item = globalItems.find(value => String(value.id) === last.id) || last; startAudio(item, 0); } },
+      { text: 'بند', style: 'cancel' }
+    ]);
+  }
+
+  async function shareAudioTimestamp() {
+    const item = audioItemRef.current;
+    if (!item?.id) return;
+    if (item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.cloudReviewStatus === 'pending' || item.reviewStatus === 'pending') {
+      Alert.alert('شریکول ممکن نه دي', 'خصوصي یا لا نه خپور شوی درس د عام لینک له لارې نه شریکېږي.');
+      return;
+    }
+    const seconds = Math.floor((audioStatus.positionMillis || 0) / 1000);
+    const id = encodeURIComponent(String(item.id).split('::')[0]);
+    const base = `${MEDIA_WORKER_URL}/lesson/${id}`;
+    try {
+      const response = await fetch(base, { method: 'GET' });
+      if (!response.ok) { Alert.alert('لینک چمتو نه شو', 'دا درس باید لومړی په عام کتابتون کې خپور شي.'); return; }
+      await Share.share({ title: item.title || 'میراث اسلام', message: `${item.title || 'درس'} – له ${formatDuration(seconds * 1000)} څخه واورئ\n${base}?start=${seconds}` });
+    } catch (error) { Alert.alert('ستونزه', 'د وخت لینک شریک نه شو.'); }
+  }
+
+  async function shareAudioRange() {
+    const item = audioItemRef.current;
+    const start = audioLoopRange.startMillis;
+    const end = audioLoopRange.endMillis;
+    if (!item?.id || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      Alert.alert('د لینک جوړول', 'لومړی د A پیل او B پای نقطې وټاکئ.');
+      return;
+    }
+    if (item.isPrivate || item.isPremium || item.premiumOnly || item.premiumCourseId || item.cloudReviewStatus === 'pending' || item.reviewStatus === 'pending') {
+      Alert.alert('شریکول ممکن نه دي', 'خصوصي یا لا نه خپور شوی درس د عام لینک له لارې نه شریکېږي.');
+      return;
+    }
+    const link = `${MEDIA_WORKER_URL}/lesson/${encodeURIComponent(String(item.id).split('::')[0])}?start=${Math.floor(start / 1000)}&end=${Math.floor(end / 1000)}`;
+    try {
+      const response = await fetch(`${MEDIA_WORKER_URL}/lesson/${encodeURIComponent(String(item.id).split('::')[0])}`, { method: 'GET' });
+      if (!response.ok) { Alert.alert('لینک چمتو نه شو', 'دا درس باید لومړی په عام کتابتون کې خپور شي.'); return; }
+      await Share.share({ title: item.title || 'میراث اسلام', message: `${item.title || 'درس'}\n${formatDuration(start)} – ${formatDuration(end)}\n${link}` });
+    } catch (error) { Alert.alert('ستونزه', 'د ځانګړي لینک شریکول ناکام شول؛ انټرنېټ وګورئ.'); }
   }
 
   async function saveAudioBookmark() {
@@ -5446,6 +5633,7 @@ async function deleteGlobalItem(id) {
 
   useEffect(() => {
     return () => {
+      if (sleepTimerRef.current) clearTimeout(sleepTimerRef.current);
       if (audioSoundRef.current) { try { audioSoundRef.current.pause(); audioSoundRef.current.clearLockScreenControls(); audioSoundRef.current.remove(); } catch (error) {} }
     };
   }, []);
@@ -11294,6 +11482,27 @@ async function deleteGlobalItem(id) {
               </View>
             </View>
             <GoldButton title="⬇ دا آډیو د افلاین اورېدو لپاره ډاونلوډ کړه" secondary onPress={downloadCurrentAudioOffline} />
+            <View style={[styles.bookmarkCard, { marginTop: 10 }]}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د آډیو پرمختللي امکانات</Text>
+              <Text style={styles.smallMuted}>د تکرار لپاره لومړی A او بیا B وټاکئ.</Text>
+              <View style={{ flexDirection: 'row-reverse', gap: 8, marginTop: 10 }}>
+                <TouchableOpacity style={styles.audioFeatureButton} onPress={() => setAudioLoopPoint('start')}><Text style={styles.audioFeatureButtonText}>A · پیل ټکی</Text><Text style={styles.audioFeatureTime}>{audioLoopRange.startMillis == null ? 'نه دی ټاکل شوی' : formatDuration(audioLoopRange.startMillis)}</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.audioFeatureButton} onPress={() => setAudioLoopPoint('end')}><Text style={styles.audioFeatureButtonText}>B · پای ټکی</Text><Text style={styles.audioFeatureTime}>{audioLoopRange.endMillis == null ? 'نه دی ټاکل شوی' : formatDuration(audioLoopRange.endMillis)}</Text></TouchableOpacity>
+              </View>
+              <View style={{ flexDirection: 'row-reverse', gap: 8, marginTop: 8 }}>
+                <GoldButton title={audioLoopRange.enabled ? 'A-B تکرار فعال دی' : 'A-B تکرار فعال کړه'} secondary onPress={() => { if (audioLoopRange.startMillis != null && audioLoopRange.endMillis != null && audioLoopRange.endMillis > audioLoopRange.startMillis) { const next = { ...audioLoopRange, enabled: true }; audioLoopRef.current = next; setAudioLoopRange(next); audioSoundRef.current?.seekTo(next.startMillis / 1000); } else Alert.alert('A-B تکرار', 'د A او B دواړه نقطې وټاکئ.'); }} />
+                <GoldButton title="پاکول" secondary onPress={clearAudioLoop} />
+              </View>
+              <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                <TouchableOpacity style={styles.audioFeatureChip} onPress={openSleepTimer}><Text style={styles.audioFeatureButtonText}>◷ د خوب ټایمر</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.audioFeatureChip} onPress={addCurrentAudioToPlaylist}><Text style={styles.audioFeatureButtonText}>＋ Playlist</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.audioFeatureChip} onPress={showAudioPlaylist}><Text style={styles.audioFeatureButtonText}>♫ زما لېست ({audioPlaylist.length})</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.audioFeatureChip} onPress={shareAudioTimestamp}><Text style={styles.audioFeatureButtonText}>↗ دا ځای شریک کړه</Text></TouchableOpacity>
+                <TouchableOpacity style={styles.audioFeatureChip} onPress={shareAudioRange}><Text style={styles.audioFeatureButtonText}>↗ د A-B لینک</Text></TouchableOpacity>
+              </View>
+              {!!sleepTimerLabel && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}><Text style={styles.bookmarkPosition}>فعال ټایمر: {sleepTimerLabel}</Text><TouchableOpacity onPress={clearSleepTimer}><Text style={styles.audioFeatureButtonText}>ټایمر لغوه</Text></TouchableOpacity></View>}
+            </View>
+            {!!audioHistory.length && <View style={[styles.bookmarkCard, { marginTop: 0 }]}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>وروستي اورېدلي درسونه</Text>{audioHistory.slice(0, 3).map(row => <TouchableOpacity key={row.id} onPress={() => { const item = globalItems.find(value => String(value.id) === row.id) || row; startAudio(item, row.lastPositionMillis || 0); }} style={{ paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border }}><Text style={styles.lessonTitle}>{row.title}</Text><Text style={styles.smallMuted}>وروستی ځای: {formatDuration(row.lastPositionMillis || 0)}</Text></TouchableOpacity>)}</View>}
             <View style={styles.bookmarkCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>{t("دا ځای نښه او یادښت کړه")}</Text>
               <Text style={styles.bookmarkPosition}>{t("اوسنی وخت:")}{formatDuration(audioStatus.positionMillis)}</Text>
@@ -14098,6 +14307,10 @@ const styles = StyleSheet.create({
   audioRateButton: { borderRadius: 18, paddingHorizontal: 10, paddingVertical: 7, borderWidth: 1, borderColor: '#DDD8CC' },
   audioRateActive: { backgroundColor: '#176149', borderColor: '#176149' },
   audioRateText: { color: '#4D5B53', fontSize: 11 },
+  audioFeatureButton: { flex: 1, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 12, padding: 10, alignItems: 'center', backgroundColor: '#F8F5EC' },
+  audioFeatureButtonText: { color: '#234A3B', fontWeight: 'bold', fontSize: 12 },
+  audioFeatureTime: { color: '#77766F', fontSize: 11, marginTop: 4 },
+  audioFeatureChip: { borderWidth: 1, borderColor: COLORS.border, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 9, backgroundColor: '#FDFCF9' },
   bookmarkCard: { backgroundColor: COLORS.card, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 16, padding: 14, marginBottom: 14 },
   bookmarkPosition: { color: COLORS.gold, fontSize: 13, fontWeight: 'bold', textAlign: 'right', marginVertical: 5 },
   bookmarkListCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: COLORS.card, borderWidth: 1, borderColor: COLORS.border, borderRadius: 13, padding: 13, marginBottom: 9, gap: 10 },
