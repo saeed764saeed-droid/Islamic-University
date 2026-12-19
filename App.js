@@ -9160,7 +9160,7 @@ async function deleteGlobalItem(id) {
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
       const itemFolder = getFolderNameValue(item.folder);
-      const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(folderName);
+      const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(selectedName);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
       const directMatch = (acceptedFolderNames.includes(itemFolder) || canonicalFolderName(itemFolder) === canonicalFolderName(selectedName)) &&
