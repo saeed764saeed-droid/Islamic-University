@@ -646,6 +646,8 @@ export default function App() {
   const skipNavigationCaptureRef = useRef(false);
   const [bookmarkEditor, setBookmarkEditor] = useState({ type: '', id: '', title: '', note: '' });
   const [designFolderKey, setDesignFolderKey] = useState('section_0');
+  const [designBrowseSection, setDesignBrowseSection] = useState(SECTIONS[0] || '');
+  const [designBrowseScholar, setDesignBrowseScholar] = useState('');
   const [designCustomColor, setDesignCustomColor] = useState('#E4C879');
 
   const [loading, setLoading] = useState(true);
@@ -12969,9 +12971,19 @@ async function deleteGlobalItem(id) {
               </View>
               <Text style={styles.smallMuted}>د ټاکلي عمومي فولډر رنګونه</Text>
               {[{key:'folderBackground',label:'شالید'},{key:'folderTextColor',label:'لیکل'},{key:'folderIconColor',label:'آیکنونه'},{key:'folderBorderColor',label:'چوکاټ'}].map(item => <View key={item.key}><Text style={styles.designLabel}>{item.label}</Text><View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[item.key]:color},designFolderKey)} style={[styles.designColorButton,{backgroundColor:color,borderColor:getHomeFolderDesign(designFolderKey)[item.key]===color?COLORS.gold:COLORS.border,borderWidth:getHomeFolderDesign(designFolderKey)[item.key]===color?3:1}]}/>)}</View></View>)}
-              <Text style={styles.designLabel}>د یوه ځانګړي فولډر جلا تنظیم</Text>
+              <Text style={styles.designLabel}>د ځانګړي فولډر تنظیم – لومړی علمي برخه وټاکئ</Text>
+              <View style={styles.designOptionRow}>
+                {SECTIONS.map(section => <TouchableOpacity key={`browse-sec-${section}`} onPress={() => { setDesignBrowseSection(section); setDesignBrowseScholar(''); }} style={[styles.designChoice, designBrowseSection===section && styles.designChoiceActive]}><Text style={styles.designChoiceText}>{localizeAcademicName(section,settings.language)}</Text></TouchableOpacity>)}
+              </View>
+              {scholarNames.length > 0 && <>
+                <Text style={styles.smallMuted}>د مشایخو ځانګړی فولډر (اختیاري)</Text>
+                <View style={styles.designOptionRow}>
+                  <TouchableOpacity onPress={() => setDesignBrowseScholar('')} style={[styles.designChoice,!designBrowseScholar&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>عمومي علمي برخه</Text></TouchableOpacity>
+                  {scholarNames.map(scholar => <TouchableOpacity key={`browse-sch-${scholar}`} onPress={() => setDesignBrowseScholar(scholar)} style={[styles.designChoice,designBrowseScholar===scholar&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{scholar}</Text></TouchableOpacity>)}
+                </View>
+              </>}
               <View style={styles.designFolderList}>
-                {SECTIONS.flatMap(section => getSectionFolders(section).map(folder => ({key:academicFolderDesignKey(section,folder.name),label:`${localizeAcademicName(section,settings.language)} / ${localizeAcademicName(folder.name,settings.language)}`}))).concat(scholarNames.flatMap(scholar => SECTIONS.flatMap(section => getSectionFolders(section).map(folder => ({key:academicFolderDesignKey(section,folder.name,scholar),label:`${scholar} / ${localizeAcademicName(folder.name,settings.language)}`}))))).map(item => <TouchableOpacity key={item.key} onPress={() => setDesignFolderKey(item.key)} style={[styles.designFolderChoice,designFolderKey===item.key&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{item.label}</Text></TouchableOpacity>)}
+                {getSectionFolders(designBrowseSection).map(folder => { const key=academicFolderDesignKey(designBrowseSection,folder.name,designBrowseScholar); return <TouchableOpacity key={key} onPress={() => setDesignFolderKey(key)} style={[styles.designFolderChoice,designFolderKey===key&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{localizeAcademicName(folder.name,settings.language)}</Text></TouchableOpacity>; })}
               </View>
               {['folderBackground','folderTextColor','folderIconColor','folderBorderColor'].map(key => <View key={`specific-${key}`}><Text style={styles.designLabel}>ځانګړی {({folderBackground:'شالید',folderTextColor:'لیکل',folderIconColor:'آیکنونه',folderBorderColor:'چوکاټ'})[key]} رنګ</Text><View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[key]:color},designFolderKey)} style={[styles.designColorButton,{backgroundColor:color,borderColor:getHomeFolderDesign(designFolderKey)[key]===color?COLORS.gold:COLORS.border}]}/>)}</View></View>)}
               <Text style={styles.designLabel}>د ټاکلي فولډر فونټ</Text>
