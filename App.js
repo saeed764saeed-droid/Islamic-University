@@ -468,6 +468,11 @@ const DEFAULT_HOME_DESIGN = {
     isha: { background: '#252F59', textColor: '#FFFFFF' }
   },
   hideEmptyFoldersForPublic: false,
+  prayerGlobalBackground: '#0A4A2D',
+  prayerGlobalTextColor: '#FFFFFF',
+  prayerGlobalFontFamily: 'System',
+  activePrayerBackground: '#D4AF37',
+  activePrayerTextColor: '#123B2B',
   navBackground: '#022417',
   folderBackground: '#075033',
   folderTextColor: '#FFFFFF',
@@ -7665,7 +7670,7 @@ async function deleteGlobalItem(id) {
   function canonicalFolderName(folder) {
     const value = getFolderNameValue(folder);
     const normalized = value.normalize('NFC').replace(/[\u0640\u064B-\u065F\u0670]/g, '').replace(/\s+/g, ' ').trim();
-    if (['تزکیه نفس', 'تزکیة النفس'].includes(normalized)) return 'تزکیه نفس';
+    if (['تزکیه نفس', 'تزکیة النفس', 'تزکیة النفوس', 'تزکیه نفوس'].includes(normalized)) return 'تزکیه نفس';
     return normalized;
   }
 
@@ -8411,8 +8416,8 @@ async function deleteGlobalItem(id) {
     }[folderName] || []) : [];
     if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
       const sectionKey = canonicalSection(selectedSection);
-      const direct = folderItemCountIndex.get(`${sectionKey}\u0000${parentName}\u0000${folderName}`) || 0;
-      const unassigned = parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${folderName}`) || 0) : 0;
+      const direct = folderItemCountIndex.get(`${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`) || 0;
+      const unassigned = parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${canonicalFolderName(folderName)}`) || 0) : 0;
       return direct + unassigned;
     }
     const configuredNames = selectedSectionFolderNames;
@@ -8420,13 +8425,14 @@ async function deleteGlobalItem(id) {
     return sectionRows.filter(item => {
       if (!item || item.isGeneralMaterial) return false;
       const itemFolder = getFolderNameValue(item.folder);
+      const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(folderName);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-      const directRootMatch = !childNames.length && itemFolder === folderName && (!itemParent || itemParent === parentName || itemParent === folderName);
+      const directRootMatch = !childNames.length && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName) || canonicalFolderName(itemParent) === canonicalFolderName(folderName));
       const rootWithChildrenMatch = childNames.length > 0 && (
-        (itemFolder === folderName && (!itemParent || itemParent === folderName)) ||
+        (sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(folderName))) ||
         (childNames.includes(itemFolder) && (!itemParent || itemParent === folderName))
       );
-      const childMatch = !childNames.length && !!parentName && itemFolder === folderName && (!itemParent || itemParent === parentName);
+      const childMatch = !childNames.length && !!parentName && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName));
       const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
       const unassignedLegacyMatch = folderName === 'نور پخواني مواد' && (!itemFolder || (!configuredNames.has(itemFolder) && itemFolder !== folderName)) && (parentName ? itemParent === parentName : !itemParent);
       return directRootMatch || rootWithChildrenMatch || childMatch || legacyMatch || unassignedLegacyMatch ||
@@ -9154,6 +9160,7 @@ async function deleteGlobalItem(id) {
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
       const itemFolder = getFolderNameValue(item.folder);
+      const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(folderName);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
       const directMatch = (acceptedFolderNames.includes(itemFolder) || canonicalFolderName(itemFolder) === canonicalFolderName(selectedName)) &&
@@ -9188,11 +9195,11 @@ async function deleteGlobalItem(id) {
       const folderName = getFolderNameValue(item.folder);
       if (!folderName) continue;
       const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-      const key = `${sectionKey}\u0000${parentName}\u0000${folderName}`;
+      const key = `${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`;
       index.set(key, (index.get(key) || 0) + 1);
       // زاړه درسونه چې والد نه لري، د پخواني سازګارۍ لپاره د خالي والد تر څنګ د فولډر په والد نوم هم شمېرل کېږي.
       if (!parentName) {
-        const rootKey = `${sectionKey}\u0000${folderName}\u0000${folderName}`;
+        const rootKey = `${sectionKey}\u0000${canonicalFolderName(folderName)}\u0000${canonicalFolderName(folderName)}`;
         index.set(rootKey, (index.get(rootKey) || 0) + 1);
       }
     }
@@ -9709,29 +9716,37 @@ async function deleteGlobalItem(id) {
 
                 <View style={styles.homePrayerDivider} />
                 <View style={styles.homePrayerList}>
-                  {PRAYERS.map(prayer => (
-                    <TouchableOpacity
-                      key={prayer.key}
-                      style={[
-                        styles.homePrayerItem,
-                        {
-                          backgroundColor: homeDesign.prayerTiles?.[prayer.key]?.background || '#0A4A2D',
-                          borderColor: homeDesign.prayerTiles?.[prayer.key]?.border || COLORS.gold,
-                          borderWidth: 1,
-                          borderRadius: 10,
-                          marginHorizontal: 2,
-                          paddingVertical: 7
-                        }
-                      ]}
-                      onPress={() => setScreen('prayer')}
-                      activeOpacity={0.75}
-                    >
-                      <Text style={[styles.homePrayerName, { color: homeDesign.prayerTiles?.[prayer.key]?.textColor || '#FFFFFF', fontFamily: homeDesign.prayerTiles?.[prayer.key]?.fontFamily || homeDesign.fontFamily || 'System' }]}>{prayer.icon} {homeDesign.prayerLabels?.[prayer.key] || t(prayer.title)}</Text>
-                      <Text style={[styles.homePrayerTime, { color: homeDesign.prayerTiles?.[prayer.key]?.textColor || '#FFFFFF', fontFamily: homeDesign.prayerTiles?.[prayer.key]?.fontFamily || homeDesign.fontFamily || 'System' }]}>
-                        {prayerTimes ? formatTime(prayerTimes[prayer.key]) : '--:--'}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
+                  {PRAYERS.map(prayer => {
+                    const nowMinutes = new Date().getHours() * 60 + new Date().getMinutes();
+                    const getMinutes = key => {
+                      const raw = prayerTimes?.[key];
+                      if (!raw) return null;
+                      const date = raw instanceof Date ? raw : new Date(raw);
+                      return date.getHours() * 60 + date.getMinutes();
+                    };
+                    const sorted = PRAYERS.map(p => ({ key: p.key, minutes: getMinutes(p.key) })).filter(p => p.minutes !== null).sort((a,b) => a.minutes-b.minutes);
+                    const activeKey = sorted.filter(p => p.minutes <= nowMinutes).slice(-1)[0]?.key || sorted[sorted.length-1]?.key;
+                    const active = activeKey === prayer.key;
+                    const tile = homeDesign.prayerTiles?.[prayer.key] || {};
+                    const textColor = active ? (homeDesign.activePrayerTextColor || '#123B2B') : (tile.textColor || homeDesign.prayerGlobalTextColor || '#FFFFFF');
+                    return (
+                      <TouchableOpacity
+                        key={prayer.key}
+                        style={[styles.homePrayerItem, {
+                          backgroundColor: active ? (homeDesign.activePrayerBackground || '#D4AF37') : (tile.background || homeDesign.prayerGlobalBackground || '#0A4A2D'),
+                          borderColor: tile.border || COLORS.gold,
+                          borderWidth: 1, borderRadius: 10, marginHorizontal: 2, paddingVertical: 7
+                        }]}
+                        onPress={() => setScreen('prayer')}
+                        activeOpacity={0.75}
+                      >
+                        <Text style={[styles.homePrayerName, { color: textColor, fontFamily: tile.fontFamily || homeDesign.prayerGlobalFontFamily || 'System' }]}>{homeDesign.prayerLabels?.[prayer.key] || t(prayer.title)}</Text>
+                        <Text style={[styles.homePrayerTime, { color: textColor, fontFamily: tile.fontFamily || homeDesign.prayerGlobalFontFamily || 'System' }]}>
+                          {prayerTimes ? formatTime(prayerTimes[prayer.key]) : '--:--'}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
                 </View>
               </View>
 
@@ -12914,9 +12929,20 @@ async function deleteGlobalItem(id) {
               <Field textColor={settings.textColor} label="لاندې فرعي عنوان" value={homeDesign.scholarsSubtitle || 'د علماوو او مشایخو علمي درسونه'} onChangeText={value => updateHomeDesign({ scholarsSubtitle: value })} placeholder="فرعي عنوان" />
               <Field textColor={settings.textColor} label="د اپلېکېشن اصلي سرلیک" value={homeDesign.appTitle || 'میراث اسلام'} onChangeText={value => updateHomeDesign({ appTitle: value })} placeholder="میراث اسلام" />
               <Field textColor={settings.textColor} label="د اصلي سرلیک لاندې لیکنه" value={homeDesign.appSubtitle || 'د قرآن او سنت د علمونو مرکز'} onChangeText={value => updateHomeDesign({ appSubtitle: value })} placeholder="د قرآن او سنت د علمونو مرکز" />
+              <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>د لمانځه د ټولو کارتونو ګډ ډیزاین</Text>
+              <Field textColor={settings.textColor} label="د ټولو وختونو ګډ شالید (HEX)" value={homeDesign.prayerGlobalBackground || "#0A4A2D"} onChangeText={value => updateHomeDesign({ prayerGlobalBackground: value })} placeholder="#0A4A2D" />
+              <Field textColor={settings.textColor} label="د ټولو وختونو د متن رنګ (HEX)" value={homeDesign.prayerGlobalTextColor || '#FFFFFF'} onChangeText={value => updateHomeDesign({ prayerGlobalTextColor: value })} placeholder="#FFFFFF" />
+              <Field textColor={settings.textColor} label="د ټولو وختونو ګډ فونټ" value={homeDesign.prayerGlobalFontFamily || 'System'} onChangeText={value => updateHomeDesign({ prayerGlobalFontFamily: value })} placeholder="System" />
+              <Field textColor={settings.textColor} label="د روان وخت د کارت شالید (HEX)" value={homeDesign.activePrayerBackground || '#D4AF37'} onChangeText={value => updateHomeDesign({ activePrayerBackground: value })} placeholder="#D4AF37" />
+              <Field textColor={settings.textColor} label="د روان وخت د لیک رنګ (HEX)" value={homeDesign.activePrayerTextColor || '#123B2B'} onChangeText={value => updateHomeDesign({ activePrayerTextColor: value })} placeholder="#123B2B" />
               <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>د لمانځه د کارت نومونه</Text>
               <Field textColor={settings.textColor} label="د لمانځه د کارت سرلیک" value={homeDesign.prayerTitle || 'اوقات الصلاة'} onChangeText={value => updateHomeDesign({ prayerTitle: value })} placeholder="اوقات الصلاة" />
               {PRAYERS.map(prayer => <Field key={prayer.key} textColor={settings.textColor} label={`${prayer.title} – نوی نوم`} value={homeDesign.prayerLabels?.[prayer.key] || prayer.title} onChangeText={value => updateHomeDesign({ prayerLabels: { ...(homeDesign.prayerLabels || {}), [prayer.key]: value } })} placeholder={prayer.title} />)}
+              {PRAYERS.map(prayer => <View key={`prayer-style-${prayer.key}`}>
+                <Field textColor={settings.textColor} label={`${prayer.title} – د کارت شالید (HEX)`} value={homeDesign.prayerTiles?.[prayer.key]?.background || ''} onChangeText={value => updateHomeDesign({ prayerTiles: { ...(homeDesign.prayerTiles || {}), [prayer.key]: { ...(homeDesign.prayerTiles?.[prayer.key] || {}), background: value } } })} placeholder="د ګډ رنګ کارول" />
+                <Field textColor={settings.textColor} label={`${prayer.title} – د لیک رنګ (HEX)`} value={homeDesign.prayerTiles?.[prayer.key]?.textColor || ''} onChangeText={value => updateHomeDesign({ prayerTiles: { ...(homeDesign.prayerTiles || {}), [prayer.key]: { ...(homeDesign.prayerTiles?.[prayer.key] || {}), textColor: value } } })} placeholder="د ګډ رنګ کارول" />
+                <Field textColor={settings.textColor} label={`${prayer.title} – فونټ`} value={homeDesign.prayerTiles?.[prayer.key]?.fontFamily || ''} onChangeText={value => updateHomeDesign({ prayerTiles: { ...(homeDesign.prayerTiles || {}), [prayer.key]: { ...(homeDesign.prayerTiles?.[prayer.key] || {}), fontFamily: value } } })} placeholder="د ګډ فونټ کارول" />
+              </View>)}
               <Field textColor={settings.textColor} label="د اشراق نوم" value={homeDesign.ishraqLabel || 'اشراق (تقريبي)'} onChangeText={value => updateHomeDesign({ ishraqLabel: value })} placeholder="اشراق (تقريبي)" />
               <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 12 }]}>د لاندې مینو نومونه او نښې</Text>
               {[{key:'library',label:'کتابتون',icon:'library-outline'},{key:'adhkar',label:'اذکار',icon:'moon-outline'},{key:'notes',label:'نوټونه',icon:'document-text-outline'},{key:'settings',label:'تنظیمات',icon:'settings-outline'},{key:'home',label:'کور',icon:'home'}].map(item => <View key={item.key}><Field textColor={settings.textColor} label={`${item.label} – نوی نوم`} value={homeDesign.bottomNavLabels?.[item.key] || item.label} onChangeText={value => updateHomeDesign({ bottomNavLabels: { ...(homeDesign.bottomNavLabels || {}), [item.key]: value } })} placeholder={item.label} /><Field textColor={settings.textColor} label="د نښې نوم (Ionicons)" value={homeDesign.bottomNavIcons?.[item.key] || item.icon} onChangeText={value => updateHomeDesign({ bottomNavIcons: { ...(homeDesign.bottomNavIcons || {}), [item.key]: value } })} placeholder={item.icon} /></View>)}
