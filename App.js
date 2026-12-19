@@ -51,6 +51,9 @@ import {
 // Cloudflare R2 Worker: د رسنیو فایلونه له دې لارې اپلوډ او پاکېږي.
 const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
+// د ټولو برخو د درسونو اپلوډونه په یوه مرکزي نوبتي لړۍ کې ساتل کېږي.
+let lessonUploadQueueChain = Promise.resolve();
+
 // د عمومي فونټ انتخاب په ټول اپلیکیشن کې پر متنونو او د لیکلو په ساحو تطبیقېږي.
 const AppFontContext = React.createContext('System');
 function Text(props) {
@@ -456,6 +459,15 @@ const DEFAULT_HOME_DESIGN = {
   pageBackground: '#E8EEE8',
   headerBackground: '#064027',
   prayerBackground: '#08452C',
+  prayerTiles: {
+    fajr: { background: '#123F35', textColor: '#FFFFFF' },
+    sunrise: { background: '#5A4822', textColor: '#FFFFFF' },
+    dhuhr: { background: '#164B68', textColor: '#FFFFFF' },
+    asr: { background: '#59402D', textColor: '#FFFFFF' },
+    maghrib: { background: '#56334A', textColor: '#FFFFFF' },
+    isha: { background: '#252F59', textColor: '#FFFFFF' }
+  },
+  hideEmptyFoldersForPublic: false,
   navBackground: '#022417',
   folderBackground: '#075033',
   folderTextColor: '#FFFFFF',
@@ -1572,6 +1584,44 @@ export default function App() {
   }
 
   async function uploadLessonMedia(item) {
+    // د هر درس ټول اړوند فایلونه یو واحد job دی؛ jobونه په ترتیب اجرا کېږي.
+    // دا د اپ دننه ټکر ختموي، خو د Android د پروسې له وژل کېدو وروسته د دوام بدیل نه دی.
+    const queueId = `${String(item?.id || 'lesson')}_${Date.now()}`;
+    try {
+      const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+      const queue = raw ? JSON.parse(raw) : [];
+      queue.push({ id: queueId, itemId: String(item?.id || ''), section: item?.section || selectedSection, folder: item?.folder || selectedFolder, status: 'queued', createdAt: Date.now() });
+      await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-100)));
+    } catch (e) {}
+    const run = async () => {
+      try {
+        const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+        const queue = raw ? JSON.parse(raw) : [];
+        await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'uploading' } : job)));
+      } catch (e) {}
+      try {
+        const result = await uploadLessonMediaNow(item);
+        try {
+          const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+          const queue = raw ? JSON.parse(raw) : [];
+          await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));
+        } catch (e) {}
+        return result;
+      } catch (error) {
+        try {
+          const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+          const queue = raw ? JSON.parse(raw) : [];
+          await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'failed', error: String(error?.message || error) } : job)));
+        } catch (e) {}
+        throw error;
+      }
+    };
+    const task = lessonUploadQueueChain.then(run, run);
+    lessonUploadQueueChain = task.catch(() => null);
+    return task;
+  }
+
+  async function uploadLessonMediaNow(item) {
     const itemId = String(item.id);
     const section = item.section || selectedSection;
     const folder = item.folder || selectedFolder;
@@ -7610,6 +7660,15 @@ async function deleteGlobalItem(id) {
     return LEGACY_SECTION_MAP[section] || section;
   }
 
+  // د تزکیه نفس د فولډر د پخواني او نوي املا دواړو نومونو لپاره ثابت نوم.
+  // د ښودلو نوم نه بدلوي؛ یوازې د زړو درسونو د موندلو پر مهال نومونه سره برابروي.
+  function canonicalFolderName(folder) {
+    const value = getFolderNameValue(folder);
+    const normalized = value.normalize('NFC').replace(/[\u0640\u064B-\u065F\u0670]/g, '').replace(/\s+/g, ' ').trim();
+    if (['تزکیه نفس', 'تزکیة النفس'].includes(normalized)) return 'تزکیه نفس';
+    return normalized;
+  }
+
   function getFolderNameValue(value, depth = 0) {
     if (typeof value === 'string' || typeof value === 'number') return String(value).trim();
     if (!value || typeof value !== 'object' || Array.isArray(value) || depth > 3) return '';
@@ -9074,7 +9133,7 @@ async function deleteGlobalItem(id) {
     const selectedParent = getFolderNameValue(selectedFolderParent);
     const acceptedFolderNames = selectedName === 'نور پخواني مواد'
       ? [selectedName, ...LEGACY_COMMON_FOLDERS]
-      : [selectedName];
+      : (canonicalFolderName(selectedName) === 'تزکیه نفس' ? [selectedName, 'تزکیه نفس', 'تزکیة النفس'] : [selectedName]);
     const configuredRows = getSectionFolders(selectedSection);
     const quranExtraNames = selectedSection === 'قرآن کریم او علوم القرآن'
       ? (folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean)
@@ -9097,8 +9156,8 @@ async function deleteGlobalItem(id) {
       const itemFolder = getFolderNameValue(item.folder);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
-      const directMatch = acceptedFolderNames.includes(itemFolder) &&
-        (selectedParent ? (itemParent === selectedParent || (!itemParent && matchingParents.length === 1 && matchingParents[0] === selectedParent)) : (!itemParent || itemParent === selectedName));
+      const directMatch = (acceptedFolderNames.includes(itemFolder) || canonicalFolderName(itemFolder) === canonicalFolderName(selectedName)) &&
+        (selectedParent ? (canonicalFolderName(itemParent) === canonicalFolderName(selectedParent) || (!itemParent && matchingParents.length === 1 && matchingParents[0] === selectedParent)) : (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(selectedName)));
       const quranMatch = (
         (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
         (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType))
@@ -9653,12 +9712,22 @@ async function deleteGlobalItem(id) {
                   {PRAYERS.map(prayer => (
                     <TouchableOpacity
                       key={prayer.key}
-                      style={styles.homePrayerItem}
+                      style={[
+                        styles.homePrayerItem,
+                        {
+                          backgroundColor: homeDesign.prayerTiles?.[prayer.key]?.background || '#0A4A2D',
+                          borderColor: homeDesign.prayerTiles?.[prayer.key]?.border || COLORS.gold,
+                          borderWidth: 1,
+                          borderRadius: 10,
+                          marginHorizontal: 2,
+                          paddingVertical: 7
+                        }
+                      ]}
                       onPress={() => setScreen('prayer')}
                       activeOpacity={0.75}
                     >
-                      <Text style={styles.homePrayerName}>{homeDesign.prayerLabels?.[prayer.key] || t(prayer.title)}</Text>
-                      <Text style={styles.homePrayerTime}>
+                      <Text style={[styles.homePrayerName, { color: homeDesign.prayerTiles?.[prayer.key]?.textColor || '#FFFFFF', fontFamily: homeDesign.prayerTiles?.[prayer.key]?.fontFamily || homeDesign.fontFamily || 'System' }]}>{prayer.icon} {homeDesign.prayerLabels?.[prayer.key] || t(prayer.title)}</Text>
+                      <Text style={[styles.homePrayerTime, { color: homeDesign.prayerTiles?.[prayer.key]?.textColor || '#FFFFFF', fontFamily: homeDesign.prayerTiles?.[prayer.key]?.fontFamily || homeDesign.fontFamily || 'System' }]}>
                         {prayerTimes ? formatTime(prayerTimes[prayer.key]) : '--:--'}
                       </Text>
                     </TouchableOpacity>
@@ -10264,7 +10333,11 @@ async function deleteGlobalItem(id) {
               <Text style={styles.smallMuted}>د فولډرونو نوم، ترتیب او جوړښت یوازې د اړوندې اجازې لرونکي مدیران بدلولای شي.</Text>
             </View>}
 
-            {getOrderedSectionFolders(selectedSection).map((folder, index) => {
+            {getOrderedSectionFolders(selectedSection).filter(folder => {
+              const isPrivileged = ['superadmin', 'admin'].includes(String(cloudflareRole || '').toLowerCase()) || hasPermission('manageFolders');
+              if (isPrivileged || !homeDesign.hideEmptyFoldersForPublic) return true;
+              return getFolderItemCount(folder) > 0;
+            }).map((folder, index) => {
               const count = getFolderItemCount(folder);
               const hasChildren = Array.isArray(folder.children) && folder.children.length > 0;
               return (
@@ -12821,6 +12894,20 @@ async function deleteGlobalItem(id) {
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={t("د کورپاڼې ډیزاین")} subtitle={t("ټول رنګونه او فولډرونه په خپل اختیار برابر کړئ")} onBack={() => setScreen('settings')} />
 
+            {String(cloudflareRole || '').toLowerCase() === 'superadmin' && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د عامو کاروونکو لپاره د تشو فولډرونو تنظیم</Text>
+              <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
+                <Text style={{ color: settings.textColor, flex: 1, textAlign: 'right', fontWeight: 'bold' }}>تش فولډرونه پټ کړئ</Text>
+                <Switch
+                  value={!!homeDesign.hideEmptyFoldersForPublic}
+                  onValueChange={value => updateHomeDesign({ hideEmptyFoldersForPublic: value })}
+                  trackColor={{ false: '#777777', true: '#247A4A' }}
+                  thumbColor={homeDesign.hideEmptyFoldersForPublic ? COLORS.gold : '#EEEEEE'}
+                />
+              </View>
+              <Text style={styles.smallMuted}>دا تنظیم یوازې عامو کاروونکو ته تطبیقېږي؛ مدیران به ټول فولډرونه ویني.</Text>
+            </View>}
+
             <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>دروس المشایخ – د نومونو تنظیم</Text>
               <Field textColor={settings.textColor} label="د فولډر نوم" value={homeDesign.scholarsTitle || 'دروس المشایخ'} onChangeText={value => updateHomeDesign({ scholarsTitle: value })} placeholder="د فولډر نوم" />
@@ -12905,6 +12992,33 @@ async function deleteGlobalItem(id) {
                   <TouchableOpacity key={color} onPress={() => updateHomeDesign({ prayerBackground: color })} style={[styles.designColorButton, { backgroundColor: color, borderColor: homeDesign.prayerBackground === color ? COLORS.gold : COLORS.border }]} />
                 ))}
               </View>
+              <Text style={styles.designLabel}>د هر لمانځه جلا کارت او لیکلو رنګ (ستر اډمین)</Text>
+              {PRAYERS.map(prayer => (
+                <View key={`prayer-design-${prayer.key}`} style={{ marginBottom: 8 }}>
+                  <Text style={styles.designLabel}>{prayer.title} — د کارت شالید</Text>
+                  <View style={styles.designColorGrid}>
+                    {HOME_COLOR_OPTIONS.slice(0, 12).map(color => (
+                      <TouchableOpacity key={color} onPress={() => updateHomeDesign({
+                        prayerTiles: {
+                          ...(homeDesign.prayerTiles || {}),
+                          [prayer.key]: { ...(homeDesign.prayerTiles?.[prayer.key] || {}), background: color }
+                        }
+                      })} style={[styles.designColorButton, { backgroundColor: color, borderColor: homeDesign.prayerTiles?.[prayer.key]?.background === color ? COLORS.gold : COLORS.border }]} />
+                    ))}
+                  </View>
+                  <Text style={styles.designLabel}>{prayer.title} — د لیکلو رنګ</Text>
+                  <View style={styles.designColorGrid}>
+                    {HOME_COLOR_OPTIONS.slice(0, 12).map(color => (
+                      <TouchableOpacity key={color} onPress={() => updateHomeDesign({
+                        prayerTiles: {
+                          ...(homeDesign.prayerTiles || {}),
+                          [prayer.key]: { ...(homeDesign.prayerTiles?.[prayer.key] || {}), textColor: color }
+                        }
+                      })} style={[styles.designColorButton, { backgroundColor: color, borderColor: homeDesign.prayerTiles?.[prayer.key]?.textColor === color ? COLORS.gold : COLORS.border }]} />
+                    ))}
+                  </View>
+                </View>
+              ))}
               <Text style={styles.designLabel}>{t("د لاندې مینو شالید")}</Text>
               <View style={styles.designColorGrid}>
                 {HOME_COLOR_OPTIONS.slice(0, 12).map(color => (
