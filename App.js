@@ -809,6 +809,11 @@ export default function App() {
   const [audioScheduleTime, setAudioScheduleTime] = useState('');
   const [audioScheduleLabel, setAudioScheduleLabel] = useState('');
   const [audioScheduleNotice, setAudioScheduleNotice] = useState('');
+  const [audioPickerVisible, setAudioPickerVisible] = useState(false);
+  const [audioPickerTab, setAudioPickerTab] = useState('date');
+  const [audioPickerMonth, setAudioPickerMonth] = useState(new Date());
+  const [audioPickerHour, setAudioPickerHour] = useState(18);
+  const [audioPickerMinute, setAudioPickerMinute] = useState(30);
   const audioScheduleTimerRef = useRef(null);
   const audioLoopRef = useRef({ startMillis: null, endMillis: null, enabled: false });
   const audioLoopSeekingRef = useRef(false);
@@ -7992,6 +7997,31 @@ async function deleteGlobalItem(id) {
   }
 
 
+  const [audioPickerSelectedDay, setAudioPickerSelectedDay] = useState(new Date().getDate());
+  function openAudioSchedulePicker() {
+    const now = new Date();
+    const suggested = new Date(now.getTime() + 60 * 60 * 1000);
+    const selectedDate = audioScheduleDate ? new Date(`${audioScheduleDate}T12:00:00`) : suggested;
+    const validDate = Number.isNaN(selectedDate.getTime()) ? suggested : selectedDate;
+    const [savedHour, savedMinute] = String(audioScheduleTime || '').split(':').map(Number);
+    setAudioPickerMonth(new Date(validDate.getFullYear(), validDate.getMonth(), 1));
+    setAudioPickerSelectedDay(validDate.getDate());
+    setAudioPickerHour(Number.isFinite(savedHour) ? savedHour : suggested.getHours());
+    setAudioPickerMinute(Number.isFinite(savedMinute) ? savedMinute : suggested.getMinutes());
+    setAudioPickerTab('date');
+    setAudioPickerVisible(true);
+  }
+
+  function confirmAudioScheduleDate() {
+    const year = audioPickerMonth.getFullYear();
+    const month = audioPickerMonth.getMonth();
+    const chosenDay = audioPickerSelectedDay || new Date().getDate();
+    const date = new Date(year, month, chosenDay);
+    const formatted = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+    setAudioScheduleDate(formatted);
+    setAudioPickerTab('time');
+  }
+
   async function scheduleCurrentAudioStart() {
     const item = audioItemRef.current || selectedItem;
     if (!item) { Alert.alert('مهالویش', 'لومړی یو بیان پرانیزئ.'); return; }
@@ -9633,14 +9663,6 @@ async function deleteGlobalItem(id) {
                       </Text>
                     </TouchableOpacity>
                   ))}
-                </View>
-                <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, marginTop: 2 }}>
-                  <Text style={[styles.homePrayerRefreshText, { fontSize: 10, flex: 1 }]} numberOfLines={1}>
-                    🌤️ اشراق: {prayerTimes?.sunrise ? formatTime(new Date(prayerTimes.sunrise.getTime() + 15 * 60000)) : '--:--'}
-                  </Text>
-                  <TouchableOpacity onPress={refreshPrayerTimes} style={[styles.homePrayerRefresh, { paddingVertical: 2, marginTop: 0 }]} activeOpacity={0.8}>
-                    {locationLoading ? <ActivityIndicator color={COLORS.gold} /> : <Text style={[styles.homePrayerRefreshText, { fontSize: 10 }]} numberOfLines={1}>{settings.city || t('خپل موقعیت وټاکئ')} · ⟳ {t('وختونه تازه کړئ')}</Text>}
-                  </TouchableOpacity>
                 </View>
               </View>
 
@@ -11565,13 +11587,64 @@ async function deleteGlobalItem(id) {
               <View style={{ marginTop: 12, padding: 10, borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, backgroundColor: 'rgba(0,0,0,0.10)' }}>
                 <Text style={[styles.audioFeatureButtonText, { textAlign: 'right', marginBottom: 7 }]}>◷ د بیان د پیل نېټه او وخت وټاکئ</Text>
                 <View style={{ flexDirection: 'row-reverse', gap: 7 }}>
-                  <NativeTextInput value={audioScheduleDate} onChangeText={setAudioScheduleDate} placeholder="نېټه: 2026-12-25" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { flex: 1, minHeight: 40, textAlign: 'center', fontSize: 12 }]} />
-                  <NativeTextInput value={audioScheduleTime} onChangeText={setAudioScheduleTime} placeholder="وخت: 18:30" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { flex: 0.75, minHeight: 40, textAlign: 'center', fontSize: 12 }]} />
+                  <TouchableOpacity onPress={openAudioSchedulePicker} style={[styles.bookmarkInput, { flex: 1, minHeight: 43, justifyContent: 'center', alignItems: 'center' }]}>
+                    <Text style={{ color: audioScheduleDate ? COLORS.white : COLORS.muted, fontSize: 12 }}>▦ {audioScheduleDate || 'نېټه وټاکئ'}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => { openAudioSchedulePicker(); setAudioPickerTab('time'); }} style={[styles.bookmarkInput, { flex: 0.75, minHeight: 43, justifyContent: 'center', alignItems: 'center' }]}>
+                    <Text style={{ color: audioScheduleTime ? COLORS.white : COLORS.muted, fontSize: 12 }}>◷ {audioScheduleTime || 'وخت وټاکئ'}</Text>
+                  </TouchableOpacity>
                 </View>
                 <NativeTextInput value={audioScheduleLabel} onChangeText={setAudioScheduleLabel} placeholder="د مهالویش نوم (اختیاري)" placeholderTextColor={COLORS.muted} style={[styles.bookmarkInput, { minHeight: 38, marginTop: 6, textAlign: 'right', fontSize: 12 }]} />
                 <GoldButton title="◷ د بیان وخت ثبت کړه" secondary onPress={scheduleCurrentAudioStart} />
                 {!!audioScheduleNotice && <Text style={[styles.smallMuted, { textAlign: 'right', marginTop: 5 }]}>{audioScheduleNotice}</Text>}
               </View>
+              <Modal visible={audioPickerVisible} transparent animationType="fade" onRequestClose={() => setAudioPickerVisible(false)}>
+                <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.72)', justifyContent: 'center', padding: 18 }}>
+                  <View style={{ backgroundColor: COLORS.background2, borderColor: COLORS.gold, borderWidth: 1, borderRadius: 18, padding: 15 }}>
+                    <Text style={{ color: COLORS.gold, fontSize: 17, fontWeight: 'bold', textAlign: 'center', marginBottom: 12 }}>د بیان د پیل نېټه او وخت</Text>
+                    <View style={{ flexDirection: 'row-reverse', gap: 8, marginBottom: 12 }}>
+                      <TouchableOpacity onPress={() => setAudioPickerTab('date')} style={{ flex: 1, padding: 10, borderRadius: 9, backgroundColor: audioPickerTab === 'date' ? COLORS.green : COLORS.card, alignItems: 'center' }}><Text style={{ color: COLORS.white }}>نېټه</Text></TouchableOpacity>
+                      <TouchableOpacity onPress={() => setAudioPickerTab('time')} style={{ flex: 1, padding: 10, borderRadius: 9, backgroundColor: audioPickerTab === 'time' ? COLORS.green : COLORS.card, alignItems: 'center' }}><Text style={{ color: COLORS.white }}>وخت</Text></TouchableOpacity>
+                    </View>
+                    {audioPickerTab === 'date' ? (
+                      <View>
+                        <View style={{ flexDirection: 'row-reverse', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                          <TouchableOpacity onPress={() => setAudioPickerMonth(new Date(audioPickerMonth.getFullYear(), audioPickerMonth.getMonth()+1, 1))} style={{ padding: 8 }}><Text style={{ color: COLORS.gold, fontSize: 18 }}>‹</Text></TouchableOpacity>
+                          <Text style={{ color: COLORS.white, fontWeight: 'bold' }}>{audioPickerMonth.toLocaleDateString('ps-AF', { year: 'numeric', month: 'long' })}</Text>
+                          <TouchableOpacity onPress={() => setAudioPickerMonth(new Date(audioPickerMonth.getFullYear(), audioPickerMonth.getMonth()-1, 1))} style={{ padding: 8 }}><Text style={{ color: COLORS.gold, fontSize: 18 }}>›</Text></TouchableOpacity>
+                        </View>
+                        <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap' }}>
+                          {['ش','ی','د','س','چ','پ','ج'].map((day, i) => <View key={`wd-${i}`} style={{ width: '14.28%', alignItems: 'center', paddingVertical: 6 }}><Text style={{ color: COLORS.gold, fontSize: 11 }}>{day}</Text></View>)}
+                          {Array.from({ length: new Date(audioPickerMonth.getFullYear(), audioPickerMonth.getMonth(), 1).getDay() }, (_, i) => <View key={`blank-${i}`} style={{ width: '14.28%', height: 38 }} />)}
+                          {Array.from({ length: new Date(audioPickerMonth.getFullYear(), audioPickerMonth.getMonth()+1, 0).getDate() }, (_, i) => i+1).map(day => <TouchableOpacity key={day} onPress={() => setAudioPickerSelectedDay(day)} style={{ width: '14.28%', height: 38, alignItems: 'center', justifyContent: 'center' }}><View style={{ width: 32, height: 32, borderRadius: 16, backgroundColor: audioPickerSelectedDay === day ? COLORS.gold : 'transparent', alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: audioPickerSelectedDay === day ? COLORS.black : COLORS.white, fontWeight: audioPickerSelectedDay === day ? 'bold' : 'normal' }}>{day}</Text></View></TouchableOpacity>)}
+                        </View>
+                        <TouchableOpacity onPress={confirmAudioScheduleDate} style={{ marginTop: 12, backgroundColor: COLORS.gold, padding: 12, borderRadius: 10, alignItems: 'center' }}><Text style={{ color: COLORS.black, fontWeight: 'bold' }}>دا نېټه وټاکه</Text></TouchableOpacity>
+                      </View>
+                    ) : (
+                      <View style={{ alignItems: 'center', paddingVertical: 16 }}>
+                        <Text style={{ color: COLORS.muted, marginBottom: 12 }}>ساعت او دقیقې وټاکئ</Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 22 }}>
+                          <View style={{ alignItems: 'center', gap: 10 }}>
+                            <TouchableOpacity onPress={() => setAudioPickerHour(v => (v+1)%24)}><Text style={{ color: COLORS.gold, fontSize: 28 }}>＋</Text></TouchableOpacity>
+                            <Text style={{ color: COLORS.white, fontSize: 36, fontWeight: 'bold' }}>{String(audioPickerHour).padStart(2,'0')}</Text>
+                            <TouchableOpacity onPress={() => setAudioPickerHour(v => (v+23)%24)}><Text style={{ color: COLORS.gold, fontSize: 28 }}>－</Text></TouchableOpacity>
+                            <Text style={{ color: COLORS.muted, fontSize: 11 }}>ساعت</Text>
+                          </View>
+                          <Text style={{ color: COLORS.gold, fontSize: 30 }}>:</Text>
+                          <View style={{ alignItems: 'center', gap: 10 }}>
+                            <TouchableOpacity onPress={() => setAudioPickerMinute(v => (v+1)%60)}><Text style={{ color: COLORS.gold, fontSize: 28 }}>＋</Text></TouchableOpacity>
+                            <Text style={{ color: COLORS.white, fontSize: 36, fontWeight: 'bold' }}>{String(audioPickerMinute).padStart(2,'0')}</Text>
+                            <TouchableOpacity onPress={() => setAudioPickerMinute(v => (v+59)%60)}><Text style={{ color: COLORS.gold, fontSize: 28 }}>－</Text></TouchableOpacity>
+                            <Text style={{ color: COLORS.muted, fontSize: 11 }}>دقیقې</Text>
+                          </View>
+                        </View>
+                        <TouchableOpacity onPress={() => { setAudioScheduleTime(`${String(audioPickerHour).padStart(2,'0')}:${String(audioPickerMinute).padStart(2,'0')}`); setAudioPickerVisible(false); }} style={{ marginTop: 16, backgroundColor: COLORS.gold, padding: 12, borderRadius: 10, width: '100%', alignItems: 'center' }}><Text style={{ color: COLORS.black, fontWeight: 'bold' }}>دا وخت وټاکه</Text></TouchableOpacity>
+                      </View>
+                    )}
+                    <TouchableOpacity onPress={() => setAudioPickerVisible(false)} style={{ padding: 10, alignItems: 'center', marginTop: 5 }}><Text style={{ color: COLORS.muted }}>بندول</Text></TouchableOpacity>
+                  </View>
+                </View>
+              </Modal>
               {!!sleepTimerLabel && <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}><Text style={styles.bookmarkPosition}>فعال ټایمر: {sleepTimerLabel}</Text><TouchableOpacity onPress={clearSleepTimer}><Text style={styles.audioFeatureButtonText}>ټایمر لغوه</Text></TouchableOpacity></View>}
             </View>
             {!!audioHistory.length && <View style={[styles.bookmarkCard, { marginTop: 0 }]}><Text style={[styles.cardHeading, { color: settings.headingColor }]}>وروستي اورېدلي درسونه</Text>{audioHistory.slice(0, 3).map(row => <TouchableOpacity key={row.id} onPress={() => { const item = globalItems.find(value => String(value.id) === row.id) || row; startAudio(item, row.lastPositionMillis || 0); }} style={{ paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: COLORS.border }}><Text style={styles.lessonTitle}>{row.title}</Text><Text style={styles.smallMuted}>وروستی ځای: {formatDuration(row.lastPositionMillis || 0)}</Text></TouchableOpacity>)}</View>}
