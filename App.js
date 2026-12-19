@@ -468,6 +468,11 @@ const DEFAULT_HOME_DESIGN = {
     isha: { background: '#252F59', textColor: '#FFFFFF' }
   },
   hideEmptyFoldersForPublic: false,
+  audioPlayerBackground: '#173D2B',
+  audioPlayerTextColor: '#F8F4E8',
+  audioPlayerIconColor: '#D6B56D',
+  audioPlayerBorderColor: '#D6B56D',
+  audioPlayerFontFamily: 'System',
   prayerGlobalBackground: '#0A4A2D',
   prayerGlobalTextColor: '#FFFFFF',
   prayerGlobalFontFamily: 'System',
@@ -2566,6 +2571,17 @@ export default function App() {
 
   function getHomeFolderDesign(key) {
     return { ...homeDesign, ...(homeDesign.perFolder?.[key] || {}) };
+  }
+
+  // د علمي برخو او د مشایخو د فولډرونو لپاره جلا ډیزاین کیلي؛ ټول تنظیمات په homeDesign کې خوندي کېږي.
+  function academicFolderDesignKey(section, folder, scholar = '') {
+    return `academic::${String(section || '').trim()}::${String(scholar || '').trim()}::${String(folder || '').trim()}`;
+  }
+
+  function getAcademicFolderDesign(section, folder, scholar = '') {
+    const sectionWide = homeDesign.perFolder?.[academicFolderDesignKey(section, '__ALL__', scholar)] || {};
+    const exact = homeDesign.perFolder?.[academicFolderDesignKey(section, folder, scholar)] || {};
+    return { ...homeDesign, ...sectionWide, ...exact };
   }
 
   async function updateHomeDesign(patch, folderKey = null) {
@@ -9285,8 +9301,13 @@ async function deleteGlobalItem(id) {
 
   const visibleFolderItems = useMemo(() => getFolderItems(), [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, selectedAcademicType]);
   const visibleSubFolders = useMemo(
-    () => selectedFolderParent ? getOrderedSubFolders(selectedSection, selectedFolderParent) : [],
-    [globalItems, folderAdmin, selectedSection, selectedFolderParent]
+    () => {
+      if (!selectedFolderParent) return [];
+      const rows = getOrderedSubFolders(selectedSection, selectedFolderParent);
+      const privileged = ['superadmin','admin'].includes(String(cloudflareRole || '').toLowerCase()) || hasPermission('manageFolders');
+      return privileged || !homeDesign.hideEmptyFoldersForPublic ? rows : rows.filter(child => getFolderItemCount({ name: child }) > 0);
+    },
+    [globalItems, folderAdmin, selectedSection, selectedFolderParent, cloudflareRole, homeDesign.hideEmptyFoldersForPublic]
   );
   const rootFolderDirectItems = useMemo(() => {
     const rootName = getFolderNameValue(selectedFolderParent);
@@ -10051,7 +10072,7 @@ async function deleteGlobalItem(id) {
               const count = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section)).length;
               // د علمي برخې او د عالم د فولډر لپاره یو ګډ مرکزي ترتیب وکاروه.
               const orderedSection = canonicalSection(section);
-              const folders = getOrderedSectionFolders(orderedSection);
+              const folders = getOrderedSectionFolders(orderedSection).filter(folder => { const isPrivileged = ['superadmin','admin'].includes(String(cloudflareRole||'').toLowerCase()) || hasPermission('manageFolders'); return isPrivileged || !homeDesign.hideEmptyFoldersForPublic || getFolderItemCount(folder) > 0; });
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
                   <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} {t("درسونه")} · {folders.length} {t("اصلي فولډرونه")}</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
@@ -10357,14 +10378,14 @@ async function deleteGlobalItem(id) {
               const hasChildren = Array.isArray(folder.children) && folder.children.length > 0;
               return (
                 <React.Fragment key={folder.name}>
-                <View style={[styles.listCard, { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 6, paddingHorizontal: 10, minHeight: 54 }]}>
+                <View style={[styles.listCard, (() => { const d = getAcademicFolderDesign(selectedSection, folder.name); return { backgroundColor:d.folderBackground, borderColor:d.folderBorderColor, borderWidth:d.folderBorderWidth, borderRadius:d.folderRadius, minHeight:d.folderHeight }; })(), { flexDirection: 'column', alignItems: 'stretch', paddingVertical: 6, paddingHorizontal: 10, minHeight: 54 }]}>
                   <TouchableOpacity style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 3, minHeight: 30 }} onPress={() => {
                     setBulkMoveLessonIds([]);
                     if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
                     else if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
                     else openFolder(folder.name);
                   }}>
-                    <Text style={[styles.listCardTitle, { color: settings.textColor, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
+                    <Text style={[styles.listCardTitle, { color: getAcademicFolderDesign(selectedSection, folder.name).folderTextColor, fontFamily:getAcademicFolderDesign(selectedSection, folder.name).fontFamily, fontSize:getAcademicFolderDesign(selectedSection, folder.name).titleSize, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
                     <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
                   </TouchableOpacity>
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
@@ -10442,7 +10463,7 @@ async function deleteGlobalItem(id) {
             )}
             {visibleSubFolders.map((child, index) => (
               <React.Fragment key={child}>
-              <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground || '#203F30', borderColor: homeDesign.folderBorderColor || COLORS.gold, borderWidth: 1.5, borderRadius: 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }]}>
+              <View style={[styles.listCard, { backgroundColor: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBackground || homeDesign.subFolderBackground || '#203F30', borderColor: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBorderColor || COLORS.gold, borderWidth: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBorderWidth || 1.5, borderRadius: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderRadius || 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }] }>
                 <TouchableOpacity onPress={() => {
                   if ((canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && selectedFolderParent === 'کتب الحدیث درسونه' && [...SIHAH_SITTA, MISHKAT_BOOK].some(row => row.name === child)) || QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
                     setSelectedFolderParent(child);
@@ -10452,7 +10473,7 @@ async function deleteGlobalItem(id) {
                     openFolder(child, selectedFolderParent);
                   }
                 }} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
-                  <Text numberOfLines={1} style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || '#FFF4D0', fontSize: Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
+                  <Text numberOfLines={1} style={[styles.listCardTitle, { color: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderTextColor || homeDesign.subFolderTextColor || '#FFF4D0', fontFamily:getAcademicFolderDesign(selectedSection, child, selectedScholar).fontFamily, fontSize: getAcademicFolderDesign(selectedSection, child, selectedScholar).titleSize || Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
                 </TouchableOpacity>
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
                   <TouchableOpacity onPress={() => {
@@ -11610,37 +11631,37 @@ async function deleteGlobalItem(id) {
         {screen === 'audioPlayer' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader title={t("د بیان اورېدل")} subtitle={audioItemRef.current?.scholar || 'آډیو پلیر'} onBack={goBack} />
-            <View style={styles.audioPlayerCard}>
+            <View style={[styles.audioPlayerCard, { backgroundColor: homeDesign.audioPlayerBackground, borderColor: homeDesign.audioPlayerBorderColor }] }>
               <View style={{ width: 220, height: 220, alignSelf: 'center', borderRadius: 18, marginBottom: 16, overflow: 'hidden', backgroundColor: settings.audioCoverBackground || '#123D2A', borderWidth: 2, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
                 {(audioItemRef.current?.audioCoverUri || settings.audioCoverImageUri) ? <Image source={{ uri: audioItemRef.current?.audioCoverUri || settings.audioCoverImageUri }} style={{ position: 'absolute', width: '100%', height: '100%' }} resizeMode="cover" /> : null}
                 <Text style={{ color: settings.audioCoverTextColor || COLORS.gold, fontSize: 22, fontWeight: 'bold', textAlign: 'center', paddingHorizontal: 12 }}>{settings.audioCoverText || 'میراث اسلام'}</Text>
                 <Text style={{ color: settings.audioCoverTextColor || COLORS.gold, fontSize: 12, textAlign: 'center', paddingHorizontal: 12, marginTop: 9 }}>{settings.audioCoverSubtitle || ''}</Text>
               </View>
-              <Text style={styles.audioPlayerTitle}>{audioItemRef.current?.title || selectedItem?.title || 'بیان'}</Text>
-              <Text style={styles.audioPlayerMeta}>{audioItemRef.current?.scholar || ''}</Text>
+              <Text style={[styles.audioPlayerTitle, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>{audioItemRef.current?.title || selectedItem?.title || 'بیان'}</Text>
+              <Text style={[styles.audioPlayerMeta, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>{audioItemRef.current?.scholar || ''}</Text>
               <TouchableOpacity
                 activeOpacity={1}
                 onLayout={event => setAudioTrackWidth(Math.max(1, event.nativeEvent.layout.width))}
                 onPress={event => seekAudioToFraction(event.nativeEvent.locationX / audioTrackWidth)}
-                style={styles.audioProgressTrack}
+                style={[styles.audioProgressTrack, { backgroundColor: `${homeDesign.audioPlayerIconColor}44`, borderColor: homeDesign.audioPlayerBorderColor }]}
               >
-                <View style={[styles.audioProgressFill, { width: `${audioStatus.durationMillis ? Math.min(100, audioStatus.positionMillis / audioStatus.durationMillis * 100) : 0}%` }]} />
+                <View style={[styles.audioProgressFill, { backgroundColor: homeDesign.audioPlayerIconColor, width: `${audioStatus.durationMillis ? Math.min(100, audioStatus.positionMillis / audioStatus.durationMillis * 100) : 0}%` }]} />
               </TouchableOpacity>
               <View style={styles.audioTimeRow}>
-                <Text style={styles.audioTime}>{formatDuration(audioStatus.positionMillis)}</Text>
-                <Text style={styles.audioTime}>{formatDuration(audioStatus.durationMillis)}</Text>
+                <Text style={[styles.audioTime, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>{formatDuration(audioStatus.positionMillis)}</Text>
+                <Text style={[styles.audioTime, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>{formatDuration(audioStatus.durationMillis)}</Text>
               </View>
               <View style={styles.audioControlsRow}>
-                <TouchableOpacity style={styles.audioSmallControl} onPress={() => playNextAudio(true)}><Text style={styles.audioControlText}>|◀</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioSmallControl} onPress={() => seekAudio(-15000)}><Text style={styles.audioControlText}>↶ 15</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioPlayButton} onPress={toggleAudioPlayback}><Text style={styles.audioPlayText}>{audioStatus.isPlaying ? 'Ⅱ' : '▶'}</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioSmallControl} onPress={() => seekAudio(15000)}><Text style={styles.audioControlText}>15 ↷</Text></TouchableOpacity>
-                <TouchableOpacity style={styles.audioSmallControl} onPress={() => playNextAudio(false)}><Text style={styles.audioControlText}>▶|</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.audioSmallControl, { borderColor: homeDesign.audioPlayerBorderColor }]} onPress={() => playNextAudio(true)}><Text style={[styles.audioControlText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>|◀</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.audioSmallControl, { borderColor: homeDesign.audioPlayerBorderColor }]} onPress={() => seekAudio(-15000)}><Text style={[styles.audioControlText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>↶ 15</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.audioPlayButton, { backgroundColor: homeDesign.audioPlayerIconColor }]} onPress={toggleAudioPlayback}><Text style={[styles.audioPlayText, { color: homeDesign.audioPlayerBackground }]}>{audioStatus.isPlaying ? 'Ⅱ' : '▶'}</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.audioSmallControl, { borderColor: homeDesign.audioPlayerBorderColor }]} onPress={() => seekAudio(15000)}><Text style={[styles.audioControlText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>15 ↷</Text></TouchableOpacity>
+                <TouchableOpacity style={[styles.audioSmallControl, { borderColor: homeDesign.audioPlayerBorderColor }]} onPress={() => playNextAudio(false)}><Text style={[styles.audioControlText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily }]}>▶|</Text></TouchableOpacity>
               </View>
               <View style={styles.audioRateRow}>
                 {[0.75, 1, 1.25, 1.5, 2].map(rate => (
-                  <TouchableOpacity key={rate} style={[styles.audioRateButton, audioStatus.rate === rate && styles.audioRateActive]} onPress={() => changeAudioRate(rate)}>
-                    <Text style={styles.audioRateText}>{rate}x</Text>
+                  <TouchableOpacity key={rate} style={[styles.audioRateButton, { borderColor: homeDesign.audioPlayerBorderColor }, audioStatus.rate === rate && styles.audioRateActive]} onPress={() => changeAudioRate(rate)}>
+                    <Text style={[styles.audioRateText, { color: homeDesign.audioPlayerTextColor }]}>{rate}x</Text>
                   </TouchableOpacity>
                 ))}
               </View>
@@ -11666,14 +11687,14 @@ async function deleteGlobalItem(id) {
                   { icon: '🔗', label: 'د A-B لینک', action: shareAudioRange },
                   { icon: '★', label: 'خوندي نښې', action: () => setScreen('audioMarks') }
                 ].map((feature, index) => (
-                  <TouchableOpacity key={index} onPress={feature.action} style={[styles.audioFeatureChip, { width: '31.5%', minHeight: 54, paddingVertical: 7, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center' }]}>
-                    <Text style={{ color: COLORS.gold, fontSize: 17, marginBottom: 2 }}>{feature.icon}</Text>
-                    <Text style={[styles.audioFeatureButtonText, { textAlign: 'center', fontSize: 10 }]} numberOfLines={2}>{feature.label}</Text>
+                  <TouchableOpacity key={index} onPress={feature.action} style={[styles.audioFeatureChip, { backgroundColor: homeDesign.audioPlayerBackground, borderColor: homeDesign.audioPlayerBorderColor, width: '31.5%', minHeight: 54, paddingVertical: 7, paddingHorizontal: 4, justifyContent: 'center', alignItems: 'center' }]}>
+                    <Text style={{ color: homeDesign.audioPlayerIconColor, fontSize: 17, marginBottom: 2 }}>{feature.icon}</Text>
+                    <Text style={[styles.audioFeatureButtonText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily, textAlign: 'center', fontSize: 10 }]} numberOfLines={2}>{feature.label}</Text>
                   </TouchableOpacity>
                 ))}
               </View>
               <View style={{ marginTop: 12, padding: 10, borderRadius: 11, borderWidth: 1, borderColor: COLORS.border, backgroundColor: 'rgba(0,0,0,0.10)' }}>
-                <Text style={[styles.audioFeatureButtonText, { textAlign: 'right', marginBottom: 7 }]}>◷ د بیان د پیل نېټه او وخت وټاکئ</Text>
+                <Text style={[styles.audioFeatureButtonText, { color: homeDesign.audioPlayerTextColor, fontFamily: homeDesign.audioPlayerFontFamily, textAlign: 'right', marginBottom: 7 }]}>◷ د بیان د پیل نېټه او وخت وټاکئ</Text>
                 <View style={{ flexDirection: 'row-reverse', gap: 7 }}>
                   <TouchableOpacity onPress={openAudioSchedulePicker} style={[styles.bookmarkInput, { flex: 1, minHeight: 43, justifyContent: 'center', alignItems: 'center' }]}>
                     <Text style={{ color: audioScheduleDate ? COLORS.white : COLORS.muted, fontSize: 12 }}>▦ {audioScheduleDate || 'نېټه وټاکئ'}</Text>
@@ -12922,6 +12943,42 @@ async function deleteGlobalItem(id) {
               </View>
               <Text style={styles.smallMuted}>دا تنظیم یوازې عامو کاروونکو ته تطبیقېږي؛ مدیران به ټول فولډرونه ویني.</Text>
             </View>}
+
+            <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د آډیو پلیر د رنګونو او فونټ تنظیم</Text>
+              <Text style={styles.smallMuted}>دا تنظیمات د آډیو پلیر پر شالید، متن، د کنټرول نښو او چوکاټ تطبیقېږي.</Text>
+              {[{key:'audioPlayerBackground',label:'د پلیر شالید'},{key:'audioPlayerTextColor',label:'د پلیر لیکلو رنګ'},{key:'audioPlayerIconColor',label:'د آیکنونو او پرمختګ کرښې رنګ'},{key:'audioPlayerBorderColor',label:'د چوکاټ رنګ'}].map(item => <View key={item.key}>
+                <Text style={styles.designLabel}>{item.label} (HEX)</Text>
+                <View style={{flexDirection:'row-reverse',alignItems:'center',gap:8}}>
+                  <View style={{width:30,height:30,borderRadius:8,backgroundColor:homeDesign[item.key],borderWidth:1,borderColor:COLORS.border}}/>
+                  <TextInput value={homeDesign[item.key] || ''} onChangeText={value => updateHomeDesign({[item.key]:value})} autoCapitalize="characters" placeholder="#FFFFFF" placeholderTextColor={COLORS.muted} style={[styles.designColorInput,{flex:1}]}/>
+                </View>
+                <View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[item.key]:color})} style={[styles.designColorButton,{backgroundColor:color,borderColor:homeDesign[item.key]===color?COLORS.gold:COLORS.border,borderWidth:homeDesign[item.key]===color?3:1}]}/>)}</View>
+              </View>)}
+              <Text style={styles.designLabel}>د پلیر فونټ</Text>
+              <View style={styles.designOptionRow}>{['System','sans-serif','sans-serif-medium','serif','monospace'].map(font => <TouchableOpacity key={font} onPress={() => updateHomeDesign({audioPlayerFontFamily:font})} style={[styles.designChoice,homeDesign.audioPlayerFontFamily===font&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{font}</Text></TouchableOpacity>)}</View>
+            </View>
+
+            <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د علمي برخو او مشایخو د فولډرونو بڼه</Text>
+              <Text style={styles.smallMuted}>عمومي رنګونه د لاندې فولډرونو لپاره وټاکئ؛ د ځانګړي فولډر تنظیم د نوم له مخې جلا ساتل کېږي.</Text>
+              <Text style={styles.designLabel}>د علمي برخې / مشایخ فولډر وټاکئ</Text>
+              <View style={styles.designFolderList}>
+                {SECTIONS.map(section => <TouchableOpacity key={`sec-${section}`} onPress={() => setDesignFolderKey(academicFolderDesignKey(section,'__ALL__'))} style={[styles.designFolderChoice,designFolderKey===academicFolderDesignKey(section,'__ALL__')&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{localizeAcademicName(section,settings.language)} – ټول فولډرونه</Text></TouchableOpacity>)}
+                {scholarNames.map(scholar => <TouchableOpacity key={`sch-${scholar}`} onPress={() => setDesignFolderKey(academicFolderDesignKey('__SCHOLAR__','__ALL__',scholar))} style={[styles.designFolderChoice,designFolderKey===academicFolderDesignKey('__SCHOLAR__','__ALL__',scholar)&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>د {scholar} ټول فولډرونه</Text></TouchableOpacity>)}
+              </View>
+              <Text style={styles.smallMuted}>د ټاکلي عمومي فولډر رنګونه</Text>
+              {[{key:'folderBackground',label:'شالید'},{key:'folderTextColor',label:'لیکل'},{key:'folderIconColor',label:'آیکنونه'},{key:'folderBorderColor',label:'چوکاټ'}].map(item => <View key={item.key}><Text style={styles.designLabel}>{item.label}</Text><View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[item.key]:color},designFolderKey)} style={[styles.designColorButton,{backgroundColor:color,borderColor:getHomeFolderDesign(designFolderKey)[item.key]===color?COLORS.gold:COLORS.border,borderWidth:getHomeFolderDesign(designFolderKey)[item.key]===color?3:1}]}/>)}</View></View>)}
+              <Text style={styles.designLabel}>د یوه ځانګړي فولډر جلا تنظیم</Text>
+              <View style={styles.designFolderList}>
+                {SECTIONS.flatMap(section => getSectionFolders(section).map(folder => ({key:academicFolderDesignKey(section,folder.name),label:`${localizeAcademicName(section,settings.language)} / ${localizeAcademicName(folder.name,settings.language)}`}))).concat(scholarNames.flatMap(scholar => SECTIONS.flatMap(section => getSectionFolders(section).map(folder => ({key:academicFolderDesignKey(section,folder.name,scholar),label:`${scholar} / ${localizeAcademicName(folder.name,settings.language)}`}))))).map(item => <TouchableOpacity key={item.key} onPress={() => setDesignFolderKey(item.key)} style={[styles.designFolderChoice,designFolderKey===item.key&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{item.label}</Text></TouchableOpacity>)}
+              </View>
+              {['folderBackground','folderTextColor','folderIconColor','folderBorderColor'].map(key => <View key={`specific-${key}`}><Text style={styles.designLabel}>ځانګړی {({folderBackground:'شالید',folderTextColor:'لیکل',folderIconColor:'آیکنونه',folderBorderColor:'چوکاټ'})[key]} رنګ</Text><View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[key]:color},designFolderKey)} style={[styles.designColorButton,{backgroundColor:color,borderColor:getHomeFolderDesign(designFolderKey)[key]===color?COLORS.gold:COLORS.border}]}/>)}</View></View>)}
+              <Text style={styles.designLabel}>د ټاکلي فولډر فونټ</Text>
+              <View style={styles.designOptionRow}>{['System','sans-serif','sans-serif-medium','sans-serif-condensed','serif','monospace'].map(font => <TouchableOpacity key={font} onPress={() => updateHomeDesign({fontFamily:font},designFolderKey)} style={[styles.designChoice,getHomeFolderDesign(designFolderKey).fontFamily===font&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>{font}</Text></TouchableOpacity>)}</View>
+              <Text style={styles.designLabel}>د لیکلو اندازه: {getHomeFolderDesign(designFolderKey).titleSize}</Text>
+              <View style={styles.designOptionRow}><TouchableOpacity style={styles.designStepButton} onPress={() => updateHomeDesign({titleSize:Math.max(9,(getHomeFolderDesign(designFolderKey).titleSize||14)-1)},designFolderKey)}><Text style={styles.designStepText}>− کوچنی</Text></TouchableOpacity><TouchableOpacity style={styles.designStepButton} onPress={() => updateHomeDesign({titleSize:Math.min(26,(getHomeFolderDesign(designFolderKey).titleSize||14)+1)},designFolderKey)}><Text style={styles.designStepText}>+ غټ</Text></TouchableOpacity></View>
+            </View>
 
             <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>دروس المشایخ – د نومونو تنظیم</Text>
