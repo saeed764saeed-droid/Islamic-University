@@ -2319,7 +2319,11 @@ export default function App() {
       return true;
 
     } catch (error) {
-      Alert.alert('ستونزه', 'معلومات خوندي نه شول.');
+      const detail = String(error?.message || error || 'ناپېژندل شوې ستونزه').slice(0, 280);
+      console.error(`AsyncStorage save failed for ${key}:`, error);
+      Alert.alert('معلومات خوندي نه شول', `د موبایل په حافظه کې د معلوماتو ثبت ناکام شو.
+
+تخنیکي علت: ${detail}`);
       return false;
 
     } finally {
@@ -2617,12 +2621,18 @@ export default function App() {
     await updateSettings({ homeDesign: next });
     if (cloudflareUser && hasPermission('editHomeDesign')) {
       try {
-        await setDoc(doc(db, 'appConfig', 'public'), {
+        const cloudResult = await setDocOnline(doc(db, 'appConfig', 'public'), {
           homeDesign: next,
           updatedBy: cloudflareUser.uid,
           updatedAt: serverTimestamp()
         }, { merge: true });
-      } catch (error) { Alert.alert('د نړیوال ډیزاین ستونزه', 'ډیزاین په دې موبایل کې خوندي شو، خو نړیوال تنظیم ته ونه لېږل شو.'); }
+        if (cloudResult?.queuedOffline || cloudResult?.queued || cloudResult?.success === false) {
+          throw new Error('د نړیوال ډیزاین بدلون لا تر اوسه په D1 کې نه دی ثبت شوی.');
+        }
+      } catch (error) {
+        const detail = String(error?.message || error || 'ناپېژندل شوې ستونزه').slice(0, 260);
+        Alert.alert('د نړیوال ډیزاین ستونزه', `ډیزاین په دې موبایل کې خوندي شو، خو نړیوال تنظیم ته ونه لېږل شو. د سرور خطا: ${detail}`);
+      }
     }
   }
 
@@ -2690,8 +2700,11 @@ export default function App() {
   }
 
   async function saveGlobalItems(updated) {
+    // لومړی په محلي ذخیره کې بشپړ ثبت تاییدوو؛ یوازې React state ته لیکل دایمي Save نه دی.
+    const saved = await saveData(STORAGE.global, updated);
+    if (!saved) return false;
     setGlobalItems(updated);
-    await saveData(STORAGE.global, updated);
+    return true;
   }
 
   async function saveReminders(updated) {
@@ -4254,14 +4267,30 @@ export default function App() {
       if (auth.currentUser && hasPermission('createContent')) {
         try {
           const uploadedLessons = [];
-          for (let lessonIndex = 0; lessonIndex < separateLessons.length; lessonIndex++) { setCloudflareStatus(`د ${lessonIndex + 1} / ${separateLessons.length} درسونو فایل پورته کېږي: ${separateLessons[lessonIndex].title}`); try { uploadedLessons.push(await uploadLessonMedia(separateLessons[lessonIndex])); } catch (uploadError) { throw new Error(`${uploadedLessons.length} درسونه په بریالیتوب د تایید کتار ته ولېږل شول؛ د بل درس اپلوډ ناکام شو. ${uploadError?.message || ''}`); } }
-          separateLessons = uploadedLessons.map(row => { const clean = { ...row }; delete clean._pendingLessonId; return clean; });
+          for (let lessonIndex = 0; lessonIndex < separateLessons.length; lessonIndex++) {
+            setCloudflareStatus(`د ${lessonIndex + 1} / ${separateLessons.length} درسونو فایل پورته کېږي: ${separateLessons[lessonIndex].title}`);
+            try {
+              const uploaded = await uploadLessonMedia(separateLessons[lessonIndex]);
+              if (cloudflareRole === 'superadmin' && uploaded?._pendingLessonId) {
+                await workerAdminCall('reviewPendingLesson', { lessonId: uploaded._pendingLessonId, decision: 'approve' });
+              }
+              uploadedLessons.push(uploaded);
+            } catch (uploadError) {
+              throw new Error(`${uploadedLessons.length} درسونه د آنلاین ثبت/تایید پړاو ته رسېدلي؛ د بل درس اپلوډ یا خپرول ناکام شول. ${uploadError?.message || ''}`);
+            }
+          }
+          separateLessons = uploadedLessons.map(row => { const clean = { ...row, ...(cloudflareRole === 'superadmin' ? { cloudReviewStatus: 'approved' } : {}) }; delete clean._pendingLessonId; return clean; });
         } catch (error) {
           Alert.alert('اپلوډ ناکام شو', error.message || 'د درسونو فایلونه پورته نه شول.');
           return;
         }
       }
-      await saveGlobalItems([...separateLessons, ...globalItems]);
+      const batchLocallySaved = await saveGlobalItems([...separateLessons, ...globalItems]);
+      if (!batchLocallySaved) {
+        Alert.alert('درسونه آنلاین د تایید په کتار کې دي', 'د درسونو آنلاین غوښتنې ثبت شوې، خو په دې موبایل کې یې دایمي محلي ثبت ناکام شو. د تایید قطار کې یې وګورئ؛ تر حل مخکې همدا فایلونه بیا مه پورته کوئ، څو نقل جوړ نه شي.');
+        return;
+      }
+      if (cloudflareRole === 'superadmin') await syncAllPublishedLessons(true);
       if (hasPermission('editContent') && newItem.scholar && !scholarTaxonomy[newItem.scholar]) ensureScholarTaxonomy(newItem.scholar);
       if (hasPermission('editContent') && newItem.scholar) {
         if (!scholarNames.includes(newItem.scholar)) {
@@ -4297,9 +4326,21 @@ export default function App() {
     const updatedGlobalItems = existingItem
       ? globalItems.map(item => item.id === existingItem.id ? newItem : item)
       : [newItem, ...globalItems];
-    await saveGlobalItems(updatedGlobalItems);
+    const locallySaved = await saveGlobalItems(updatedGlobalItems);
+    if (!locallySaved) {
+      Alert.alert('درس آنلاین د تایید په کتار کې پاتې شو', 'د درس فایلونه او د تایید غوښتنه آنلاین ثبت شوي، خو د موبایل په حافظه کې دایمي ثبت ناکام شو. د تایید قطار وګورئ او تر حل مخکې درس بیا مه پورته کوئ، څو دوه ځله ثبت نه شي.');
+      return;
+    }
     let publishedImmediately = false;
-    if (existingItem?.cloudReviewStatus === 'approved' && pendingLessonId && ['admin', 'superadmin'].includes(cloudflareRole) && hasPermission('publish')) {
+    if (!existingItem && cloudflareRole === 'superadmin' && pendingLessonId) {
+      try {
+        await workerAdminCall('reviewPendingLesson', { lessonId: pendingLessonId, decision: 'approve' });
+        newItem.cloudReviewStatus = 'approved';
+        publishedImmediately = true;
+      } catch (publishError) {
+        Alert.alert('درس آنلاین ثبت شو، خو خپرول ناکام شول', publishError?.message || 'درس د کتنې په کتار کې پاتې دی؛ د سرور ستونزه حل او بیا یې تایید کړئ.');
+      }
+    } else if (existingItem?.cloudReviewStatus === 'approved' && pendingLessonId && ['admin', 'superadmin'].includes(cloudflareRole) && hasPermission('publish')) {
       try {
         await workerAdminCall('reviewPendingLesson', { lessonId: pendingLessonId, decision: 'approve' });
         await syncAllPublishedLessons(true);
@@ -4308,6 +4349,7 @@ export default function App() {
         Alert.alert('اصلاحات خوندي شوې، خو لا نه دي خپرې شوې', publishError?.message || 'د سرور تایید ناکام شو؛ درس د کتنې په کتار کې پاتې دی.');
       }
     }
+    if (publishedImmediately) await syncAllPublishedLessons(true);
     if (existingItem) {
       setSelectedItem(newItem);
       if (favorites.some(favorite => favorite.id === existingItem.id)) {
