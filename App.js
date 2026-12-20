@@ -1965,9 +1965,10 @@ export default function App() {
         }
       }
       const hasLocalLibrary = localItems.length > 0;
-      // بشپړ کتابتون یوازې د لومړي ځل/خالي حافظې پر مهال او بیا تر ۱۲ ساعتونو وروسته تازه کېږي.
-      // د هر فولډر تازه معلومات جلا syncPublishedLessonsForScope راوړي.
-      if (!force && hasLocalLibrary && Date.now() - lastSync < 12 * 60 * 60 * 1000) return;
+      // محلي کتابتون یوازې cache دی، مرکزي سرچینه نه ده. د زړو ۱۲ ساعته واټن له امله
+      // د وړیا Cloudflare پلان او ډېرو کارکوونکو لپاره بشپړ کتابتون یوازې هر ۱ ساعت لوستل کېږي.
+      // د یوې برخې/فولډر د پرانیستلو پر مهال جلا محدود scope sync ترسره کېږي.
+      if (!force && hasLocalLibrary && Date.now() - lastSync < 60 * 60 * 1000) return;
       // د ټولو تایید شویو درسونو پاڼه په پاڼه لوستل؛ یوازې لومړني ۵۰۰ درسونه مه محدودوه.
       const incoming = [];
       let cursor = null;
@@ -2035,6 +2036,22 @@ export default function App() {
   useEffect(() => {
     if (!loading && screen === 'allLessons') syncAllPublishedLessons(false);
   }, [loading, screen]);
+
+  // په بل موبایل کې د هماغه Gmail له ننوتلو وروسته او د اپ د بېرته فعالېدو پر مهال
+  // مرکزي Cloudflare کتابتون د یو ساعت د حد په رعایت بیا ولوله؛ محلي AsyncStorage د موبایلونو ترمنځ نه شریکېږي.
+  useEffect(() => {
+    if (loading) return undefined;
+    const refresh = () => {
+      if (AppState.currentState === 'active') syncAllPublishedLessons(false).catch(error => {
+        console.warn('Foreground public library sync failed:', error?.message || error);
+      });
+    };
+    const timer = setInterval(refresh, 60 * 60 * 1000);
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refresh();
+    });
+    return () => { clearInterval(timer); subscription?.remove?.(); };
+  }, [loading]);
 
   useEffect(() => {
     if (!loading && ['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) {
