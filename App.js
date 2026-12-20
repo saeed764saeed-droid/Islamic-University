@@ -17,6 +17,7 @@ import {
   Platform,
   ActivityIndicator,
   BackHandler,
+  AppState,
   KeyboardAvoidingView,
   NativeModules,
   PermissionsAndroid
@@ -1895,7 +1896,7 @@ export default function App() {
   }, [loading]);
 
   useEffect(() => {
-    if (!loading && screen === 'allLessons') syncAllPublishedLessons(true);
+    if (!loading && screen === 'allLessons') syncAllPublishedLessons(false);
   }, [loading, screen]);
 
   useEffect(() => {
@@ -1906,15 +1907,24 @@ export default function App() {
 
   useEffect(() => {
     if (loading || screen !== 'sittaKitabLessons' || !selectedSittaBook?.id || !selectedSittaKitab) return undefined;
-    const sync = () => syncPublishedSittaKitabMedia(selectedSittaBook.id, selectedSittaKitab).catch(error => {
-      console.warn('Published hadith Kitab sync failed:', error?.message || error);
-    });
+    const sync = () => {
+      if (AppState.currentState !== 'active') return;
+      syncPublishedSittaKitabMedia(selectedSittaBook.id, selectedSittaKitab).catch(error => {
+        console.warn('Published hadith Kitab sync failed:', error?.message || error);
+      });
+    };
     sync();
-    const timer = setInterval(sync, 15000);
-    return () => clearInterval(timer);
+    const timer = setInterval(sync, 60 * 60 * 1000);
+    const appStateSubscription = AppState.addEventListener('change', state => {
+      if (state === 'active') sync();
+    });
+    return () => {
+      clearInterval(timer);
+      appStateSubscription?.remove?.();
+    };
   }, [loading, screen, selectedSittaBook?.id, selectedSittaKitab, sittaData]);
 
-  // فعال علمي فولډر په ۱۵ ثانیو کې د سرور له تازه خپرو شوو درسونو سره همغږی کېږي.
+  // فعال علمي فولډر په هر ۱ ساعت کې د سرور له تازه خپرو شوو درسونو سره همغږی کېږي.
   // دا د عادي کاروونکو لپاره د اډمین د اصلاح، انتقال او حذف بدلونونه ژر ښکاره کوي.
   useEffect(() => {
     if (loading || !selectedSection || !selectedFolder || !['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) return undefined;

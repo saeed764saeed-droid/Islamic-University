@@ -149,11 +149,17 @@ export function onSnapshot(ref, next, error) {
     }
   };
   read();
-  // د پنځو پر ځای هر ۱۵ ثانیې؛ د شبکې او بیټرۍ غیرضروري مصرف کموي.
-  const timer = setInterval(read, 15000);
+  // د D1 د تکراري لوستلو د کمولو لپاره هر ۱ ساعت؛ په شالید کې Polling بند دی.
+  const timer = setInterval(() => {
+    if (AppState.currentState === 'active') read();
+  }, 60 * 60 * 1000);
+  const appStateSubscription = AppState.addEventListener?.('change', state => {
+    if (state === 'active') read();
+  });
   return () => {
     active = false;
     clearInterval(timer);
+    appStateSubscription?.remove?.();
   };
 }
 export async function ensureScholarGuestSession() {
