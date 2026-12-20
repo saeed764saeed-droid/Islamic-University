@@ -138,43 +138,180 @@ const STORAGE = {
   offlineDownloadResume: 'offline_download_resume_v1'
 };
 
-// Android AsyncStorage د یوه ډېر لوی SQLite row د لوستلو پر مهال CursorWindow خطا ورکولای شي.
-// د عمومي کتابتون JSON په کوچنیو برخو ساتو؛ پخوانی کلید د مهاجرت تر بشپړېدو پورې نه حذفېږي.
+// د عمومي کتابتون لوی JSON د SQLite/AsyncStorage پر ځای د اپ په فایلونو کې ساتل کېږي.
+// دا د SQLITE_FULL خطر کموي او د پخوانیو نسخو د معلوماتو خوندي مهاجرت ملاتړ کوي.
 const GLOBAL_STORAGE_META = `${STORAGE.global}__chunks_v1_meta`;
 const GLOBAL_STORAGE_CHUNK_PREFIX = `${STORAGE.global}__chunks_v1_`;
-const GLOBAL_STORAGE_CHUNK_SIZE = 180 * 1024;
+const GLOBAL_STORAGE_DIR = `${FileSystem.documentDirectory}mirath-data/`;
+const GLOBAL_STORAGE_FILE = `${GLOBAL_STORAGE_DIR}global-library-v1.json`;
 
 async function getGlobalStorageRaw() {
+  // نوې فایل‌محوره ذخیره تل لومړیتوب لري.
+  try {
+    const info = await FileSystem.getInfoAsync(GLOBAL_STORAGE_FILE);
+    if (info.exists && !info.isDirectory) return await FileSystem.readAsStringAsync(GLOBAL_STORAGE_FILE);
+  } catch (error) {
+    console.warn('Global library file read failed; trying legacy storage:', error?.message || error);
+  }
+
+  // د پخوانۍ chunked AsyncStorage نسخې د لوستلو ملاتړ.
   const metaRaw = await AsyncStorage.getItem(GLOBAL_STORAGE_META);
   if (metaRaw) {
     const meta = JSON.parse(metaRaw);
     const count = Number(meta?.count);
-    if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('د کتابتون د برخو معلومات ناسم دي.');
+    if (!Number.isInteger(count) || count < 1 || count > 100000) throw new Error('د کتابتون د پخوانیو برخو معلومات ناسم دي.');
     const parts = await AsyncStorage.multiGet(Array.from({ length: count }, (_, index) => `${GLOBAL_STORAGE_CHUNK_PREFIX}${index}`));
     let raw = '';
     for (let index = 0; index < count; index += 1) {
       const part = parts[index]?.[1];
-      if (typeof part !== 'string') throw new Error(`د کتابتون ${index + 1} برخه نشته.`);
+      if (typeof part !== 'string') throw new Error(`د کتابتون ${index + 1} پخوانۍ برخه نشته.`);
       raw += part;
     }
     return raw;
   }
-  // د زړو نسخو معلومات یوازې لوستل کېږي؛ که Android یې د CursorWindow له امله ونه شي لوستلای، اصلي ارزښت نه حذفوو.
+  // تر دې پخوانۍ نسخه یو واحد SQLite row کاروي؛ یوازې لوستل کېږي، تر فایل خوندي کېدو مخکې نه حذفېږي.
   return await AsyncStorage.getItem(STORAGE.global);
+}
+
+async function cleanupLegacyGlobalStorage() {
+  // د فایل له بریالي تایید وروسته زړې SQLite کاپۍ لرې کوو؛ د پاکولو ناکامي د نوي خوندي فایل اعتبار نه خرابوي.
+  try {
+    const allKeys = await AsyncStorage.getAllKeys();
+    const oldKeys = allKeys.filter(key => key === STORAGE.global || key === GLOBAL_STORAGE_META || key.startsWith(GLOBAL_STORAGE_CHUNK_PREFIX));
+    for (let index = 0; index < oldKeys.length; index += 40) {
+      await AsyncStorage.multiRemove(oldKeys.slice(index, index + 40));
+    }
+  } catch (error) {
+    console.warn('Legacy SQLite library cleanup deferred:', error?.message || error);
+  }
 }
 
 async function setGlobalStorageRaw(raw) {
   if (typeof raw !== 'string') throw new Error('د کتابتون معلومات باید متن وي.');
-  const parts = raw.match(/[\s\S]{1,184320}/g) || [''];
-  const pairs = parts.map((part, index) => [`${GLOBAL_STORAGE_CHUNK_PREFIX}${index}`, part]);
-  await AsyncStorage.multiSet(pairs);
-  // Meta په پای کې لیکل کېږي، څو نیمګړی Save د بشپړ معلوماتو په توګه ونه لوستل شي.
-  await AsyncStorage.setItem(GLOBAL_STORAGE_META, JSON.stringify({ version: 1, count: parts.length, updatedAt: Date.now() }));
-  // زوړ لوی row یوازې د نوي chunk جوړښت له تایید وروسته لرې کېږي.
-  await AsyncStorage.removeItem(STORAGE.global).catch(() => {});
-  const allKeys = await AsyncStorage.getAllKeys();
-  const stale = allKeys.filter(key => key.startsWith(GLOBAL_STORAGE_CHUNK_PREFIX) && key !== GLOBAL_STORAGE_META && !pairs.some(([newKey]) => newKey === key));
-  if (stale.length) await AsyncStorage.multiRemove(stale);
+  await FileSystem.makeDirectoryAsync(GLOBAL_STORAGE_DIR, { intermediates: true });
+  const tempFile = `${GLOBAL_STORAGE_FILE}.tmp-${Date.now()}`;
+  const backupFile = `${GLOBAL_STORAGE_FILE}.previous`;
+  let movedOldFile = false;
+  try {
+    // لومړی بشپړ نوی فایل جلا لیکو؛ اصلي فایل تر تایید مخکې نه بدلېږي.
+    await FileSystem.writeAsStringAsync(tempFile, raw, { encoding: FileSystem.EncodingType.UTF8 });
+    const tempInfo = await FileSystem.getInfoAsync(tempFile);
+    if (!tempInfo.exists || tempInfo.isDirectory || tempInfo.size <= 0) throw new Error('د کتابتون نوی فایل په بشپړ ډول ونه لیکل شو.');
+
+    const currentInfo = await FileSystem.getInfoAsync(GLOBAL_STORAGE_FILE);
+    const backupInfo = await FileSystem.getInfoAsync(backupFile);
+    if (backupInfo.exists) await FileSystem.deleteAsync(backupFile, { idempotent: true });
+    if (currentInfo.exists) {
+      await FileSystem.moveAsync({ from: GLOBAL_STORAGE_FILE, to: backupFile });
+      movedOldFile = true;
+    }
+    try {
+      await FileSystem.moveAsync({ from: tempFile, to: GLOBAL_STORAGE_FILE });
+    } catch (commitError) {
+      if (movedOldFile) {
+        await FileSystem.moveAsync({ from: backupFile, to: GLOBAL_STORAGE_FILE }).catch(() => {});
+        movedOldFile = false;
+      }
+      throw commitError;
+    }
+    const committedInfo = await FileSystem.getInfoAsync(GLOBAL_STORAGE_FILE);
+    if (!committedInfo.exists || committedInfo.isDirectory || committedInfo.size !== tempInfo.size) {
+      throw new Error('د کتابتون د فایل د تایید اندازه سمه نه ده؛ پخوانی فایل خوندي ساتل شوی.');
+    }
+    if (movedOldFile) await FileSystem.deleteAsync(backupFile, { idempotent: true }).catch(() => {});
+    await cleanupLegacyGlobalStorage();
+  } catch (error) {
+    await FileSystem.deleteAsync(tempFile, { idempotent: true }).catch(() => {});
+    // که نوې لیکنه ناکامه شي، د پخواني فایل بېرته راوستل هڅه کېږي.
+    const targetInfo = await FileSystem.getInfoAsync(GLOBAL_STORAGE_FILE).catch(() => ({ exists: false }));
+    const backupInfo = await FileSystem.getInfoAsync(backupFile).catch(() => ({ exists: false }));
+    if (movedOldFile && backupInfo.exists) {
+      if (targetInfo.exists) await FileSystem.deleteAsync(GLOBAL_STORAGE_FILE, { idempotent: true }).catch(() => {});
+      await FileSystem.moveAsync({ from: backupFile, to: GLOBAL_STORAGE_FILE }).catch(() => {});
+    } else if (!targetInfo.exists && backupInfo.exists) {
+      await FileSystem.moveAsync({ from: backupFile, to: GLOBAL_STORAGE_FILE }).catch(() => {});
+    }
+    throw error;
+  }
+}
+
+
+// د اپلیکیشن د نورو محلي معلوماتو لپاره هم فایل‌محوره fallback کاروو.
+// AsyncStorage د کوچنیو compatibility reads لپاره پاتې دی، خو نوې لیکنې د SQLite پر DB بار نه اچوي.
+const LOCAL_FILE_STORAGE_DIR = `${FileSystem.documentDirectory}mirath-data/kv/`;
+function getLocalStorageFile(key) {
+  return `${LOCAL_FILE_STORAGE_DIR}${encodeURIComponent(String(key))}.json`;
+}
+async function getLocalStorageRaw(key) {
+  if (key === STORAGE.global) return await getGlobalStorageRaw();
+  const file = getLocalStorageFile(key);
+  try {
+    const info = await FileSystem.getInfoAsync(file);
+    if (info.exists && !info.isDirectory) return await FileSystem.readAsStringAsync(file);
+  } catch (error) {
+    console.warn(`File storage read failed for ${key}; trying legacy AsyncStorage:`, error?.message || error);
+  }
+  return await AsyncStorage.getItem(key);
+}
+const localStorageWriteChains = new Map();
+async function setLocalStorageRaw(key, raw) {
+  const storageKey = String(key);
+  const previous = localStorageWriteChains.get(storageKey) || Promise.resolve();
+  const task = previous.catch(() => {}).then(() => writeLocalStorageRaw(storageKey, raw));
+  localStorageWriteChains.set(storageKey, task);
+  try { return await task; }
+  finally { if (localStorageWriteChains.get(storageKey) === task) localStorageWriteChains.delete(storageKey); }
+}
+async function removeLocalStorageRaw(key) {
+  if (key === STORAGE.global) {
+    await FileSystem.deleteAsync(GLOBAL_STORAGE_FILE, { idempotent: true }).catch(() => {});
+    await AsyncStorage.removeItem(STORAGE.global).catch(() => {});
+    return;
+  }
+  await FileSystem.deleteAsync(getLocalStorageFile(key), { idempotent: true }).catch(() => {});
+  await AsyncStorage.removeItem(key).catch(() => {});
+}
+async function writeLocalStorageRaw(key, raw) {
+  if (key === STORAGE.global) return await setGlobalStorageRaw(raw);
+  if (typeof raw !== 'string') throw new Error('د محلي معلوماتو ارزښت باید متن وي.');
+  await FileSystem.makeDirectoryAsync(LOCAL_FILE_STORAGE_DIR, { intermediates: true });
+  const target = getLocalStorageFile(key);
+  const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const backup = `${target}.previous`;
+  let movedOld = false;
+  try {
+    await FileSystem.writeAsStringAsync(temp, raw, { encoding: FileSystem.EncodingType.UTF8 });
+    const tempInfo = await FileSystem.getInfoAsync(temp);
+    if (!tempInfo.exists || tempInfo.isDirectory || tempInfo.size <= 0) throw new Error(`د ${key} فایل بشپړ ونه لیکل شو.`);
+    let oldInfo = await FileSystem.getInfoAsync(target);
+    const backupInfo = await FileSystem.getInfoAsync(backup);
+    if (!oldInfo.exists && backupInfo.exists) {
+      await FileSystem.moveAsync({ from: backup, to: target });
+      oldInfo = await FileSystem.getInfoAsync(target);
+    } else if (backupInfo.exists) {
+      await FileSystem.deleteAsync(backup, { idempotent: true });
+    }
+    if (oldInfo.exists) { await FileSystem.moveAsync({ from: target, to: backup }); movedOld = true; }
+    try { await FileSystem.moveAsync({ from: temp, to: target }); }
+    catch (error) {
+      if (movedOld) { await FileSystem.moveAsync({ from: backup, to: target }).catch(() => {}); movedOld = false; }
+      throw error;
+    }
+    const savedInfo = await FileSystem.getInfoAsync(target);
+    if (!savedInfo.exists || savedInfo.isDirectory || savedInfo.size !== tempInfo.size) throw new Error(`د ${key} فایل تایید نه شو.`);
+    if (movedOld) await FileSystem.deleteAsync(backup, { idempotent: true }).catch(() => {});
+    // زوړ SQLite row یوازې د تایید شوي فایل له جوړېدو وروسته پاکېږي.
+    await AsyncStorage.removeItem(key).catch(() => {});
+  } catch (error) {
+    await FileSystem.deleteAsync(temp, { idempotent: true }).catch(() => {});
+    const targetInfo = await FileSystem.getInfoAsync(target).catch(() => ({ exists: false }));
+    const backupInfo = await FileSystem.getInfoAsync(backup).catch(() => ({ exists: false }));
+    if (movedOld && backupInfo.exists) {
+      if (targetInfo.exists) await FileSystem.deleteAsync(target, { idempotent: true }).catch(() => {});
+      await FileSystem.moveAsync({ from: backup, to: target }).catch(() => {});
+    } else if (!targetInfo.exists && backupInfo.exists) await FileSystem.moveAsync({ from: backup, to: target }).catch(() => {});
+    throw error;
+  }
 }
 
 // د علماوو فولډرونه د اډمین له خوا جوړېږي او د اپلوډ شوو درسونو له نومونو سره په اتومات ډول زیاتېږي.
@@ -947,7 +1084,7 @@ export default function App() {
   const formAudioPreviewPlayerRef = useRef(null);
   useEffect(() => {
     let active = true;
-    AsyncStorage.getItem('mirath_pending_verification_email_v1').then(value => {
+    getLocalStorageRaw('mirath_pending_verification_email_v1').then(value => {
       if (active && value && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) setCloudflarePendingEmail(value);
     }).catch(() => {});
     return () => { active = false; };
@@ -1024,7 +1161,7 @@ export default function App() {
     let mounted = true;
     (async () => {
       try {
-        const [audioRaw, pdfRaw] = await Promise.all([AsyncStorage.getItem(STORAGE.audioProgress), AsyncStorage.getItem(STORAGE.pdfProgress)]);
+        const [audioRaw, pdfRaw] = await Promise.all([getLocalStorageRaw(STORAGE.audioProgress), getLocalStorageRaw(STORAGE.pdfProgress)]);
         const audioMap = audioRaw ? JSON.parse(audioRaw) : {};
         const pdfMap = pdfRaw ? JSON.parse(pdfRaw) : {};
         const audio = audioMap?._last || (audioMap?.resourceId ? audioMap : null);
@@ -1066,15 +1203,15 @@ export default function App() {
     const openFromNotification = response => {
       const data = response?.notification?.request?.content?.data || {};
       if (data.type === 'adhkar-reminder-end' && data.reminderId) {
-        AsyncStorage.getItem(STORAGE.adhkarReminders).then(raw => {
+        getLocalStorageRaw(STORAGE.adhkarReminders).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
           const updated = rows.map(row => row.id === data.reminderId ? { ...row, enabled: false, notificationIds: [] } : row);
-          AsyncStorage.setItem(STORAGE.adhkarReminders, JSON.stringify(updated)).then(() => setAdhkarReminders(updated)).catch(() => {});
+          setLocalStorageRaw(STORAGE.adhkarReminders, JSON.stringify(updated)).then(() => setAdhkarReminders(updated)).catch(() => {});
         }).catch(() => {});
       }
       if (data.type === 'adhkar-reminder') {
         if (!data.dhikrId) { setScreen('adhkarHome'); return; }
-        AsyncStorage.getItem(STORAGE.adhkar).then(raw => {
+        getLocalStorageRaw(STORAGE.adhkar).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
           const match = rows.find(row => row.id === data.dhikrId);
           if (match) { setSelectedDhikr(match); setScreen('dhikrDetails'); }
@@ -1082,7 +1219,7 @@ export default function App() {
         }).catch(() => setScreen('adhkarHome'));
       }
       if (data.scheduleId) {
-        AsyncStorage.getItem(STORAGE.reminders).then(raw => {
+        getLocalStorageRaw(STORAGE.reminders).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
           const plan = rows.find(row => row.id === data.scheduleId);
           if (plan) {
@@ -1519,7 +1656,7 @@ export default function App() {
       if (size > 90 * 1024 * 1024) {
         const multipartBase = `${MEDIA_WORKER_URL}/upload-multipart/${encodeURIComponent(mediaId)}`;
         const resumeKey = `mirath_multipart_resume_v1_${mediaId}`;
-        const savedResume = await AsyncStorage.getItem(resumeKey).then(raw => raw ? JSON.parse(raw) : null).catch(() => null);
+        const savedResume = await getLocalStorageRaw(resumeKey).then(raw => raw ? JSON.parse(raw) : null).catch(() => null);
         const initResponse = await fetch(`${multipartBase}/init`, { method: 'POST', headers: { Authorization: `Bearer ${token}` } });
         const initResult = await initResponse.json().catch(() => ({}));
         if (!initResponse.ok || !initResult.uploadId) throw new Error(initResult.error || 'د لوی فایل multipart اپلوډ پیل نه شو.');
@@ -1545,7 +1682,7 @@ export default function App() {
             const completedPart = { partNumber, etag: partResult.etag };
             parts.push(completedPart);
             partsByNumber.set(partNumber, completedPart);
-            await AsyncStorage.setItem(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] }));
+            await setLocalStorageRaw(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] }));
           }
           uploadResponse = await fetch(`${multipartBase}/complete`, {
             method: 'POST',
@@ -1556,7 +1693,7 @@ export default function App() {
           if (uploadResponse.ok && uploadResult.success) await AsyncStorage.removeItem(resumeKey);
         } catch (multipartError) {
           // د انټرنېټ لنډمهاله پرې کېدو پر مهال multipart مه لغوه کوئ؛ په بل ځل له ثبت شوو برخو دوام کوي.
-          await AsyncStorage.setItem(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] })).catch(() => {});
+          await setLocalStorageRaw(resumeKey, JSON.stringify({ uploadId: initResult.uploadId, size, chunkSize, parts: [...partsByNumber.values()] })).catch(() => {});
           throw multipartError;
         }
       } else {
@@ -1601,30 +1738,30 @@ export default function App() {
     // دا د اپ دننه ټکر ختموي، خو د Android د پروسې له وژل کېدو وروسته د دوام بدیل نه دی.
     const queueId = `${String(item?.id || 'lesson')}_${Date.now()}`;
     try {
-      const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+      const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
       const queue = raw ? JSON.parse(raw) : [];
       queue.push({ id: queueId, itemId: String(item?.id || ''), section: item?.section || selectedSection, folder: item?.folder || selectedFolder, status: 'queued', createdAt: Date.now() });
-      await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-100)));
+      await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-100)));
     } catch (e) {}
     const run = async () => {
       try {
-        const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+        const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
         const queue = raw ? JSON.parse(raw) : [];
-        await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'uploading' } : job)));
+        await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'uploading' } : job)));
       } catch (e) {}
       try {
         const result = await uploadLessonMediaNow(item);
         try {
-          const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+          const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
           const queue = raw ? JSON.parse(raw) : [];
-          await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));
+          await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));
         } catch (e) {}
         return result;
       } catch (error) {
         try {
-          const raw = await AsyncStorage.getItem('mirath_lesson_upload_queue_v1');
+          const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
           const queue = raw ? JSON.parse(raw) : [];
-          await AsyncStorage.setItem('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'failed', error: String(error?.message || error) } : job)));
+          await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'failed', error: String(error?.message || error) } : job)));
         } catch (e) {}
         throw error;
       }
@@ -1765,7 +1902,7 @@ export default function App() {
     const normalizedFolder = getFolderNameValue(folder);
     const scopeKey = `${normalizedSection}::${normalizedFolder}`;
     try {
-      const rawSync = await AsyncStorage.getItem('published_scope_sync_v1');
+      const rawSync = await getLocalStorageRaw('published_scope_sync_v1');
       const syncMap = rawSync ? JSON.parse(rawSync) : {};
       const lastSync = Number(syncMap[scopeKey] || 0);
       // د هر فولډر معلومات محلي cache کېږي؛ بې ضرورته د ټول کتابتون لوستل نه کېږي.
@@ -1801,7 +1938,7 @@ export default function App() {
         if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
       syncMap[scopeKey] = Date.now();
-      await AsyncStorage.setItem('published_scope_sync_v1', JSON.stringify(syncMap));
+      await setLocalStorageRaw('published_scope_sync_v1', JSON.stringify(syncMap));
     } catch (error) {
       // عام کارن چې انټرنېټ نه لري، خپل افلاین کتابتون عادي کاروي.
       console.warn('Published folder sync skipped:', error?.message || error);
@@ -1814,7 +1951,7 @@ export default function App() {
   // تش محلي کتابتون د آنلاین کتابتون د نه شتون سبب نه شي.
   async function syncAllPublishedLessons(force = false) {
     try {
-      const lastSync = Number(await AsyncStorage.getItem('published_all_sync_v1') || 0);
+      const lastSync = Number(await getLocalStorageRaw('published_all_sync_v1') || 0);
       const localRaw = await getGlobalStorageRaw();
       // خراب محلي JSON باید د ټول Cloudflare کتابتون د تازه کولو مخه ونه نیسي.
       // اصلي raw ارزښت نه حذفوو؛ یوازې د همغږۍ لپاره تش لېست کاروو.
@@ -1882,7 +2019,7 @@ export default function App() {
         await setGlobalStorageRaw(JSON.stringify(merged));
         if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
-      await AsyncStorage.setItem('published_all_sync_v1', String(Date.now()));
+      await setLocalStorageRaw('published_all_sync_v1', String(Date.now()));
       console.log(`Public library sync completed: ${incoming.length} approved lessons`);
     } catch (error) {
       // د عام کاروونکي لپاره Auth نه غوښتل کېږي؛ که لوستل ناکام شول،
@@ -2001,7 +2138,7 @@ export default function App() {
       const result = await createUserWithEmailAndPassword(auth, email, cloudflarePassword);
       if (result?.pendingVerification) {
         setCloudflarePendingEmail(email);
-        await AsyncStorage.setItem('mirath_pending_verification_email_v1', email);
+        await setLocalStorageRaw('mirath_pending_verification_email_v1', email);
         setCloudflareOtp('');
         setCloudflarePassword('');
         setCloudflareStatus(`د تایید شپږ عددي کوډ ${email} ته ولېږل شو. د کوډ وخت ۱۰ دقیقې دی.`);
@@ -2013,7 +2150,7 @@ export default function App() {
       console.error('Cloudflare account creation error:', error);
       if (/نوی کوډ|۳۰ ثانیو|له یوې دقیقې/.test(String(error?.message || ''))) {
         setCloudflarePendingEmail(email);
-        await AsyncStorage.setItem('mirath_pending_verification_email_v1', email).catch(() => {});
+        await setLocalStorageRaw('mirath_pending_verification_email_v1', email).catch(() => {});
         setCloudflareStatus('د تایید غوښتنه مخکې ثبت شوې؛ که کوډ دې ترلاسه کړی وي، شپږ عددي کوډ ولیکه یا د بیا لېږلو تڼۍ وکاروه.');
       }
       Alert.alert('د حساب جوړولو ستونزه', error?.message || 'حساب جوړ نه شو. د ایمیل خدمت او Cloudflare تنظیمات وګورئ.');
@@ -2127,7 +2264,7 @@ export default function App() {
             setCloudflareStatus('د کتابتون معلومات چمتو کېږي...');
             const manifest = { schemaVersion: 1, projectId: 'mirath-islam-cloudflare', updatedAt: new Date().toISOString(), updatedBy: auth.currentUser.uid, keys: CLOUDFLARE_LIBRARY_KEYS, chunkCounts: {} };
             for (const key of CLOUDFLARE_LIBRARY_KEYS) {
-              const raw = key === STORAGE.global ? await getGlobalStorageRaw() : await AsyncStorage.getItem(key);
+              const raw = await getLocalStorageRaw(key);
               let value = raw == null ? 'null' : raw;
               if (key === STORAGE.global && raw != null) {
                 const rows = JSON.parse(raw);
@@ -2189,8 +2326,7 @@ export default function App() {
             const validPairs = pairs.filter(([, value]) => value !== null);
             if (!validPairs.length) throw new Error('No library data to restore');
             for (const [key, value] of validPairs) {
-              if (key === STORAGE.global) await setGlobalStorageRaw(value);
-              else await AsyncStorage.setItem(key, value);
+              await setLocalStorageRaw(key, value);
             }
             await loadAllData();
             setCloudflareStatus(`آنلاین کتابتون بېرته راوستل شو: ${manifest.updatedAt || ''}`);
@@ -2232,7 +2368,7 @@ export default function App() {
       ];
       const globalRawResult = await getGlobalStorageRaw().then(value => ({ value, error: null })).catch(error => ({ value: null, error }));
       const nonGlobalEntries = storageEntries.filter(entry => entry[0] !== 'global');
-      const nonGlobalRawValues = await AsyncStorage.multiGet(nonGlobalEntries.map(entry => entry[1]));
+      const nonGlobalRawValues = await Promise.all(nonGlobalEntries.map(async entry => [entry[1], await getLocalStorageRaw(entry[1])]));
       const rawByKey = new Map(nonGlobalRawValues);
       rawByKey.set(STORAGE.global, globalRawResult.value);
       const values = {};
@@ -2313,17 +2449,18 @@ export default function App() {
       setSaving(true);
 
       const serialized = JSON.stringify(value);
-      if (key === STORAGE.global) await setGlobalStorageRaw(serialized);
-      else await AsyncStorage.setItem(key, serialized);
+      await setLocalStorageRaw(key, serialized);
 
       return true;
 
     } catch (error) {
       const detail = String(error?.message || error || 'ناپېژندل شوې ستونزه').slice(0, 280);
-      console.error(`AsyncStorage save failed for ${key}:`, error);
-      Alert.alert('معلومات خوندي نه شول', `د موبایل په حافظه کې د معلوماتو ثبت ناکام شو.
-
-تخنیکي علت: ${detail}`);
+      console.error(`Local storage save failed for ${key}:`, error);
+      const sqliteFull = /SQLITE_FULL|database or disk is full|code\s*13/i.test(detail);
+      const advice = sqliteFull
+        ? '\n\nد SQLite د ډیټابېس د لیکلو خطا وه. نوې نسخه به د اپلیکیشن د فایلونو په ذخیره کې معلومات ثبت کړي، څو د AsyncStorage ډیټابېس محدودیت تکرار نه شي. د اپ Clear Data مه کوئ.'
+        : '';
+      Alert.alert('معلومات خوندي نه شول', `د موبایل په حافظه کې د معلوماتو ثبت ناکام شو.\n\nد معلوماتو برخه: ${key}\nتخنیکي علت: ${detail}${advice}`);
       return false;
 
     } finally {
@@ -2445,9 +2582,9 @@ export default function App() {
       // د پخوانۍ نسخې محلي فولډرونه یوازې یو ځل د ستر اډمین له خوا Cloudflare ته انتقالېږي.
       if (cloudflareRole === 'superadmin' && hasPermission('manageFolders')) {
         const migrationKey = 'folder_admin_cloud_migration_v2';
-        const migrated = await AsyncStorage.getItem(migrationKey);
+        const migrated = await getLocalStorageRaw(migrationKey);
         if (!migrated) {
-          const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+          const localRaw = await getLocalStorageRaw(STORAGE.folderAdmin);
           const localFolderAdmin = localRaw ? JSON.parse(localRaw) : folderAdmin;
           const mergedFolderAdmin = mergeFolderAdminForCloud(config.folderAdmin || {}, localFolderAdmin || {});
           if (JSON.stringify(mergedFolderAdmin) !== JSON.stringify(config.folderAdmin || {})) {
@@ -2464,17 +2601,17 @@ export default function App() {
               config = { ...config, folderAdmin: mergedFolderAdmin };
               setFolderAdmin(mergedFolderAdmin);
               await saveData(STORAGE.folderAdmin, mergedFolderAdmin);
-              await AsyncStorage.setItem(migrationKey, '1');
+              await setLocalStorageRaw(migrationKey, '1');
             }
           } else {
-            await AsyncStorage.setItem(migrationKey, '1');
+            await setLocalStorageRaw(migrationKey, '1');
           }
         }
 
         const scholarMigrationKey = 'scholar_names_cloud_migration_v1';
-        if (!(await AsyncStorage.getItem(scholarMigrationKey))) {
+        if (!(await getLocalStorageRaw(scholarMigrationKey))) {
           try {
-            const localNamesRaw = await AsyncStorage.getItem(STORAGE.scholarNames);
+            const localNamesRaw = await getLocalStorageRaw(STORAGE.scholarNames);
             const localNames = localNamesRaw ? JSON.parse(localNamesRaw) : [];
             const localItemsRaw = await getGlobalStorageRaw();
             const localItemsForScholars = localItemsRaw ? JSON.parse(localItemsRaw) : [];
@@ -2493,7 +2630,7 @@ export default function App() {
                 throw new Error('د علماوو نوملړ سرور ته ونه لېږل شو.');
               }
             }
-            await AsyncStorage.setItem(scholarMigrationKey, '1');
+            await setLocalStorageRaw(scholarMigrationKey, '1');
           } catch (scholarMigrationError) {
             console.warn('Scholar name cloud migration skipped:', scholarMigrationError?.message || scholarMigrationError);
           }
@@ -2516,7 +2653,7 @@ export default function App() {
       if (config.folderAdmin) {
         const pendingFolderWrite = await hasPendingFolderAdminWrite();
         if (pendingFolderWrite) {
-          const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+          const localRaw = await getLocalStorageRaw(STORAGE.folderAdmin);
           const localPending = localRaw ? JSON.parse(localRaw) : folderAdmin;
           folderAdminPendingSyncRef.current = localPending;
           setFolderAdmin(localPending);
@@ -2549,7 +2686,7 @@ export default function App() {
           let pendingValue = folderAdminPendingSyncRef.current;
           if (!pendingValue) {
             try {
-              const localRaw = await AsyncStorage.getItem(STORAGE.folderAdmin);
+              const localRaw = await getLocalStorageRaw(STORAGE.folderAdmin);
               pendingValue = localRaw ? JSON.parse(localRaw) : null;
               if (pendingValue) folderAdminPendingSyncRef.current = pendingValue;
             } catch (_) {}
@@ -4537,16 +4674,16 @@ async function deleteGlobalItem(id) {
         positionMillis: Math.max(0, Math.floor(positionMillis || 0)),
         updatedAt: new Date().toISOString()
       };
-      const raw = await AsyncStorage.getItem(STORAGE.audioProgress);
+      const raw = await getLocalStorageRaw(STORAGE.audioProgress);
       let saved = raw ? JSON.parse(raw) : {};
       // د زړې نسخې یو واحد progress record په map بدلوي.
       if (!saved || Array.isArray(saved) || typeof saved !== 'object') saved = {};
       if (saved.resourceId) { const legacy = saved; saved = { [legacy.resourceId]: legacy }; }
       saved[resourceId] = progress;
       saved._last = progress;
-      await AsyncStorage.setItem(STORAGE.audioProgress, JSON.stringify(saved));
+      await setLocalStorageRaw(STORAGE.audioProgress, JSON.stringify(saved));
       setResumeEntry({ ...progress, type: 'audio' });
-      setAudioHistory(previous => { const next = previous.map(row => row.id === resourceId ? { ...row, lastPositionMillis: progress.positionMillis, playedAt: progress.updatedAt } : row); AsyncStorage.setItem(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
+      setAudioHistory(previous => { const next = previous.map(row => row.id === resourceId ? { ...row, lastPositionMillis: progress.positionMillis, playedAt: progress.updatedAt } : row); setLocalStorageRaw(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
     } catch (error) {}
   }
 
@@ -4564,7 +4701,7 @@ async function deleteGlobalItem(id) {
   async function getOfflineMediaUri(remoteUri) {
     if (!remoteUri) return null;
     try {
-      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const raw = await getLocalStorageRaw(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
       const localUri = saved[getOfflineMediaKey(remoteUri)] || saved[remoteUri];
       if (!localUri) return null;
@@ -4585,7 +4722,7 @@ async function deleteGlobalItem(id) {
       const remainingUris = new Set(remainingItems.flatMap(collect));
       const removedUris = new Set(removedItems.flatMap(collect).filter(uri => !remainingUris.has(uri)));
       if (!removedUris.size) return;
-      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const raw = await getLocalStorageRaw(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
       let changed = false;
       for (const uri of removedUris) {
@@ -4594,7 +4731,7 @@ async function deleteGlobalItem(id) {
         const cover = saved[`${uri}::cover`];
         if (cover) { try { await FileSystem.deleteAsync(cover, { idempotent: true }); } catch (_) {} delete saved[`${uri}::cover`]; changed = true; }
       }
-      if (changed) await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+      if (changed) await setLocalStorageRaw(STORAGE.offlineMedia, JSON.stringify(saved));
     } catch (error) { console.warn('Offline files cleanup skipped:', error?.message || error); }
   }
 
@@ -4631,7 +4768,7 @@ async function deleteGlobalItem(id) {
         tempChunk = `${directory}${stableId}.download-part`;
         const existingPart = await FileSystem.getInfoAsync(destination);
         let offset = existingPart.exists ? Number(existingPart.size || 0) : 0;
-        const resumeRaw = await AsyncStorage.getItem(STORAGE.offlineDownloadResume);
+        const resumeRaw = await getLocalStorageRaw(STORAGE.offlineDownloadResume);
         const resumeStore = resumeRaw ? JSON.parse(resumeRaw) : {};
         const savedResume = resumeStore[mediaKey] || {};
         let totalBytes = Number(savedResume.totalBytes || 0);
@@ -4646,15 +4783,15 @@ async function deleteGlobalItem(id) {
 
         // که اپ د وروستي chunk له لیکلو وروسته، خو د manifest له ثبت مخکې بند شوی وي، فایل بشپړ پېژنو.
         if (totalBytes > 0 && offset === totalBytes) {
-          const rawOffline = await AsyncStorage.getItem(STORAGE.offlineMedia);
+          const rawOffline = await getLocalStorageRaw(STORAGE.offlineMedia);
           const offlineMap = rawOffline ? JSON.parse(rawOffline) : {};
           offlineMap[mediaKey] = destination;
           offlineMap[remoteUri] = destination;
           offlineMap[`${mediaKey}::filename`] = `${safeName}${extension}`;
           offlineMap[`${remoteUri}::filename`] = `${safeName}${extension}`;
-          await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(offlineMap));
+          await setLocalStorageRaw(STORAGE.offlineMedia, JSON.stringify(offlineMap));
           delete resumeStore[mediaKey];
-          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          await setLocalStorageRaw(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
           return destination;
         }
 
@@ -4684,7 +4821,7 @@ async function deleteGlobalItem(id) {
           if (!tempInfo.exists || !Number(tempInfo.size)) throw new Error('د ډاونلوډ برخه تشه ده.');
           // د فایل ټولیزه اندازه تر append مخکې خوندي کوو؛ که برېښنا د append پر مهال پرې شي، په بل ځل به offset له فایل څخه ولوستل شي.
           resumeStore[mediaKey] = { fileUri: destination, totalBytes, downloadedBytes: offset, displayName: safeName, mimeType, updatedAt: Date.now() };
-          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          await setLocalStorageRaw(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
           const base64Chunk = await FileSystem.readAsStringAsync(tempChunk, { encoding: FileSystem.EncodingType.Base64 });
           await ReactNativeBlobUtil.fs.appendFile(destinationPath, base64Chunk, 'base64');
           offset += Number(tempInfo.size || 0);
@@ -4693,7 +4830,7 @@ async function deleteGlobalItem(id) {
           const percent = totalBytes > 0 ? Math.min(100, Math.floor(offset / totalBytes * 100)) : null;
           setOfflineDownloadProgress({ mediaKey, name: safeName, written: offset, expected: totalBytes, percent, complete: false, resumed: offset > Number(tempInfo.size || 0) });
           resumeStore[mediaKey] = { fileUri: destination, totalBytes, downloadedBytes: offset, displayName: safeName, mimeType, updatedAt: Date.now() };
-          await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+          await setLocalStorageRaw(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
           if (chunkResult.status === 200) break; // سرور ټول فایل په یوه ځواب کې ورکړی.
           if (!tempInfo.size || tempInfo.size < chunkSize) break;
         }
@@ -4701,7 +4838,7 @@ async function deleteGlobalItem(id) {
         const finalUri = existingOffline || destination;
         const finalInfo = await FileSystem.getInfoAsync(finalUri);
         if (!finalInfo.exists || !Number(finalInfo.size) || (!existingOffline && totalBytes > 0 && Number(finalInfo.size) !== totalBytes)) throw new Error('فایل لا بشپړ نه دی؛ پاتې برخه به د بلې هڅې پر مهال دوام وکړي.');
-        const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+        const raw = await getLocalStorageRaw(STORAGE.offlineMedia);
         const saved = raw ? JSON.parse(raw) : {};
         saved[mediaKey] = finalUri;
         saved[remoteUri] = finalUri;
@@ -4721,9 +4858,9 @@ async function deleteGlobalItem(id) {
             if (offlineCoverUri) saved[`${remoteUri}::cover`] = offlineCoverUri;
           } catch (coverError) { console.warn('Offline cover download skipped:', coverError?.message || coverError); }
         }
-        await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+        await setLocalStorageRaw(STORAGE.offlineMedia, JSON.stringify(saved));
         delete resumeStore[mediaKey];
-        await AsyncStorage.setItem(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
+        await setLocalStorageRaw(STORAGE.offlineDownloadResume, JSON.stringify(resumeStore));
         setOfflineDownloadProgress({ mediaKey, name: safeName, written: totalBytes || finalInfo.size, expected: totalBytes || finalInfo.size, percent: 100, complete: true });
         setTimeout(() => setOfflineDownloadProgress(current => current?.mediaKey === mediaKey ? null : current), 2500);
         setCloudflareStatus('فایل په دې موبایل کې د افلاین کارونې لپاره خوندي شو.');
@@ -4819,7 +4956,7 @@ async function deleteGlobalItem(id) {
 
   async function loadOfflineLibrary() {
     try {
-      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const raw = await getLocalStorageRaw(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
       const seenLocalFiles = new Set();
       const rows = Object.entries(saved || {}).filter(([remote, local]) => !remote.startsWith('__mirath_media__:') && !remote.endsWith('::cover') && !remote.endsWith('::filename') && typeof local === 'string').filter(([remoteUri, localUri]) => { if (seenLocalFiles.has(localUri)) return false; seenLocalFiles.add(localUri); return true; }).map(([remoteUri, localUri]) => {
@@ -4846,10 +4983,10 @@ async function deleteGlobalItem(id) {
   async function removeOfflineLibraryFile(row) {
     try {
       await FileSystem.deleteAsync(row.localUri, { idempotent: true });
-      const raw = await AsyncStorage.getItem(STORAGE.offlineMedia);
+      const raw = await getLocalStorageRaw(STORAGE.offlineMedia);
       const saved = raw ? JSON.parse(raw) : {};
       for (const [key, value] of Object.entries(saved)) { if (value === row.localUri || key === row.remoteUri || key === `${row.remoteUri}::cover`) delete saved[key]; }
-      await AsyncStorage.setItem(STORAGE.offlineMedia, JSON.stringify(saved));
+      await setLocalStorageRaw(STORAGE.offlineMedia, JSON.stringify(saved));
       setOfflineLibraryRows(current => current.filter(item => item.remoteUri !== row.remoteUri));
     } catch (error) { Alert.alert('حذف ونه شو', error?.message || 'فایل له موبایل څخه لرې نه شو.'); }
   }
@@ -5071,7 +5208,7 @@ async function deleteGlobalItem(id) {
       let startAt = Number.isFinite(requestedPosition) ? requestedPosition : Math.max(0, Number(item.audioStartSeconds || 0)) * 1000;
       const endAt = item.audioEndSeconds == null || item.audioEndSeconds === '' ? null : Math.max(0, Number(item.audioEndSeconds)) * 1000;
       if (!Number.isFinite(requestedPosition)) {
-        const saved = await AsyncStorage.getItem(STORAGE.audioProgress);
+        const saved = await getLocalStorageRaw(STORAGE.audioProgress);
         if (saved) {
           const stored = JSON.parse(saved);
           const progressKey = item.progressKey || String(item.id).split('::')[0];
@@ -5106,7 +5243,7 @@ async function deleteGlobalItem(id) {
       audioItemRef.current = item;
       if (!item.previewOnly) {
         const historyRow = { id: String(item.id).split('::')[0], title: item.title || 'بې نومه بیان', scholar: item.scholar || '', section: item.section || '', lastPositionMillis: Math.max(0, startAt), playedAt: new Date().toISOString() };
-        setAudioHistory(previous => { const next = [historyRow, ...previous.filter(row => row.id !== historyRow.id)].slice(0, 100); AsyncStorage.setItem(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
+        setAudioHistory(previous => { const next = [historyRow, ...previous.filter(row => row.id !== historyRow.id)].slice(0, 100); setLocalStorageRaw(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
       }
       const premiumHeaders = item?.premiumSession ? await getMediaAuthHeaders() : undefined;
       const audioSource = premiumHeaders ? { uri: item.audio, headers: premiumHeaders } : (offlineUri || item.audio);
@@ -5406,13 +5543,13 @@ async function deleteGlobalItem(id) {
     if (!item?.id) return;
     try {
       const progress = { resourceId: item.id, title: item.title || 'کتاب', uri: item.pdf, page: Math.max(1, Number(page) || 1), updatedAt: new Date().toISOString() };
-      const raw = await AsyncStorage.getItem(STORAGE.pdfProgress);
+      const raw = await getLocalStorageRaw(STORAGE.pdfProgress);
       let saved = raw ? JSON.parse(raw) : {};
       if (!saved || Array.isArray(saved) || typeof saved !== 'object') saved = {};
       if (saved.resourceId) { const legacy = saved; saved = { [legacy.resourceId]: legacy }; }
       saved[item.id] = progress;
       saved._last = progress;
-      await AsyncStorage.setItem(STORAGE.pdfProgress, JSON.stringify(saved));
+      await setLocalStorageRaw(STORAGE.pdfProgress, JSON.stringify(saved));
       setResumeEntry({ ...progress, type: 'pdf' });
     } catch (error) {}
   }
@@ -5435,7 +5572,7 @@ async function deleteGlobalItem(id) {
     let targetPage = page || item.pdfPageStart || item.pdfPage || null;
     if (!page) {
       try {
-        const saved = await AsyncStorage.getItem(STORAGE.pdfProgress);
+        const saved = await getLocalStorageRaw(STORAGE.pdfProgress);
         if (saved) {
           const progressMap = JSON.parse(saved);
           const progress = progressMap?.[item.id] || (progressMap?.resourceId === item.id ? progressMap : null);
@@ -5582,7 +5719,7 @@ async function deleteGlobalItem(id) {
     let archiveUri = '';
     try {
       const allKeys = Object.values(STORAGE).filter(key => key !== STORAGE.global);
-      const entries = await AsyncStorage.multiGet(allKeys);
+      const entries = await Promise.all(allKeys.map(async key => [key, await getLocalStorageRaw(key)]));
       const storage = {};
       entries.forEach(([key, value]) => { if (value !== null) storage[key] = value; });
       const globalRaw = await getGlobalStorageRaw();
@@ -5685,7 +5822,7 @@ async function deleteGlobalItem(id) {
             try {
               for (const [key, value] of legacyEntries) {
                 if (key === STORAGE.global) await setGlobalStorageRaw(value);
-                else await AsyncStorage.setItem(key, value);
+                else await setLocalStorageRaw(key, value);
               }
               await loadAllData();
               Alert.alert('بریالی شو', 'د JSON بیک‌اپ معلومات بېرته راوګرځېدل. د آډیو او PDF اصلي فایلونه په دې پخواني بیک‌اپ کې نه وو.');
@@ -5751,10 +5888,10 @@ async function deleteGlobalItem(id) {
           } },
           { text: 'هو، بېرته یې راوړه', style: 'destructive', onPress: async () => {
             try {
-              if (missingStorageKeys.length) await AsyncStorage.multiRemove(missingStorageKeys);
+              if (missingStorageKeys.length) await Promise.all(missingStorageKeys.map(key => removeLocalStorageRaw(key)));
               for (const [key, value] of restoredEntries) {
                 if (key === STORAGE.global) await setGlobalStorageRaw(value);
-                else await AsyncStorage.setItem(key, value);
+                else await setLocalStorageRaw(key, value);
               }
               await loadAllData();
               Alert.alert('بریالی شو', `معلومات او ${mediaEntries.length} فایلونه بېرته راوګرځېدل.`);
@@ -5876,7 +6013,7 @@ async function deleteGlobalItem(id) {
       // د ورځې محاسبه په موبایل کې ساتل کېږي؛ د بیا ښودلو لپاره انټرنېټ ته اړتیا نشته.
       const now = new Date();
       const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      AsyncStorage.setItem('mirath_prayer_cache_v1', JSON.stringify({
+      setLocalStorageRaw('mirath_prayer_cache_v1', JSON.stringify({
         dateKey,
         latitude,
         longitude,
@@ -5890,7 +6027,7 @@ async function deleteGlobalItem(id) {
     } catch (error) {
       // که د محاسبې پر مهال ستونزه وي، د همدې ورځې خوندي شوي وختونه وکاروه.
       try {
-        const raw = await AsyncStorage.getItem('mirath_prayer_cache_v1');
+        const raw = await getLocalStorageRaw('mirath_prayer_cache_v1');
         const cached = raw ? JSON.parse(raw) : null;
         const now = new Date();
         const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
@@ -8182,9 +8319,9 @@ async function deleteGlobalItem(id) {
         trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: scheduledAt }
       });
       const saved = { id: `audio-start-${Date.now()}`, notificationId, audioId: String(item.id), title: item.title || 'بیان', date: dateText, time: timeText, createdAt: new Date().toISOString() };
-      const raw = await AsyncStorage.getItem('mirath_audio_start_schedules');
+      const raw = await getLocalStorageRaw('mirath_audio_start_schedules');
       const schedules = raw ? JSON.parse(raw) : [];
-      await AsyncStorage.setItem('mirath_audio_start_schedules', JSON.stringify([saved, ...schedules]));
+      await setLocalStorageRaw('mirath_audio_start_schedules', JSON.stringify([saved, ...schedules]));
       setAudioScheduleNotice(`ثبت شو: ${dateText} · ${timeText}`);
       Alert.alert('مهالویش ثبت شو', 'په ټاکلي وخت به خبرتیا ښکاره شي. که اپلیکیشن پرانیستی او فعال وي، بیان به خپله پیل شي؛ د Android د شالید محدودیت له امله د اپ له بشپړ تړل کېدو سره د غږ اتومات پیل تضمین نه دی.');
     } catch (error) {
@@ -9518,7 +9655,7 @@ async function deleteGlobalItem(id) {
       ? learningProgress.filter(id => id !== itemId)
       : [...learningProgress, itemId];
     setLearningProgress(updated);
-    await AsyncStorage.setItem(STORAGE.learningProgress, JSON.stringify(updated));
+    await setLocalStorageRaw(STORAGE.learningProgress, JSON.stringify(updated));
   }
 
   function openLearningItem(item) {
