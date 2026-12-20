@@ -86,3 +86,17 @@ CREATE TABLE IF NOT EXISTS qa_answer_downloads (
 );
 CREATE INDEX IF NOT EXISTS idx_qa_answer_downloads_question
   ON qa_answer_downloads(question_id, media_id);
+
+
+-- Additive indexes for the most expensive D1 reads observed in production.
+-- Existing tables and records are preserved.
+CREATE INDEX IF NOT EXISTS idx_documents_collection_updated
+  ON documents(collection_name, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_documents_collection_docid
+  ON documents(collection_name, doc_id ASC);
+CREATE INDEX IF NOT EXISTS idx_documents_collection_status_docid
+  ON documents(collection_name, JSON_EXTRACT(data, '$.status'), doc_id ASC);
+CREATE INDEX IF NOT EXISTS idx_documents_collection_scope_status_docid
+  ON documents(collection_name, JSON_EXTRACT(data, '$.scopeKey'), JSON_EXTRACT(data, '$.status'), doc_id ASC);
+CREATE INDEX IF NOT EXISTS idx_documents_sitta_lookup
+  ON documents(collection_name, JSON_EXTRACT(data, '$.item.contentType'), JSON_EXTRACT(data, '$.item.sittaBookId'), JSON_EXTRACT(data, '$.item.sittaKitabName'), JSON_EXTRACT(data, '$.status'), doc_id ASC);
