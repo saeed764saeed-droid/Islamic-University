@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "اسلامي علمي کتابتون",
+    "name": "ألجامعة الإسلامية",
     "slug": "islami-knowledge",
     "owner": "bookstore13579s-team",
     "version": "1.0.4",
@@ -25,7 +25,7 @@
         "projectId": "1b602cea-3e42-4e0e-a926-42ec9612742d"
       }
     },
-    "description": "اسلامي علمي کتابتون",
+    "description": "ألجامعة الإسلامية",
     "icon": "./assets/app-icon.png",
     "newArchEnabled": false
   }

@@ -594,33 +594,34 @@ const SIHAH_SITTA_KITAB_TITLES = {
 
 // د کورپاڼې د ډیزاین د شخصي تنظیماتو اصلي ارزښتونه
 const DEFAULT_HOME_DESIGN = {
-  pageBackground: '#E8EEE8',
-  headerBackground: '#064027',
-  prayerBackground: '#08452C',
+  appTitle: 'ألجامعة الإسلامية',
+  pageBackground: '#D9B43F',
+  headerBackground: '#064B32',
+  prayerBackground: '#075033',
   prayerTiles: {
-    fajr: { background: '#123F35', textColor: '#FFFFFF' },
-    sunrise: { background: '#5A4822', textColor: '#FFFFFF' },
-    dhuhr: { background: '#164B68', textColor: '#FFFFFF' },
-    asr: { background: '#59402D', textColor: '#FFFFFF' },
-    maghrib: { background: '#56334A', textColor: '#FFFFFF' },
-    isha: { background: '#252F59', textColor: '#FFFFFF' }
+    fajr: { background: '#F5F0DE', textColor: '#173B2B' },
+    sunrise: { background: '#F5F0DE', textColor: '#173B2B' },
+    dhuhr: { background: '#F5F0DE', textColor: '#173B2B' },
+    asr: { background: '#F5F0DE', textColor: '#173B2B' },
+    maghrib: { background: '#F5F0DE', textColor: '#173B2B' },
+    isha: { background: '#D9B43F', textColor: '#173B2B' }
   },
   hideEmptyFoldersForPublic: false,
-  audioPlayerBackground: '#173D2B',
+  audioPlayerBackground: '#064B32',
   audioPlayerTextColor: '#F8F4E8',
   audioPlayerIconColor: '#D6B56D',
   audioPlayerBorderColor: '#D6B56D',
   audioPlayerFontFamily: 'System',
-  prayerGlobalBackground: '#0A4A2D',
+  prayerGlobalBackground: '#075033',
   prayerGlobalTextColor: '#FFFFFF',
   prayerGlobalFontFamily: 'System',
-  activePrayerBackground: '#D4AF37',
+  activePrayerBackground: '#D9B43F',
   activePrayerTextColor: '#123B2B',
-  navBackground: '#022417',
+  navBackground: '#03442D',
   folderBackground: '#075033',
   folderTextColor: '#FFFFFF',
   folderIconColor: '#E4C879',
-  folderBorderColor: '#E4C879',
+  folderBorderColor: '#754321',
   folderBorderWidth: 2,
   folderBorderStyle: 'solid',
   folderRadius: 14,
@@ -5265,6 +5266,14 @@ async function deleteGlobalItem(id) {
       const premiumHeaders = item?.premiumSession ? await getMediaAuthHeaders() : undefined;
       const audioSource = premiumHeaders ? { uri: item.audio, headers: premiumHeaders } : (offlineUri || item.audio);
       const player = createAudioPlayer(audioSource, { updateInterval: 500, downloadFirst: false });
+      // عامه درس: پلې بیک سمدستي د stream له لارې پیلېږي؛ په شالید کې یې آفلاین کاپي هم خوندي کېږي.
+      // خصوصي/پریمیم او preview درسونه په اوتومات ډول نه ډاونلوډوو.
+      const isProtectedAudio = !!(item?.isPrivate || item?.isPremium || item?.premiumOnly || item?.accessType === 'private' || item?.visibility === 'private' || item?.courseAccess === 'private' || item?.premiumCourseId || item?.premiumLessonId || item?.previewOnly || item?.premiumSession);
+      if (!isProtectedAudio && item?.audio) {
+        const audioFileName = `${String(item.title || 'درس').replace(/[\\/:*?"<>|]/g, '_')}.mp3`;
+        Promise.resolve().then(() => downloadMediaForOffline(item.audio, audioFileName, 'audio/mpeg', '', { silent: true }))
+          .catch(error => console.warn('Background lesson download failed:', error?.message || error));
+      }
       audioSoundRef.current = player;
       player.addListener('playbackStatusUpdate', status => {
         if (!status.isLoaded) return;
