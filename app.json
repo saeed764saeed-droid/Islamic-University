@@ -2,7 +2,7 @@
   "expo": {
     "name": "ألجامعة الإسلامية",
     "slug": "islami-knowledge",
-    "owner": "bookstore13579s-team",
+    "owner": "nasnas",
     "version": "1.0.4",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -22,7 +22,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "1b602cea-3e42-4e0e-a926-42ec9612742d"
+        "projectId": "53f07699-36ba-42c1-82d5-fc060f68a0ef"
       }
     },
     "description": "ألجامعة الإسلامية",
