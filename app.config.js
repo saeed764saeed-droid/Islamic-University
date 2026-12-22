@@ -1,4 +1,3 @@
- 
 const {
   withDangerousMod,
   withPlugins
@@ -12,6 +11,8 @@ function withGradleDownloadMirror(config) {
     "android",
     async (config) => {
       const androidRoot = config.modRequest.platformProjectRoot;
+
+      // Keep the existing Gradle download mirror.
       const wrapperFile = path.join(
         androidRoot,
         "gradle",
@@ -19,10 +20,7 @@ function withGradleDownloadMirror(config) {
         "gradle-wrapper.properties"
       );
 
-      let wrapperContents = await fs.promises.readFile(
-        wrapperFile,
-        "utf8"
-      );
+      let wrapperContents = await fs.promises.readFile(wrapperFile, "utf8");
 
       if (!/^distributionUrl=.*$/m.test(wrapperContents)) {
         throw new Error("Gradle distributionUrl not found");
@@ -33,13 +31,10 @@ function withGradleDownloadMirror(config) {
         "distributionUrl=https\\://downloads.gradle.org/distributions/gradle-8.14.3-bin.zip"
       );
 
-      await fs.promises.writeFile(
-        wrapperFile,
-        wrapperContents,
-        "utf8"
-      );
+      await fs.promises.writeFile(wrapperFile, wrapperContents, "utf8");
 
-      // Reduce APK size: keep ARM phone architectures and shrink release code/resources.
+      // Android phones only: keep 32-bit and 64-bit ARM.
+      // iOS builds are not changed by this Android-only mod.
       const gradlePropertiesFile = path.join(androidRoot, "gradle.properties");
       let gradleProperties = await fs.promises.readFile(
         gradlePropertiesFile,
@@ -52,11 +47,12 @@ function withGradleDownloadMirror(config) {
         "android.enableShrinkResourcesInReleaseBuilds": "true"
       };
 
-      const propertyLines = gradleProperties.split(/\\r?\\n/);
+      // Split on actual newline characters and replace/add each property.
+      const propertyLines = gradleProperties.split(/\r?\n/);
       for (const [key, value] of Object.entries(optimizedProperties)) {
         const prefix = key + "=";
         const existingIndex = propertyLines.findIndex((line) =>
-          line.startsWith(prefix)
+          line.trim().startsWith(prefix)
         );
         if (existingIndex >= 0) {
           propertyLines[existingIndex] = prefix + value;
@@ -64,8 +60,8 @@ function withGradleDownloadMirror(config) {
           propertyLines.push(prefix + value);
         }
       }
-      gradleProperties = propertyLines.join("\\n") + "\\n";
 
+      gradleProperties = propertyLines.join("\n").replace(/\n*$/, "\n");
       await fs.promises.writeFile(
         gradlePropertiesFile,
         gradleProperties,
