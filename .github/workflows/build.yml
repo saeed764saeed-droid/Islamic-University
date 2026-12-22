@@ -84,6 +84,38 @@ jobs:
           npx expo config --json > expo-config.json
           node -e "const c=require('./expo-config.json'); console.log('Expo slug:',c.slug); console.log('Expo projectId:',c.extra?.eas?.projectId)"
 
+      - name: Generate and verify native Android ABI filters
+        env:
+          ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
+        run: |
+          set -euo pipefail
+          npx expo prebuild --platform android --clean --no-install
+          echo "----- generated gradle.properties -----"
+          grep -E '^(reactNativeArchitectures|android.enableMinifyInReleaseBuilds|android.enableShrinkResourcesInReleaseBuilds)=' android/gradle.properties
+          echo "----- generated app/build.gradle ABI filter -----"
+          grep -n -A3 -B2 'abiFilters' android/app/build.gradle
+          python - <<'PY'
+          import os, re, sys
+          target = os.environ["ANDROID_ABI"]
+          expected = {
+              "arm64": ["arm64-v8a"],
+              "arm32": ["armeabi-v7a"],
+              "both": ["armeabi-v7a", "arm64-v8a"],
+          }[target]
+          text = open("android/app/build.gradle", encoding="utf-8").read()
+          match = re.search(r"abiFilters\s+([^\n]+)", text)
+          if not match:
+              print("ERROR: abiFilters missing from generated app/build.gradle")
+              sys.exit(1)
+          actual = re.findall(r'"([^"]+)"', match.group(1))
+          print("Generated ABI filters:", actual)
+          print("Expected ABI filters:", expected)
+          if actual != expected:
+              print("ERROR: generated Gradle ABI filters do not match selected target")
+              sys.exit(1)
+          PY
+
       - name: Build Android
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
