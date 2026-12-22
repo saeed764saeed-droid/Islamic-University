@@ -6,6 +6,26 @@ const {
 const fs = require("fs");
 const path = require("path");
 
+// Select Android CPU architectures per EAS build profile.
+// Supported values: arm64, arm32, both. Default keeps both ARM variants.
+function getAndroidArchitectures() {
+  const target = (process.env.ANDROID_ABI || "both").toLowerCase();
+
+  const architectures = {
+    arm64: "arm64-v8a",
+    arm32: "armeabi-v7a",
+    both: "armeabi-v7a,arm64-v8a"
+  };
+
+  if (!Object.prototype.hasOwnProperty.call(architectures, target)) {
+    throw new Error(
+      `Unsupported ANDROID_ABI "${target}". Use arm64, arm32, or both.`
+    );
+  }
+
+  return architectures[target];
+}
+
 function withGradleDownloadMirror(config) {
   return withDangerousMod(config, [
     "android",
@@ -42,7 +62,7 @@ function withGradleDownloadMirror(config) {
       );
 
       const optimizedProperties = {
-        reactNativeArchitectures: "armeabi-v7a,arm64-v8a",
+        reactNativeArchitectures: getAndroidArchitectures(),
         "android.enableMinifyInReleaseBuilds": "true",
         "android.enableShrinkResourcesInReleaseBuilds": "true"
       };

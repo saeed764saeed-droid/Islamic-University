@@ -8,11 +8,35 @@
       "distribution": "internal",
       "android": {
         "buildType": "apk"
+      },
+      "env": {
+        "ANDROID_ABI": "both"
+      }
+    },
+    "preview-arm64": {
+      "extends": "preview",
+      "env": {
+        "ANDROID_ABI": "arm64"
+      }
+    },
+    "preview-arm32": {
+      "extends": "preview",
+      "env": {
+        "ANDROID_ABI": "arm32"
+      }
+    },
+    "preview-both": {
+      "extends": "preview",
+      "env": {
+        "ANDROID_ABI": "both"
       }
     },
     "production": {
       "android": {
         "buildType": "app-bundle"
+      },
+      "env": {
+        "ANDROID_ABI": "both"
       }
     }
   }
