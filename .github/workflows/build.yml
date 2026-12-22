@@ -1,7 +1,18 @@
-name: Build Android APK
+name: Build Mirath Islam Android
 
 on:
   workflow_dispatch:
+    inputs:
+      build_target:
+        description: "د Android نسخې ډول وټاکئ"
+        required: true
+        type: choice
+        default: arm64
+        options:
+          - arm64
+          - arm32
+          - both
+          - play
 
 permissions:
   contents: read
@@ -25,31 +36,66 @@ jobs:
       - name: Install EAS CLI
         run: npm install --global eas-cli
 
-      - name: Verify Expo project access
-        run: eas whoami
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      - name: Select EAS build profile
+        id: target
+        shell: bash
+        run: |
+          case "${{ inputs.build_target }}" in
+            arm64)
+              echo "profile=preview-arm64" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mirath-islam-arm64-apk" >> "$GITHUB_OUTPUT"
+              ;;
+            arm32)
+              echo "profile=preview-arm32" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mirath-islam-arm32-apk" >> "$GITHUB_OUTPUT"
+              ;;
+            both)
+              echo "profile=preview-both" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mirath-islam-universal-arm-apk" >> "$GITHUB_OUTPUT"
+              ;;
+            play)
+              echo "profile=production" >> "$GITHUB_OUTPUT"
+              echo "extension=aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mirath-islam-google-play-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported build target"
+              exit 1
+              ;;
+          esac
 
-      - name: Build Android APK
-        run: eas build --platform android --profile preview --non-interactive --wait
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-
-      - name: Download completed APK
+      - name: Verify Expo account and project
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          eas build:list --platform android --build-profile preview --distribution internal --status finished --limit 1 --json > latest-build.json
+          eas whoami
+          eas project:info
+
+      - name: Build Android
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: eas build --platform android --profile "${{ steps.target.outputs.profile }}" --non-interactive --wait
+
+      - name: Download completed build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          PROFILE="${{ steps.target.outputs.profile }}"
+          EXT="${{ steps.target.outputs.extension }}"
+          eas build:list --platform android --build-profile "$PROFILE" --status finished --limit 1 --json > latest-build.json
           BUILD_URL=$(node -e "const fs=require('fs');const raw=JSON.parse(fs.readFileSync('latest-build.json','utf8'));const list=Array.isArray(raw)?raw:(raw.builds||raw.data||[]);const b=list.find(x=>x&&x.artifacts&&x.artifacts.buildUrl);if(!b){process.stderr.write(JSON.stringify(raw,null,2));process.exit(2)}process.stdout.write(b.artifacts.buildUrl)")
           test -n "$BUILD_URL"
           mkdir -p artifacts
-          curl --fail --location --retry 3 "$BUILD_URL" --output artifacts/mirath-islam.apk
-          test -s artifacts/mirath-islam.apk
+          curl --fail --location --retry 3 "$BUILD_URL" --output "artifacts/mirath-islam.$EXT"
+          test -s "artifacts/mirath-islam.$EXT"
 
-      - name: Upload APK artifact
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: mirath-islam-apk
-          path: artifacts/mirath-islam.apk
+          name: ${{ steps.target.outputs.artifact_name }}
+          path: artifacts/mirath-islam.${{ steps.target.outputs.extension }}
           if-no-files-found: error
           retention-days: 14
