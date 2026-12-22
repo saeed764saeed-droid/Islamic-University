@@ -1,6 +1,8 @@
 const {
   withDangerousMod,
-  withPlugins
+  withPlugins,
+  withGradleProperties,
+  withAppBuildGradle
 } = require("expo/config-plugins");
 
 const fs = require("fs");
@@ -23,9 +25,9 @@ function getAndroidArchitectures() {
   ).toLowerCase();
 
   const architectures = {
-    arm64: "arm64-v8a",
-    arm32: "armeabi-v7a",
-    both: "armeabi-v7a,arm64-v8a"
+    arm64: ["arm64-v8a"],
+    arm32: ["armeabi-v7a"],
+    both: ["armeabi-v7a", "arm64-v8a"]
   };
 
   if (!Object.prototype.hasOwnProperty.call(architectures, target)) {
@@ -36,14 +38,13 @@ function getAndroidArchitectures() {
     );
   }
 
-  return { target, value: architectures[target] };
+  return { target, abis: architectures[target] };
 }
 
 function setGradleProperty(contents, key, value) {
   const lines = contents.split(/\r?\n/);
   const prefix = key + "=";
   let found = false;
-
   const updated = lines.map((line) => {
     if (line.trim().startsWith(prefix)) {
       if (found) return null;
@@ -52,82 +53,80 @@ function setGradleProperty(contents, key, value) {
     }
     return line;
   }).filter((line) => line !== null);
-
   if (!found) updated.push(`${key}=${value}`);
   return updated.join("\n").replace(/\n*$/, "\n");
 }
 
-function withGradleDownloadMirrorAndAbi(config) {
+function withMirathAbiGradleProperties(config) {
+  const selected = getAndroidArchitectures();
+  config = withGradleProperties(config, (config) => {
+    const props = config.modResults;
+    const values = {
+      reactNativeArchitectures: selected.abis.join(","),
+      "android.enableMinifyInReleaseBuilds": "true",
+      "android.enableShrinkResourcesInReleaseBuilds": "true"
+    };
+    for (const [key, value] of Object.entries(values)) {
+      const existing = props.find((item) => item.type === "property" && item.key === key);
+      if (existing) existing.value = value;
+      else props.push({ type: "property", key, value });
+    }
+    return config;
+  });
+  return config;
+}
+
+function withMirathAppAbiFilters(config) {
+  const selected = getAndroidArchitectures();
+  return withAppBuildGradle(config, (config) => {
+    let src = config.modResults.contents;
+    const abiBlock = `ndk {\n            abiFilters ${selected.abis.map((abi) => `"${abi}"`).join(", ")}\n        }`;
+    if (/abiFilters\s/.test(src)) {
+      src = src.replace(/abiFilters\s+[^\n]+/g, `abiFilters ${selected.abis.map((abi) => `"${abi}"`).join(", ")}`);
+    } else {
+      const defaultConfig = /defaultConfig\s*\{/;
+      if (!defaultConfig.test(src)) {
+        throw new Error("Mirath ABI: defaultConfig block not found in android/app/build.gradle");
+      }
+      src = src.replace(defaultConfig, (match) => `${match}\n        ${abiBlock}`);
+    }
+    config.modResults.contents = src;
+    console.log(
+      `[Mirath Islam] app/build.gradle abiFilters=${selected.abis.join(",")}`
+    );
+    return config;
+  });
+}
+
+function withGradleDownloadMirror(config) {
   return withDangerousMod(config, [
     "android",
     async (config) => {
-      const androidRoot = config.modRequest.platformProjectRoot;
-
       const wrapperFile = path.join(
-        androidRoot,
+        config.modRequest.platformProjectRoot,
         "gradle",
         "wrapper",
         "gradle-wrapper.properties"
       );
-
-      let wrapperContents = await fs.promises.readFile(wrapperFile, "utf8");
-      if (!/^distributionUrl=.*$/m.test(wrapperContents)) {
+      let contents = await fs.promises.readFile(wrapperFile, "utf8");
+      if (!/^distributionUrl=.*$/m.test(contents)) {
         throw new Error("Gradle distributionUrl not found");
       }
-      wrapperContents = wrapperContents.replace(
+      contents = contents.replace(
         /^distributionUrl=.*$/m,
-        "distributionUrl=https\\://downloads.gradle.org/distributions/gradle-8.14.3-bin.zip"
+        "distributionUrl=https\\\\://downloads.gradle.org/distributions/gradle-8.14.3-bin.zip"
       );
-      await fs.promises.writeFile(wrapperFile, wrapperContents, "utf8");
-
-      const selected = getAndroidArchitectures();
-      const gradlePropertiesFile = path.join(androidRoot, "gradle.properties");
-      let gradleProperties = await fs.promises.readFile(
-        gradlePropertiesFile,
-        "utf8"
-      );
-
-      gradleProperties = setGradleProperty(
-        gradleProperties,
-        "reactNativeArchitectures",
-        selected.value
-      );
-      gradleProperties = setGradleProperty(
-        gradleProperties,
-        "android.enableMinifyInReleaseBuilds",
-        "true"
-      );
-      gradleProperties = setGradleProperty(
-        gradleProperties,
-        "android.enableShrinkResourcesInReleaseBuilds",
-        "true"
-      );
-
-      await fs.promises.writeFile(
-        gradlePropertiesFile,
-        gradleProperties,
-        "utf8"
-      );
-
-      const written = await fs.promises.readFile(gradlePropertiesFile, "utf8");
-      if (!new RegExp(`^reactNativeArchitectures=${selected.value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m").test(written)) {
-        throw new Error("Failed to apply reactNativeArchitectures to gradle.properties");
-      }
-
-      console.log(
-        `[Mirath Islam] ABI target=${selected.target}; ` +
-        `reactNativeArchitectures=${selected.value}; ` +
-        `EAS_BUILD_PROFILE=${process.env.EAS_BUILD_PROFILE || "(unset)"}`
-      );
-
+      await fs.promises.writeFile(wrapperFile, contents, "utf8");
       return config;
     }
   ]);
 }
 
 module.exports = ({ config }) => {
+  config = withMirathAbiGradleProperties(config);
+  config = withMirathAppAbiFilters(config);
   return withPlugins(
-    withGradleDownloadMirrorAndAbi(config),
+    withGradleDownloadMirror(config),
     [
       "@config-plugins/react-native-blob-util",
       "@config-plugins/react-native-pdf",
