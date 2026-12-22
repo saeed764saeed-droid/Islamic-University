@@ -74,13 +74,24 @@ jobs:
           eas whoami
           eas project:info
 
+      - name: Check selected architecture configuration
+        env:
+          ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
+        run: |
+          echo "Selected target: $ANDROID_ABI"
+          echo "Selected EAS profile: $EAS_BUILD_PROFILE"
+          npx expo config --json > expo-config.json
+          node -e "const c=require('./expo-config.json'); console.log('Expo slug:',c.slug); console.log('Expo projectId:',c.extra?.eas?.projectId)"
+
       - name: Build Android
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
         run: |
           echo "Selected target: $ANDROID_ABI"
-          echo "Selected EAS profile: ${{ steps.target.outputs.profile }}"
+          echo "Selected EAS profile: $EAS_BUILD_PROFILE"
           eas build --platform android --profile "${{ steps.target.outputs.profile }}" --non-interactive --wait
 
       - name: Download completed build
