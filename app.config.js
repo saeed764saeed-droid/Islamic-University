@@ -114,7 +114,7 @@ function withGradleDownloadMirror(config) {
       }
       contents = contents.replace(
         /^distributionUrl=.*$/m,
-        "distributionUrl=https\\\\://downloads.gradle.org/distributions/gradle-8.14.3-bin.zip"
+        "distributionUrl=https\\://downloads.gradle.org/distributions/gradle-8.14.3-bin.zip"
       );
       await fs.promises.writeFile(wrapperFile, contents, "utf8");
       return config;
