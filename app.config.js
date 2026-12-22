@@ -1,5 +1,6 @@
 const {
   withDangerousMod,
+  withGradleProperties,
   withPlugins
 } = require("expo/config-plugins");
 
@@ -24,6 +25,28 @@ function getAndroidArchitectures() {
   }
 
   return architectures[target];
+}
+
+
+function withSelectedAndroidArchitectures(config) {
+  return withGradleProperties(config, (config) => {
+    const key = "reactNativeArchitectures";
+    const value = getAndroidArchitectures();
+
+    // Remove any previous value so the generated Gradle file has one
+    // unambiguous ABI setting for this build.
+    config.modResults = config.modResults.filter(
+      (item) => !(item.type === "property" && item.key === key)
+    );
+    config.modResults.push({
+      type: "property",
+      key,
+      value
+    });
+
+    console.log(`[Mirath Islam] Android architectures: ${value}`);
+    return config;
+  });
 }
 
 function withGradleDownloadMirror(config) {
@@ -53,8 +76,7 @@ function withGradleDownloadMirror(config) {
 
       await fs.promises.writeFile(wrapperFile, wrapperContents, "utf8");
 
-      // Android phones only: keep 32-bit and 64-bit ARM.
-      // iOS builds are not changed by this Android-only mod.
+      // Keep release minification and resource shrinking enabled.
       const gradlePropertiesFile = path.join(androidRoot, "gradle.properties");
       let gradleProperties = await fs.promises.readFile(
         gradlePropertiesFile,
@@ -62,7 +84,6 @@ function withGradleDownloadMirror(config) {
       );
 
       const optimizedProperties = {
-        reactNativeArchitectures: getAndroidArchitectures(),
         "android.enableMinifyInReleaseBuilds": "true",
         "android.enableShrinkResourcesInReleaseBuilds": "true"
       };
@@ -94,8 +115,12 @@ function withGradleDownloadMirror(config) {
 }
 
 module.exports = ({ config }) => {
+  const configured = withSelectedAndroidArchitectures(
+    withGradleDownloadMirror(config)
+  );
+
   return withPlugins(
-    withGradleDownloadMirror(config),
+    configured,
     [
       "@config-plugins/react-native-blob-util",
       "@config-plugins/react-native-pdf",
