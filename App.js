@@ -15,6 +15,7 @@ import {
   Share,
   Switch,
   Platform,
+  Linking,
   ActivityIndicator,
   BackHandler,
   AppState,
@@ -106,6 +107,17 @@ const COLORS = {
   border: '#718052',
   black: '#090D0A'
 };
+
+// د ستر اډمین له خوا د تنظیمېدونکو عامه انټرنیټي ادرسونو ثابت چوکاټونه.
+const INTERNET_ADDRESS_PLATFORMS = [
+  { key: 'youtube', title: 'YouTube', pashto: 'یوټیوب', icon: 'logo-youtube', color: '#E53935' },
+  { key: 'facebook', title: 'Facebook', pashto: 'فیسبوک', icon: 'logo-facebook', color: '#4267B2' },
+  { key: 'telegram', title: 'Telegram', pashto: 'ټلګرام', icon: 'paper-plane-outline', color: '#29A9E0' },
+  { key: 'instagram', title: 'Instagram', pashto: 'انسټاګرام', icon: 'logo-instagram', color: '#D05A9D' },
+  { key: 'whatsapp', title: 'WhatsApp', pashto: 'واټس‌اپ', icon: 'logo-whatsapp', color: '#25A55B' },
+  { key: 'website', title: 'Website', pashto: 'رسمي وېب‌پاڼه', icon: 'globe-outline', color: COLORS.gold },
+  { key: 'other', title: 'Other', pashto: 'نور ادرسونه', icon: 'link-outline', color: COLORS.gold }
+];
 
 // ==================================================
 // 03 - د ذخیره کولو ثابت نومونه
@@ -784,10 +796,13 @@ export default function App() {
   const currentScreenRef = useRef('home');
   const skipNavigationCaptureRef = useRef(false);
   const [bookmarkEditor, setBookmarkEditor] = useState({ type: '', id: '', title: '', note: '' });
-  const [designFolderKey, setDesignFolderKey] = useState('section_0');
+  const [designFolderKey, setDesignFolderKey] = useState('');
   const [designBrowseSection, setDesignBrowseSection] = useState(SECTIONS[0] || '');
   const [designBrowseScholar, setDesignBrowseScholar] = useState('');
   const [designCustomColor, setDesignCustomColor] = useState('#E4C879');
+  // د ډیزاین ټول بدلونونه لومړی د مخکتنې په حالت کې ساتل کېږي؛ تر تایید/منظورۍ مخکې عام نه خپرېږي.
+  const [designDraft, setDesignDraft] = useState(null);
+  const [designSaveBusy, setDesignSaveBusy] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1147,6 +1162,9 @@ export default function App() {
 
   const [searchText, setSearchText] = useState('');
   const [allLessonsSearch, setAllLessonsSearch] = useState('');
+  const [internetAddresses, setInternetAddresses] = useState({});
+  const [internetAddressesDraft, setInternetAddressesDraft] = useState({});
+  const [internetAddressesSaving, setInternetAddressesSaving] = useState(false);
   const [allLessonsSelectedScholar, setAllLessonsSelectedScholar] = useState('');
   const [allLessonsSelectedSection, setAllLessonsSelectedSection] = useState('');
   const [allLessonsSelectedFolder, setAllLessonsSelectedFolder] = useState('');
@@ -2727,6 +2745,10 @@ export default function App() {
         saveData(STORAGE.scholarNames, config.scholarNames);
       }
       if (config.scholarTaxonomy) { setScholarTaxonomy(config.scholarTaxonomy); saveData(STORAGE.scholarTaxonomy, config.scholarTaxonomy); }
+      if (config.internetAddresses && typeof config.internetAddresses === 'object') {
+        setInternetAddresses(old => JSON.stringify(old) === JSON.stringify(config.internetAddresses) ? old : config.internetAddresses);
+        setInternetAddressesDraft(old => Object.keys(old || {}).length ? old : config.internetAddresses);
+      }
       if (config.homeDesign || config.visualSettings) {
         setSettings(old => {
           const next = { ...old, ...(config.visualSettings || {}), ...(config.homeDesign ? { homeDesign: { ...(old.homeDesign || {}), ...config.homeDesign } } : {}) };
@@ -2738,7 +2760,70 @@ export default function App() {
     return unsubscribe;
   }, [loading]);
 
-  const homeDesign = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) };
+  const homeDesign = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}), ...(screen === 'homeDesign' && designDraft ? designDraft : {}) };
+  const selectedDesignPreview = { ...homeDesign, ...(homeDesign.perFolder?.[designFolderKey] || {}) };
+  const emptyFolderVisibility = { hideEmptyRootForStaff: true, hideEmptyChildForStaff: true, hideEmptyScholarRootForStaff: true, hideEmptyScholarChildForStaff: true, ...(folderAdmin.emptyFolderVisibility || {}) };
+  const isSuperAdmin = cloudflareRole === 'superadmin';
+
+  function normalizeInternetAddress(raw) {
+    const value = String(raw || '').trim();
+    if (!value) return '';
+    const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`;
+    try {
+      const parsed = new URL(candidate);
+      if (!['https:', 'http:'].includes(parsed.protocol) || !parsed.hostname || !parsed.hostname.includes('.')) return null;
+      return parsed.toString();
+    } catch (_) { return null; }
+  }
+
+  async function saveInternetAddresses() {
+    if (!isSuperAdmin || !cloudflareUser) {
+      Alert.alert('اجازه نشته', 'د انټرنیټي ادرسونو د تنظیم واک یوازې له ننوتلي ستر اډمین سره دی.');
+      return;
+    }
+    const next = {};
+    for (const platform of INTERNET_ADDRESS_PLATFORMS) {
+      const raw = internetAddressesDraft?.[platform.key] || '';
+      const normalized = normalizeInternetAddress(raw);
+      if (normalized === null) {
+        Alert.alert('ناسم لینک', `د ${platform.pashto} ادرس سم نه دی. د https:// یا http:// بشپړ لینک ولیکئ.`);
+        return;
+      }
+      if (normalized) next[platform.key] = normalized;
+    }
+    setInternetAddressesSaving(true);
+    try {
+      const result = await setDocOnline(doc(db, 'appConfig', 'public'), {
+        internetAddresses: next,
+        internetAddressesUpdatedBy: cloudflareUser.uid,
+        internetAddressesUpdatedAt: serverTimestamp()
+      }, { merge: true });
+      if (result?.queued || result?.queuedOffline || result?.success === false) {
+        throw new Error('د ادرسونو تنظیم سرور ته په بشپړ ډول ونه رسېد. انټرنیټ وګورئ او بیا هڅه وکړئ.');
+      }
+      setInternetAddresses(next);
+      setInternetAddressesDraft(next);
+      Alert.alert('خوندي شول', 'د انټرنیټي ادرسونو بدلونونه په مرکزي Cloudflare تنظیماتو کې خوندي شول.');
+    } catch (error) {
+      Alert.alert('د خوندي کولو ستونزه', error?.message || 'د ادرسونو خوندي کول ناکام شول.');
+    } finally { setInternetAddressesSaving(false); }
+  }
+
+  async function openInternetAddress(raw) {
+    const url = normalizeInternetAddress(raw);
+    if (!url) return;
+    try {
+      const supported = await Linking.canOpenURL(url);
+      if (!supported) throw new Error('دا لینک په دې وسیله نه پرانیستل کېږي.');
+      await Linking.openURL(url);
+    } catch (error) { Alert.alert('د لینک ستونزه', error?.message || 'لینک پرانیستل نه شو.'); }
+  }
+
+  async function setEmptyFolderVisibility(key, value) {
+    if (!isSuperAdmin) { Alert.alert('اجازه نشته', 'یوازې ستر اډمین د تشو فولډرونو د ښکاره کولو او پټولو واک لري.'); return; }
+    const next = { ...folderAdmin, emptyFolderVisibility: { ...emptyFolderVisibility, [key]: value === true } };
+    await saveFolderAdmin(next, 'manageFolders');
+  }
 
   function getHomeFolderDesign(key) {
     return { ...homeDesign, ...(homeDesign.perFolder?.[key] || {}) };
@@ -2750,9 +2835,10 @@ export default function App() {
   }
 
   function getAcademicFolderDesign(section, folder, scholar = '') {
+    const scholarWide = scholar ? (homeDesign.perFolder?.[academicFolderDesignKey('__SCHOLAR__', '__ALL__', scholar)] || {}) : {};
     const sectionWide = homeDesign.perFolder?.[academicFolderDesignKey(section, '__ALL__', scholar)] || {};
     const exact = homeDesign.perFolder?.[academicFolderDesignKey(section, folder, scholar)] || {};
-    return { ...homeDesign, ...sectionWide, ...exact };
+    return { ...homeDesign, ...scholarWide, ...sectionWide, ...exact };
   }
 
   async function updateHomeDesign(patch, folderKey = null) {
@@ -2760,34 +2846,60 @@ export default function App() {
       Alert.alert('اجازه نشته', 'ستاسو حساب د کورپاڼې ډیزاین د بدلولو اجازه نه لري.');
       return;
     }
+    // د ډیزاین په پاڼه کې هر رنګ/اندازه یوازې په Draft کې بدلېږي؛ سرور ته د هر ټچ جلا غوښتنه نه استول کېږي.
+    if (screen === 'homeDesign') {
+      setDesignDraft(oldValue => {
+        const current = { ...DEFAULT_HOME_DESIGN, ...(oldValue || settings.homeDesign || {}) };
+        if (folderKey) return { ...current, perFolder: { ...(current.perFolder || {}), [folderKey]: { ...(current.perFolder?.[folderKey] || {}), ...patch } } };
+        return { ...current, ...patch };
+      });
+      return;
+    }
     const current = { ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) };
-    let next;
-    if (folderKey) {
-      next = {
-        ...current,
-        perFolder: {
-          ...(current.perFolder || {}),
-          [folderKey]: { ...(current.perFolder?.[folderKey] || {}), ...patch }
+    const next = folderKey
+      ? { ...current, perFolder: { ...(current.perFolder || {}), [folderKey]: { ...(current.perFolder?.[folderKey] || {}), ...patch } } }
+      : { ...current, ...patch };
+    if (cloudflareUser) {
+      try {
+        const result = await setDocOnline(doc(db, 'appConfig', 'public'), { homeDesign: next, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+        if (result?.queued === true) {
+          Alert.alert('د منظورۍ انتظار', 'ډیزاین د ستر اډمین د منظورۍ په کتار کې ثبت شو؛ تر منظورۍ مخکې به په عامه بڼه نه بدلېږي.');
+          return;
         }
-      };
-    } else {
-      next = { ...current, ...patch };
+        if (result?.queuedOffline || result?.success === false) throw new Error('سرور ډیزاین ونه مانه.');
+      } catch (error) {
+        Alert.alert('د نړیوال ډیزاین ستونزه', `ډیزاین سرور ته ونه لېږل شو؛ پخوانی ډیزاین فعال پاتې شو: ${String(error?.message || error).slice(0, 220)}`);
+        return;
+      }
     }
     await updateSettings({ homeDesign: next });
-    if (cloudflareUser && hasPermission('editHomeDesign')) {
-      try {
-        const cloudResult = await setDocOnline(doc(db, 'appConfig', 'public'), {
-          homeDesign: next,
-          updatedBy: cloudflareUser.uid,
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-        if (cloudResult?.queuedOffline || cloudResult?.queued || cloudResult?.success === false) {
-          throw new Error('د نړیوال ډیزاین بدلون لا تر اوسه په D1 کې نه دی ثبت شوی.');
+  }
+
+  async function saveHomeDesignDraft() {
+    if (designSaveBusy) return;
+    const next = { ...DEFAULT_HOME_DESIGN, ...(designDraft || settings.homeDesign || {}) };
+    if (cloudflareUser && !hasPermission('editHomeDesign')) {
+      Alert.alert('اجازه نشته', 'ستاسو حساب د ډیزاین د بدلون اجازه نه لري.');
+      return;
+    }
+    setDesignSaveBusy(true);
+    try {
+      if (cloudflareUser) {
+        const result = await setDocOnline(doc(db, 'appConfig', 'public'), { homeDesign: next, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+        if (result?.queued || result?.queuedOffline) {
+          setDesignDraft(null);
+          Alert.alert('د تایید غوښتنه ثبت شوه', 'ډیزاین لا عام نه دی شوی. د ستر اډمین له منظورۍ وروسته به په ټولو موبایلونو کې تطبیق شي.');
+          return;
         }
-      } catch (error) {
-        const detail = String(error?.message || error || 'ناپېژندل شوې ستونزه').slice(0, 260);
-        Alert.alert('د نړیوال ډیزاین ستونزه', `ډیزاین په دې موبایل کې خوندي شو، خو نړیوال تنظیم ته ونه لېږل شو. د سرور خطا: ${detail}`);
+        if (result?.success === false) throw new Error('سرور د ډیزاین بدلون ونه مانه.');
       }
+      await updateSettings({ homeDesign: next });
+      setDesignDraft(null);
+      Alert.alert('بریالی', 'ډیزاین تایید او خوندي شو.');
+    } catch (error) {
+      Alert.alert('د ډیزاین د ثبت ستونزه', String(error?.message || error || 'د سرور ځواب ترلاسه نه شو.'));
+    } finally {
+      setDesignSaveBusy(false);
     }
   }
 
@@ -9521,10 +9633,9 @@ async function deleteGlobalItem(id) {
     () => {
       if (!selectedFolderParent) return [];
       const rows = getOrderedSubFolders(selectedSection, selectedFolderParent);
-      const privileged = ['superadmin','admin'].includes(String(cloudflareRole || '').toLowerCase()) || hasPermission('manageFolders');
-      return privileged || !homeDesign.hideEmptyFoldersForPublic ? rows : rows.filter(child => getFolderItemCount({ name: child }) > 0);
+      return isSuperAdmin || !emptyFolderVisibility.hideEmptyChildForStaff ? rows : rows.filter(child => getFolderItemCount({ name: child }) > 0);
     },
-    [globalItems, folderAdmin, selectedSection, selectedFolderParent, cloudflareRole, homeDesign.hideEmptyFoldersForPublic]
+    [globalItems, folderAdmin, selectedSection, selectedFolderParent, cloudflareRole, emptyFolderVisibility.hideEmptyChildForStaff]
   );
   const rootFolderDirectItems = useMemo(() => {
     const rootName = getFolderNameValue(selectedFolderParent);
@@ -9821,15 +9932,18 @@ async function deleteGlobalItem(id) {
   function GoldButton({
     title,
     onPress,
-    secondary = false
+    secondary = false,
+    disabled = false
   }) {
     return (
       <TouchableOpacity
         style={[
           styles.goldButton,
-          secondary && styles.secondaryButton
+          secondary && styles.secondaryButton,
+          disabled && { opacity: 0.55 }
         ]}
         onPress={onPress}
+        disabled={disabled}
         activeOpacity={0.8}
       >
         <Text
@@ -9988,15 +10102,15 @@ async function deleteGlobalItem(id) {
                 </View>
               </View>
 
-              {/* پلټون او د ټولو درسونو ZIP ډاونلوډ؛ په یوه کرښه کې دوه مربع چوکاټونه */}
+              {/* زموږ انټرنیټي ادرسونه او د ټولو درسونو ZIP ډاونلوډ */}
               <View style={styles.homeUtilityCardsRow}>
                 <TouchableOpacity
-                  style={homeFolderCardStyle('search', styles.homeUtilityCard)}
-                  onPress={() => setScreen('search')}
+                  style={homeFolderCardStyle('internet_addresses', styles.homeUtilityCard)}
+                  onPress={() => { setInternetAddressesDraft(internetAddresses || {}); setScreen('internetAddresses'); }}
                   activeOpacity={0.82}
                 >
-                  <Ionicons name={homeDesign.homeIcons?.search || "search-outline"} size={getHomeFolderDesign('search').iconSize || 27} color={getHomeFolderDesign('search').folderIconColor || COLORS.gold} />
-                  <Text style={homeFolderTitleStyle('search', styles.homeUtilityCardTitle)}>{homeDesign.homeLabels?.search || t("پلټون...")}</Text>
+                  <Ionicons name="globe-outline" size={getHomeFolderDesign('internet_addresses').iconSize || 27} color={getHomeFolderDesign('internet_addresses').folderIconColor || COLORS.gold} />
+                  <Text style={homeFolderTitleStyle('internet_addresses', styles.homeUtilityCardTitle)}>زموږ انټرنیټي ادرسونه</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[homeFolderCardStyle('download_all', styles.homeUtilityCard), bulkDownloadBusy && { opacity: 0.75 }]}
@@ -10216,6 +10330,14 @@ async function deleteGlobalItem(id) {
               onBack={goBack}
             />
 
+            {isSuperAdmin && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د تشو فولډرونو د لیدلو تنظیمات</Text>
+              <Text style={styles.smallMuted}>دا تنظیمات یوازې د کارکوونکو او عادي کاروونکو لید بدلوي؛ فولډرونه او درسونه نه حذف کوي. ستر اډمین ټول فولډرونه ویني.</Text>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>په علمي برخو کې تش اصلي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyRootForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyRootForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>په علمي برخو کې تش فرعي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyChildForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyChildForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>د مشایخو په برخه کې تش اصلي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyScholarRootForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyScholarRootForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>د مشایخو په برخه کې تش فرعي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyScholarChildForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyScholarChildForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+            </View>}
             {hasPermission('manageFolders') && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د عالم فولډر جوړول</Text>
               <Field textColor={settings.textColor} label="د عالم نوم" value={newScholarName} onChangeText={setNewScholarName} placeholder="د عالم بشپړ نوم ولیکئ" />
@@ -10289,7 +10411,8 @@ async function deleteGlobalItem(id) {
               const count = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section)).length;
               // د علمي برخې او د عالم د فولډر لپاره یو ګډ مرکزي ترتیب وکاروه.
               const orderedSection = canonicalSection(section);
-              const folders = getOrderedSectionFolders(orderedSection).filter(folder => { const isPrivileged = ['superadmin','admin'].includes(String(cloudflareRole||'').toLowerCase()) || hasPermission('manageFolders'); return isPrivileged || !homeDesign.hideEmptyFoldersForPublic || getFolderItemCount(folder) > 0; });
+              const scholarItems = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section));
+              const folders = getOrderedSectionFolders(orderedSection).filter(folder => isSuperAdmin || !emptyFolderVisibility.hideEmptyScholarRootForStaff || scholarItems.some(item => getFolderNameValue(item.folder) === getFolderNameValue(folder.name) || getFolderNameValue(item.folderParent) === getFolderNameValue(folder.name) || getOrderedSubFolders(orderedSection, folder.name).map(getFolderNameValue).includes(getFolderNameValue(item.folder))));
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
                   <Text style={styles.listCardIcon}>▤</Text><View style={styles.flexText}><Text style={[styles.listCardTitle, { color: settings.textColor }]}>{localizeAcademicName(section, settings.language)}</Text><Text style={styles.smallMuted}>{count} {t("درسونه")} · {folders.length} {t("اصلي فولډرونه")}</Text></View><Text style={styles.lessonArrow}>{isSectionOpen ? '⌄' : '‹'}</Text>
@@ -10321,7 +10444,7 @@ async function deleteGlobalItem(id) {
                         <TouchableOpacity onPress={() => moveAdminFolder(orderedSection, folderIndex, 1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↓ اصلي فولډر وروسته</Text></TouchableOpacity>
                       </View> : null}
                       <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 30, marginTop: 5, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#1B3629', borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '700' }}>{t("د همدې فولډر درسونه")}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
-                      {getOrderedSubFolders(orderedSection, folder.name).map((child, childIndex) => {
+                      {getOrderedSubFolders(orderedSection, folder.name).filter(child => isSuperAdmin || !emptyFolderVisibility.hideEmptyScholarChildForStaff || globalItems.some(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName))).map((child, childIndex) => {
                         const childRows = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName));
                         return <View key={`${folderKey}::${child}`} style={{ marginRight: 43, marginTop: 5 }}>
                           <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(childIndex + 1).padStart(2, '0')}</Text></View><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
@@ -10579,6 +10702,14 @@ async function deleteGlobalItem(id) {
             />
             <GoldButton title={bulkDownloadBusy ? (bulkDownloadStatus || 'ډاونلوډ روان دی...') : '⬇ د دې علمي برخې ټول درسونه ډاونلوډ'} secondary onPress={() => downloadItemsAsZip(getAllDownloadableItems().filter(item => !item.isGeneralMaterial && canonicalSection(item.section) === canonicalSection(selectedSection)), selectedSection)} />
 
+            {isSuperAdmin && <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د تشو فولډرونو د لیدلو تنظیمات</Text>
+              <Text style={styles.smallMuted}>دا تنظیمات یوازې د کارکوونکو او عادي کاروونکو لید بدلوي؛ فولډرونه او درسونه نه حذف کوي. ستر اډمین ټول فولډرونه ویني.</Text>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>په علمي برخو کې تش اصلي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyRootForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyRootForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>په علمي برخو کې تش فرعي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyChildForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyChildForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>د مشایخو په برخه کې تش اصلي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyScholarRootForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyScholarRootForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+              <View style={styles.optionRow}><Text style={[styles.optionText,{color:settings.textColor,flex:1}]}>د مشایخو په برخه کې تش فرعي فولډرونه پټول</Text><Switch value={emptyFolderVisibility.hideEmptyScholarChildForStaff} onValueChange={v=>setEmptyFolderVisibility('hideEmptyScholarChildForStaff',v)} trackColor={{false:COLORS.border,true:COLORS.green}} thumbColor={COLORS.gold}/></View>
+            </View>}
             {hasPermission('manageFolders') && <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د فولډرونو مدیریت</Text>
               <Field textColor={settings.textColor} label="نوی فولډر جوړ کړئ" value={newSectionFolderName} onChangeText={setNewSectionFolderName} placeholder="د فولډر نوم ولیکئ" />
@@ -10587,8 +10718,7 @@ async function deleteGlobalItem(id) {
             </View>}
 
             {getOrderedSectionFolders(selectedSection).filter(folder => {
-              const isPrivileged = ['superadmin', 'admin'].includes(String(cloudflareRole || '').toLowerCase()) || hasPermission('manageFolders');
-              if (isPrivileged || !homeDesign.hideEmptyFoldersForPublic) return true;
+              if (isSuperAdmin || !emptyFolderVisibility.hideEmptyRootForStaff) return true;
               return getFolderItemCount(folder) > 0;
             }).map((folder, index) => {
               const count = getFolderItemCount(folder);
@@ -12865,8 +12995,8 @@ async function deleteGlobalItem(id) {
                   <GoldButton title="د منظورۍ په تمه غوښتنې تازه کړه" secondary onPress={loadApprovalRequests} />
                   {approvalRequests.map(item => <View key={item.id} style={{borderTopWidth:1,borderColor:COLORS.border,paddingVertical:9}}>
                     <Text style={{color:COLORS.white,textAlign:'left',fontWeight:'bold'}}>{item.actorEmail || item.actorUid}</Text>
-                    <Text style={styles.smallMuted}>عملیه: {item.payload?.action || item.payload?.path || item.kind} · {item.createdAt || ''}</Text>
-                    <Text style={styles.smallMuted}>غوښتنه: {item.payload?.body?.lessonId || item.payload?.path || item.payload?.action || 'د محتوا بدلون'}</Text>
+                    <Text style={styles.smallMuted}>عملیه: {item.payload?.action || (item.payload?.path === 'appConfig/public' && item.payload?.data?.homeDesign ? 'د کورپاڼې او فولډرونو ډیزاین' : item.payload?.path === 'appConfig/public' && item.payload?.data?.folderAdmin ? 'د فولډرونو او تشو فولډرونو تنظیم' : item.payload?.path) || item.kind} · {item.createdAt || ''}</Text>
+                    <Text style={styles.smallMuted}>غوښتنه: {item.payload?.body?.lessonId || (item.payload?.path === 'appConfig/public' && item.payload?.data?.homeDesign ? 'د ډیزاین بدلون؛ تر منظورۍ مخکې نه تطبیقېږي' : item.payload?.path === 'appConfig/public' && item.payload?.data?.folderAdmin ? 'د فولډرونو تنظیم؛ تر منظورۍ مخکې نه تطبیقېږي' : item.payload?.path || item.payload?.action || 'د محتوا بدلون')}</Text>
                     <View style={{flexDirection:'row-reverse',gap:8,marginTop:6}}><GoldButton title="منظورول او تطبیقول" onPress={()=>decideApprovalRequest(item.id,'approve')} /><GoldButton title="ردول" secondary onPress={()=>decideApprovalRequest(item.id,'reject')} /></View>
                   </View>)}
                   {!approvalRequests.length ? <Text style={styles.smallMuted}>د انتظار غوښتنې لا نه دي لوستل شوې یا اوس مهال نشته.</Text> : null}
@@ -13103,7 +13233,7 @@ async function deleteGlobalItem(id) {
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>
                 {t("د کورپاڼې ډیزاین او شخصي اختیارونه")}</Text>
               <Text style={styles.mutedText}>{t("د فولډرونو اندازه، رنګونه، لیکدود، چوکاټ او د کورپاڼې عمومي بڼه پخپله تنظیم کړئ.")}</Text>
-              <GoldButton title={t("د کورپاڼې ډیزاین تنظیمول")} onPress={() => setScreen('homeDesign')} />
+              <GoldButton title={t("د کورپاڼې ډیزاین تنظیمول")} onPress={() => { setDesignDraft({ ...DEFAULT_HOME_DESIGN, ...(settings.homeDesign || {}) }); setDesignFolderKey(academicFolderDesignKey(SECTIONS[0] || '', '__ALL__')); setScreen('homeDesign'); }} />
             </View>}
 
             {(!settingsSearch || ['خبرتیا','notifications','notification'].some(word => settingsSearch.trim().toLowerCase().includes(word) || word.includes(settingsSearch.trim().toLowerCase()))) && <View style={styles.formCard}>
@@ -13145,21 +13275,7 @@ async function deleteGlobalItem(id) {
 
         {screen === 'homeDesign' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title={t("د کورپاڼې ډیزاین")} subtitle={t("ټول رنګونه او فولډرونه په خپل اختیار برابر کړئ")} onBack={() => setScreen('settings')} />
-
-            {String(cloudflareRole || '').toLowerCase() === 'superadmin' && <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د عامو کاروونکو لپاره د تشو فولډرونو تنظیم</Text>
-              <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8 }}>
-                <Text style={{ color: settings.textColor, flex: 1, textAlign: 'right', fontWeight: 'bold' }}>تش فولډرونه پټ کړئ</Text>
-                <Switch
-                  value={!!homeDesign.hideEmptyFoldersForPublic}
-                  onValueChange={value => updateHomeDesign({ hideEmptyFoldersForPublic: value })}
-                  trackColor={{ false: '#777777', true: '#247A4A' }}
-                  thumbColor={homeDesign.hideEmptyFoldersForPublic ? COLORS.gold : '#EEEEEE'}
-                />
-              </View>
-              <Text style={styles.smallMuted}>دا تنظیم یوازې عامو کاروونکو ته تطبیقېږي؛ مدیران به ټول فولډرونه ویني.</Text>
-            </View>}
+            <PageHeader title={t("د کورپاڼې ډیزاین")} subtitle={t("ټول رنګونه او فولډرونه په خپل اختیار برابر کړئ")} onBack={() => { setDesignDraft(null); setScreen('settings'); }} />
 
             <View style={styles.formCard}>
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د آډیو پلیر د رنګونو او فونټ تنظیم</Text>
@@ -13185,6 +13301,11 @@ async function deleteGlobalItem(id) {
                 {scholarNames.map(scholar => <TouchableOpacity key={`sch-${scholar}`} onPress={() => setDesignFolderKey(academicFolderDesignKey('__SCHOLAR__','__ALL__',scholar))} style={[styles.designFolderChoice,designFolderKey===academicFolderDesignKey('__SCHOLAR__','__ALL__',scholar)&&styles.designChoiceActive]}><Text style={styles.designChoiceText}>د {scholar} ټول فولډرونه</Text></TouchableOpacity>)}
               </View>
               <Text style={styles.smallMuted}>د ټاکلي عمومي فولډر رنګونه</Text>
+              <Text style={styles.designLabel}>ژوندۍ مخکتنه – بدلونونه لا نه دي خپاره شوي</Text>
+              <View style={{ minHeight: selectedDesignPreview.folderHeight || 58, backgroundColor: selectedDesignPreview.folderBackground || '#075033', borderColor: selectedDesignPreview.folderBorderColor || '#754321', borderWidth: selectedDesignPreview.folderBorderWidth ?? 2, borderStyle: selectedDesignPreview.folderBorderStyle || 'solid', borderRadius: selectedDesignPreview.folderRadius ?? 14, padding: 12, flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'center', gap: 10, marginVertical: 8 }}>
+                <Ionicons name="folder-open-outline" size={selectedDesignPreview.iconSize || 22} color={selectedDesignPreview.folderIconColor || '#E4C879'} />
+                <Text style={{ color: selectedDesignPreview.folderTextColor || '#FFFFFF', fontSize: selectedDesignPreview.titleSize || 14, fontFamily: selectedDesignPreview.fontFamily || 'System', fontWeight: '800' }}>د میراث اسلام نمونه فولډر</Text>
+              </View>
               {[{key:'folderBackground',label:'شالید'},{key:'folderTextColor',label:'لیکل'},{key:'folderIconColor',label:'آیکنونه'},{key:'folderBorderColor',label:'چوکاټ'}].map(item => <View key={item.key}><Text style={styles.designLabel}>{item.label}</Text><View style={styles.designColorGrid}>{HOME_COLOR_OPTIONS.map(color => <TouchableOpacity key={color} onPress={() => updateHomeDesign({[item.key]:color},designFolderKey)} style={[styles.designColorButton,{backgroundColor:color,borderColor:getHomeFolderDesign(designFolderKey)[item.key]===color?COLORS.gold:COLORS.border,borderWidth:getHomeFolderDesign(designFolderKey)[item.key]===color?3:1}]}/>)}</View></View>)}
               <Text style={styles.designLabel}>د ځانګړي فولډر تنظیم – لومړی علمي برخه وټاکئ</Text>
               <View style={styles.designOptionRow}>
@@ -13496,9 +13617,15 @@ async function deleteGlobalItem(id) {
                 ))}
               </View>
               <GoldButton title={t("د ټولو فولډرونو جلا تنظیمات پاکول")} secondary onPress={() => updateHomeDesign({ perFolder: {} })} />
-              <GoldButton title={t("اصلي ډیزاین ته ستنېدل")} secondary onPress={() => updateSettings({ homeDesign: DEFAULT_HOME_DESIGN })} />
+              <GoldButton title={t("اصلي ډیزاین ته ستنېدل")} secondary onPress={() => setDesignDraft({ ...DEFAULT_HOME_DESIGN })} />
             </View>
-            <GoldButton title="کورپاڼې ته ستنېدل" onPress={() => setScreen('home')} />
+            <View style={styles.formCard}>
+              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ډیزاین مخکتنه او تایید</Text>
+              <Text style={styles.smallMuted}>ټول ټاکل شوي رنګونه، فونټونه او اندازې لومړی په همدې موبایل کې وګورئ. د لاندې تڼۍ له وهلو وروسته به یو ځل سرور ته واستول شي؛ د کارکوونکي بدلون د ستر اډمین تر منظورۍ مخکې عام نه خپرېږي.</Text>
+              <GoldButton title={designSaveBusy ? 'ثبت روان دی…' : (cloudflareUser && String(cloudflareRole || '').toLowerCase() !== 'superadmin' ? 'د ستر اډمین تایید ته واستوه' : 'ډیزاین تایید او خوندي کړه')} disabled={designSaveBusy} onPress={saveHomeDesignDraft} />
+              <GoldButton title="بدلونونه لغوه کړه" secondary onPress={() => { setDesignDraft(null); setScreen('settings'); }} />
+            </View>
+            <GoldButton title="کورپاڼې ته ستنېدل" onPress={() => { setDesignDraft(null); setScreen('home'); }} />
           </ScrollView>
         )}
 
@@ -13649,8 +13776,8 @@ async function deleteGlobalItem(id) {
         {screen === 'allLessons' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
             <PageHeader
-              title="د ټولو درسونو ډاونلوډ"
-              subtitle="لومړی علمي برخه، بیا فولډر او بیا اړوند درسونه وټاکئ"
+              title="ټول درسونه او ډاونلوډ"
+              subtitle="د هر عالم، علمي برخې، فولډر یا درس نوم دلته ولټوئ او درسونه ډاونلوډ کړئ"
               onBack={goBack}
             />
             <Field
@@ -13666,6 +13793,23 @@ async function deleteGlobalItem(id) {
             </View>
             {!allLessonsSelectedSection && !allLessonsSelectedScholar ? (
               <>
+                {!!allLessonsSearch.trim() ? (() => {
+                  const q = allLessonsSearch.trim().toLocaleLowerCase();
+                  const matches = allLessonsCatalogItems.filter(item => item && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && `${item.title || ''} ${item.scholar || ''} ${item.section || ''} ${item.folder || ''} ${item.folderParent || ''} ${item.bookTitle || ''}`.toLocaleLowerCase().includes(q)).slice(0, 100);
+                  return <View style={{ marginBottom: 12 }}>
+                    <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ټولو عامو درسونو د پلټون پایلې ({matches.length})</Text>
+                    {matches.map((item, index) => <View key={`all-search-${item.id || index}`} style={[styles.lessonCard, { flexDirection: 'row-reverse', alignItems: 'center' }]}>
+                      <Ionicons name="document-text-outline" size={20} color={COLORS.gold} />
+                      <TouchableOpacity style={styles.flexText} onPress={() => openItem(item)}>
+                        <Text style={styles.lessonTitle}>{item.title || 'بې نومه درس'}</Text>
+                        <Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'} · {localizeAcademicName(item.section || '', settings.language)} · {item.folder || item.folderParent || ''}</Text>
+                      </TouchableOpacity>
+                      {!!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length) && <TouchableOpacity accessibilityLabel="آډیو ډاونلوډ" onPress={() => downloadLessonAudioOffline(item)} style={{ padding: 7 }}><Ionicons name="headset-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                      {!!(item.pdf || item.pdfUrl || item.remotePdfUri || item.pdfMediaId || item.pdfFiles?.length) && <TouchableOpacity accessibilityLabel="PDF ډاونلوډ" onPress={() => downloadLessonPdfOffline(item)} style={{ padding: 7 }}><Ionicons name="download-outline" size={19} color={COLORS.gold} /></TouchableOpacity>}
+                    </View>)}
+                    {!matches.length ? <Text style={styles.smallMuted}>د دې نوم لپاره عام درس ونه موندل شو.</Text> : null}
+                  </View>;
+                })() : null}
                 <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د مشایخو درسونه</Text>
                 {Array.from(new Set([...(scholarNames || []), ...allLessonsCatalogItems.map(item => item?.scholar).filter(Boolean)])).filter(name => (!allLessonsSearch.trim() || String(name).toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) && allLessonsCatalogItems.some(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(name) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId)).map(name => {
                   const count = allLessonsCatalogItems.filter(item => item && getFolderNameValue(item.scholar) === getFolderNameValue(name) && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId).length;
@@ -13742,6 +13886,50 @@ async function deleteGlobalItem(id) {
                 {scopedItems.length === 0 && <Text style={styles.emptyText}>په دې فولډر کې عام درسونه نشته.</Text>}
               </>;
             })()}
+          </ScrollView>
+        )}
+
+        {/* ==================================================
+            زموږ انټرنیټي ادرسونه
+        ================================================== */}
+        {screen === 'internetAddresses' && (
+          <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
+            <PageHeader title="زموږ انټرنیټي ادرسونه" subtitle="د میراث اسلام رسمي ټولنیزې شبکې او وېب‌پاڼې" onBack={goBack} />
+            {INTERNET_ADDRESS_PLATFORMS.filter(platform => !!internetAddresses?.[platform.key]).map(platform => (
+              <TouchableOpacity key={platform.key} onPress={() => openInternetAddress(internetAddresses[platform.key])} activeOpacity={0.8}
+                style={[styles.listCard, { flexDirection: 'row-reverse', alignItems: 'center', marginBottom: 8 }]}>
+                <Ionicons name={platform.icon} size={25} color={platform.color} />
+                <View style={styles.flexText}>
+                  <Text style={styles.listCardTitle}>{platform.pashto}</Text>
+                  <Text style={styles.smallMuted} numberOfLines={1}>{internetAddresses[platform.key]}</Text>
+                </View>
+                <Ionicons name="open-outline" size={18} color={COLORS.gold} />
+              </TouchableOpacity>
+            ))}
+            {!INTERNET_ADDRESS_PLATFORMS.some(platform => !!internetAddresses?.[platform.key]) && !isSuperAdmin ? (
+              <View style={styles.formCard}><Text style={[styles.smallMuted, { textAlign: 'center' }]}>رسمي انټرنیټي ادرسونه لا د ستر اډمین له خوا نه دي ثبت شوي.</Text></View>
+            ) : null}
+            {isSuperAdmin ? (
+              <View style={styles.formCard}>
+                <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د ستر اډمین د ادرسونو تنظیم</Text>
+                <Text style={styles.smallMuted}>د هرې شبکې په خپل چوکاټ کې لینک ولیکئ. تش چوکاټونه عامو کاروونکو ته نه ښکاري. بدلونونه یوازې د خوندي کولو تڼۍ په کېکاږلو مرکزي سرور ته لېږل کېږي.</Text>
+                {INTERNET_ADDRESS_PLATFORMS.map(platform => (
+                  <View key={`edit-${platform.key}`} style={{ marginTop: 11 }}>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 7, marginBottom: 5 }}>
+                      <Ionicons name={platform.icon} size={20} color={platform.color} />
+                      <Text style={{ color: settings.textColor, fontWeight: '800' }}>{platform.pashto} · {platform.title}</Text>
+                    </View>
+                    <TextInput value={internetAddressesDraft?.[platform.key] || ''}
+                      onChangeText={value => setInternetAddressesDraft(old => ({ ...(old || {}), [platform.key]: value }))}
+                      placeholder={`د ${platform.title} لینک ولیکئ (https://...)`}
+                      placeholderTextColor={COLORS.muted}
+                      autoCapitalize="none" keyboardType="url" textAlign="left"
+                      style={[styles.designColorInput, { color: settings.textColor, textAlign: 'left' }]} />
+                  </View>
+                ))}
+                <GoldButton title={internetAddressesSaving ? 'خوندي کېږي...' : 'انټرنیټي ادرسونه خوندي کړه'} onPress={saveInternetAddresses} disabled={internetAddressesSaving} />
+              </View>
+            ) : null}
           </ScrollView>
         )}
 
