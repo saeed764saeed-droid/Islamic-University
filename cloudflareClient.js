@@ -1,7 +1,6 @@
 // Cloudflare D1/R2 client compatibility layer for the existing React Native UI.
 // This module communicates only with the Cloudflare Worker API.
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppState } from 'react-native';
 
 export const API_BASE_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 const TOKEN_KEY = 'mirath_cf_session_v1';
@@ -37,9 +36,8 @@ async function writeOfflineQueue(items){await AsyncStorage.setItem(OFFLINE_QUEUE
 function isNetworkFailure(error){return error instanceof TypeError || /network request failed|network error|failed to fetch|internet connection|offline/i.test(String(error?.message||''));}
 async function flushOfflineWrites(){if(queueFlushPromise)return queueFlushPromise;queueFlushPromise=(async()=>{await loadSession();let queue=await readOfflineQueue();if(!currentUser)return {remaining:queue.length};while(true){const index=queue.findIndex(item=>item.uid===currentUser.uid);if(index<0)break;const item=queue[index];try{await api(item.path,{method:item.method,headers:{'X-Operation-Id':item.id},...(item.body===undefined?{}:{body:item.body})});queue.splice(index,1);await writeOfflineQueue(queue);}catch(error){if(isNetworkFailure(error))break;item.lastError=String(error?.message||error);item.attempts=(item.attempts||0)+1;queue[index]=item;await writeOfflineQueue(queue);break;}}return {remaining:queue.filter(item=>item.uid===currentUser.uid).length,totalPending:queue.length};})().finally(()=>{queueFlushPromise=null;});return queueFlushPromise;}
 async function writeWithOfflineQueue(path,method,body){await loadSession();if((await readOfflineQueue()).length){await flushOfflineWrites();if((await readOfflineQueue()).some(item=>item.uid===currentUser?.uid)){const queuedId=`op_${Date.now()}_${Math.random().toString(36).slice(2,12)}`;const pending=await readOfflineQueue();pending.push({id:queuedId,uid:currentUser?.uid||'',path,method,body:body===undefined?undefined:JSON.stringify(body),createdAt:new Date().toISOString(),attempts:0});await writeOfflineQueue(pending);return {success:true,queuedOffline:true,operationId:queuedId};}}const id=`op_${Date.now()}_${Math.random().toString(36).slice(2,12)}`;try{return await api(path,{method,headers:{'X-Operation-Id':id},...(body===undefined?{}:{body:JSON.stringify(body)})});}catch(error){if(!isNetworkFailure(error))throw error;const queue=await readOfflineQueue();queue.push({id,uid:currentUser?.uid||'',path,method,body:body===undefined?undefined:JSON.stringify(body),createdAt:new Date().toISOString(),attempts:0});await writeOfflineQueue(queue);return {success:true,queuedOffline:true,operationId:id};}}
-// Retry persisted writes when the app returns to the foreground and periodically while active.
-AppState.addEventListener?.('change',state=>{if(state==='active')flushOfflineWrites().catch(()=>{});});
-setInterval(()=>{if(AppState.currentState==='active')flushOfflineWrites().catch(()=>{});},30000);
+// آفلاین لیکنې یوازې د اپ د پرانیستلو یا د کاروونکي د لاسي تازه کولو پر مهال لېږل کېږي؛
+// په شالید او هر ۳۰ ثانیو کې د سرور تکراري غوښتنې نه جوړېږي.
 export async function getOfflineSyncStatus(){const q=await readOfflineQueue();return {pending:q.length,items:q.map(x=>({id:x.id,path:x.path,method:x.method,createdAt:x.createdAt,attempts:x.attempts||0,lastError:x.lastError||''}))};}
 export async function retryOfflineSync(){return flushOfflineWrites();}
 function notify() { listeners.forEach(fn => { try { fn(currentUser); } catch (_) {} }); }
@@ -148,19 +146,11 @@ export function onSnapshot(ref, next, error) {
       inFlight = false;
     }
   };
+  // دا Listener یوازې د کوچنیو اداري اسنادو (لکه userRoles/appConfig/courseEnrollments) لپاره دی؛
+  // د درسونو live listener لرې شوی، نو لوی publishedLessons جدول ساعت‌وار نه لوستل کېږي.
   read();
-  // د D1 د تکراري لوستلو د کمولو لپاره هر ۱ ساعت؛ په شالید کې Polling بند دی.
-  const timer = setInterval(() => {
-    if (AppState.currentState === 'active') read();
-  }, 60 * 60 * 1000);
-  const appStateSubscription = AppState.addEventListener?.('change', state => {
-    if (state === 'active') read();
-  });
-  return () => {
-    active = false;
-    clearInterval(timer);
-    appStateSubscription?.remove?.();
-  };
+  const timer = setInterval(() => { if (active) read(); }, 60 * 60 * 1000);
+  return () => { active = false; clearInterval(timer); };
 }
 export async function ensureScholarGuestSession() {
   await loadSession();

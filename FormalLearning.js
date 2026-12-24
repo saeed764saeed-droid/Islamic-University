@@ -12,7 +12,7 @@ const WHITE = '#FFF8E8';
 const MUTED = '#D0C9B5';
 const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
-export default function FormalLearning({ user, role, canUploadCourses = false, canUploadPremiumCourses = false, canManageAudioRoute = false, onBack, onSettings, onOpenLesson }) {
+export default function FormalLearning({ user, role, localPublishedLessons = [], canUploadCourses = false, canUploadPremiumCourses = false, canManageAudioRoute = false, onBack, onSettings, onOpenLesson }) {
   const [courses, setCourses] = useState([]);
   const [publishedLessons, setPublishedLessons] = useState([]);
   const [enrollments, setEnrollments] = useState({});
@@ -47,17 +47,19 @@ export default function FormalLearning({ user, role, canUploadCourses = false, c
   const functions = getFunctions();
   const call = name => httpsCallable(functions, name);
 
+  // د کورس د درسونو ټاکنه د اپ له محلي کتابتون څخه کېږي؛ د هر ځل پرانیستلو پر مهال ټول publishedLessons له D1 نه لوستل نه کېږي.
+  useEffect(() => {
+    setPublishedLessons((Array.isArray(localPublishedLessons) ? localPublishedLessons : [])
+      .filter(item => item && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && item.cloudReviewStatus === 'approved'));
+  }, [localPublishedLessons]);
+
   useEffect(() => {
     let unsub = () => {};
     (async () => {
       try {
-        const [courseSnap, lessonSnap] = await Promise.all([
-          getDocs(query(collection(db, 'formalCourses'), where('published', '==', true))),
-          getDocs(collection(db, 'publishedLessons'))
-        ]);
+        const courseSnap = await getDocs(query(collection(db, 'formalCourses'), where('published', '==', true)));
         setCourses(courseSnap.docs.map(d => ({ id: d.id, ...d.data() })));
         try { const audioCfg = await call('getScholarQASettings')({}); setPremiumAudioOutputRoute(['default','earpiece','speaker','bluetooth'].includes(audioCfg.data?.premiumAudioOutputRoute) ? audioCfg.data.premiumAudioOutputRoute : (audioCfg.data?.audioOutputRoute || 'default')); } catch (_) {}
-        setPublishedLessons(lessonSnap.docs.map(d => { const data = d.data() || {}; return { ...data, ...(data.item || {}), id: d.id }; }));
       } catch (e) { setMessage(`د کورسونو لوستل ناکام شول: ${e.message || e}`); }
       finally { setLoading(false); }
     })();

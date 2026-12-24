@@ -946,6 +946,8 @@ export default function App() {
   const [designSaveBusy, setDesignSaveBusy] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [librarySyncBusy, setLibrarySyncBusy] = useState(false);
+  const initialLibrarySyncStartedRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupStatus, setBackupStatus] = useState('');
@@ -1150,7 +1152,8 @@ export default function App() {
   useEffect(() => {
     const subscription = Notifications.addNotificationReceivedListener(notification => {
       const data = notification?.request?.content?.data || {};
-      if (data.type === 'library_delta') { syncAllPublishedLessons(true).catch(() => {}); return; }
+      // خبرتیا د تازه بدلون خبر ورکوي؛ د کتابتون Sync یوازې د اپ پرانیستلو/لاسي تڼۍ له لارې کېږي.
+      if (data.type === 'library_delta') return;
       if (data.type !== 'audioAutoStart' || !data.audioId) return;
       const scheduledItem = (globalItems || []).find(item => String(item.id) === String(data.audioId));
       if (scheduledItem) {
@@ -1363,7 +1366,7 @@ export default function App() {
     loadAllData();
     const openFromNotification = response => {
       const data = response?.notification?.request?.content?.data || {};
-      if (data.type === 'library_delta') { syncAllPublishedLessons(true).catch(() => {}); setScreen('allLessons'); return; }
+      if (data.type === 'library_delta') { setScreen('allLessons'); return; }
       if (data.type === 'adhkar-reminder-end' && data.reminderId) {
         getLocalStorageRaw(STORAGE.adhkarReminders).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
@@ -1431,14 +1434,16 @@ export default function App() {
     return () => { unsubscribe(); if (roleUnsubscribe) roleUnsubscribe(); };
   }, []);
 
-  // د اپ بېرته مخکینۍ برخې ته راتلو سره د کتابتون delta revision په لنډه موده کې چک کېږي.
+  // د عام کتابتون همغږي یوازې یو ځل د اپ د پرانیستلو پر مهال کېږي؛
+  // د شالید/مخکینۍ برخې بدلونونه په خپله سروري غوښتنه نه جوړوي.
   useEffect(() => {
-    if (!cloudflareUser) return;
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') syncAllPublishedLessons(false).catch(() => {});
-    });
-    return () => subscription?.remove?.();
-  }, [cloudflareUser?.uid]);
+    if (loading || initialLibrarySyncStartedRef.current) return;
+    initialLibrarySyncStartedRef.current = true;
+    (async () => {
+      await retryOfflineSync().catch(() => null);
+      await syncAllPublishedLessons(true).catch(() => false);
+    })();
+  }, [loading]);
 
   // د نوي عام درس د خبرتیا لپاره د دې وسیلې Expo Push Token ثبتول.
   useEffect(() => {
@@ -1778,7 +1783,7 @@ export default function App() {
         }
       }
       await loadPendingLessons();
-      if (decision === 'approve' && !reviewResult?.queued) await syncAllPublishedLessons(true);
+      // د عام کتابتون تازه کول د کاروونکي لاسي Refresh ته پرېښودل کېږي.
       const messages = reviewResult?.queued ? { approve: 'غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه؛ تر منظورۍ مخکې درس نه خپرېږي.', reject: 'د رد غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه.', forward: 'د لېږلو غوښتنه د ستر اډمین د منظورۍ لپاره ثبت شوه.' } : { approve: 'درس تایید او خپور شو.', reject: 'درس رد شو.', forward: 'درس د عمومي اډمین وروستۍ کتنې ته ولېږل شو.' };
       Alert.alert(reviewResult?.queued ? 'منظورۍ ته ولېږل شو' : 'بشپړ شو', messages[decision] || 'عملیه بشپړه شوه.');
     } catch (error) {
@@ -2163,7 +2168,7 @@ export default function App() {
       const hasLocalLibrary = !!localRaw && localCacheValid;
       const savedRevision = Number(await getLocalStorageRaw('published_all_revision_v1') || 0);
       const hasSeededLibrary = (await getLocalStorageRaw('published_all_seeded_v1')) === '1' && localCacheValid;
-      if (!force && hasSeededLibrary && Date.now() - lastSync < 5 * 60 * 1000) return;
+      if (!force && hasSeededLibrary && Date.now() - lastSync < 5 * 60 * 1000) return true;
       // که محلي بنسټ او revision موجود وي، یوازې نوي/بدل شوي/حذف شوي ریکارډونه رااخلو.
       if (hasSeededLibrary) {
         let revision = savedRevision;
@@ -2190,9 +2195,9 @@ export default function App() {
         if (changed) { setGlobalItems(merged); await setGlobalStorageRaw(JSON.stringify(merged)); }
         await setLocalStorageRaw('published_all_revision_v1', String(revision));
         await setLocalStorageRaw('published_all_sync_v1', String(Date.now()));
-        return;
+        return true;
       }
-      if (!force && hasLocalLibrary && Date.now() - lastSync < 5 * 60 * 1000) return;
+      if (!force && hasLocalLibrary && Date.now() - lastSync < 5 * 60 * 1000) return true;
       // د seed له پیل مخکې revision اخلو؛ د seed پر مهال راغلي بدلونونه به په راتلونکي delta کې پاتې نه شي.
       const seedRevisionState = await getPublishedLibraryRevision().catch(() => null);
       const seedRevision = Number(seedRevisionState?.revision || 0);
@@ -2251,77 +2256,51 @@ export default function App() {
       await setLocalStorageRaw('published_all_seeded_v1', '1');
       await setLocalStorageRaw('published_all_sync_v1', String(Date.now()));
       console.log(`Public library sync completed: ${incoming.length} approved lessons`);
+      return true;
     } catch (error) {
       // د عام کاروونکي لپاره Auth نه غوښتل کېږي؛ که لوستل ناکام شول،
       // خطا په log کې ساتو او پخوانی محلي کتابتون نه حذفوو.
       console.warn('Public library sync failed:', error?.code || error?.message || error);
+      return false;
     }
   }
 
-  // Offline-first phase 1: do not fetch the entire public library on every app launch.
+  // د کتابتون لاسي تازه کول؛ عادي لټون او د فولډرونو پرانیستل یوازې محلي معلومات کاروي.
+  async function refreshPublicLibraryManually() {
+    if (librarySyncBusy) return;
+    setLibrarySyncBusy(true);
+    try {
+      const queued = await retryOfflineSync().catch(() => null);
+      const synced = await syncAllPublishedLessons(true);
+      if (!synced) throw new Error('د انټرنېټ یا سرور له امله د کتابتون تازه کول بشپړ نه شول. پخواني محلي درسونه خوندي دي.');
+      const remaining = Number(queued?.remaining || 0);
+      Alert.alert('تازه کول بشپړ شول', remaining
+        ? `عام کتابتون تازه شو؛ ${remaining} د پخوانیو آفلاین بدلونونو غوښتنې لا هم په تمه دي.`
+        : 'عام درسونه تازه شول. لټون او د فولډرونو لوستل به له دې وروسته له محلي ذخیرې ترسره کېږي.');
+    } catch (error) {
+      Alert.alert('تازه کول ناکام شول', error?.message || 'د کتابتون تازه کول بشپړ نه شول.');
+    } finally {
+      setLibrarySyncBusy(false);
+    }
+  }
 
-  useEffect(() => {
-    if (!loading && screen === 'allLessons') syncAllPublishedLessons(false);
-  }, [loading, screen]);
+  // د عام درسونو فهرست محلي دی؛ د پاڼې/فولډر پرانیستل سرور ته غوښتنه نه لېږي.
 
-  // د بشپړ کتابتون تازه کول د «ټولو درسونو» پاڼې ته د ننوتلو پر مهال، د ۲۴ ساعتونو cache په رعایت ترسره کېږي.
+  async function refreshSittaKitabManually() {
+    if (!selectedSittaBook?.id || !selectedSittaKitab || librarySyncBusy) return;
+    setLibrarySyncBusy(true);
+    try {
+      const updated = await syncPublishedSittaKitabMedia(selectedSittaBook.id, selectedSittaKitab);
+      Alert.alert('تازه کول', updated ? 'د دې حدیثي کتاب معلومات تازه شول.' : 'د دې فولډر لپاره نوی منظور شوی بدلون ونه موندل شو.');
+    } catch (error) {
+      Alert.alert('تازه کول ناکام شول', error?.message || 'د حدیثي کتاب معلومات تازه نه شول.');
+    } finally {
+      setLibrarySyncBusy(false);
+    }
+  }
 
-  // د ټاکلي فولډر live scoped refresh لاندې onSnapshot اداره کوي؛
-  // د ۵ دقیقو جلا query لرې شوی څو په یوه فولډر کې دوه ځله D1 ونه لوستل شي.
 
-  useEffect(() => {
-    if (loading || screen !== 'sittaKitabLessons' || !selectedSittaBook?.id || !selectedSittaKitab) return undefined;
-    const sync = () => {
-      if (AppState.currentState !== 'active') return;
-      syncPublishedSittaKitabMedia(selectedSittaBook.id, selectedSittaKitab).catch(error => {
-        console.warn('Published hadith Kitab sync failed:', error?.message || error);
-      });
-    };
-    sync();
-    const timer = setInterval(sync, 60 * 60 * 1000);
-    const appStateSubscription = AppState.addEventListener('change', state => {
-      if (state === 'active') sync();
-    });
-    return () => {
-      clearInterval(timer);
-      appStateSubscription?.remove?.();
-    };
-  }, [loading, screen, selectedSittaBook?.id, selectedSittaKitab, sittaData]);
-
-  // فعال علمي فولډر په هر ۱ ساعت کې د سرور له تازه خپرو شوو درسونو سره همغږی کېږي.
-  // دا د عادي کاروونکو لپاره د اډمین د اصلاح، انتقال او حذف بدلونونه ژر ښکاره کوي.
-  useEffect(() => {
-    if (loading || !selectedSection || !selectedFolder || !['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) return undefined;
-    const section = canonicalSection(selectedSection);
-    const folder = getFolderNameValue(selectedFolder);
-    const scopeKey = `${section}::${folder}`;
-    const subscription = onSnapshot(
-      query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey), where('status', '==', 'approved'), limit(500)),
-      snapshot => {
-        const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id !== undefined && item.id !== null).map(item => ({ ...item, cloudReviewStatus: 'approved' }));
-        const incomingById = new Map(incoming.map(item => [String(item.id), item]));
-        const incomingIds = new Set(incomingById.keys());
-        setGlobalItems(current => {
-          const inScope = row => canonicalSection(row?.section) === section && getFolderNameValue(row?.folder) === folder;
-          const removed = current.filter(row => inScope(row) && row?.cloudReviewStatus === 'approved' && !incomingIds.has(String(row.id)));
-          const base = current.filter(row => !removed.includes(row));
-          const present = new Set();
-          const merged = base.map(row => {
-            const key = String(row?.id ?? '');
-            if (!incomingById.has(key)) return row;
-            present.add(key);
-            return { ...row, ...incomingById.get(key) };
-          });
-          for (const item of incoming) if (!present.has(String(item.id))) merged.unshift(item);
-          setGlobalStorageRaw(JSON.stringify(merged)).catch(() => {});
-          if (removed.length) removeOfflineFilesForRemovedLessons(removed, merged).catch(() => {});
-          return merged;
-        });
-      },
-      error => console.warn('Live published lesson refresh failed:', error?.message || error)
-    );
-    return () => subscription?.();
-  }, [loading, screen, selectedSection, selectedFolder]);
+  // د علمي فولډرونو محتوا له محلي کتابتون څخه ښودل کېږي؛ تازه کول د کتابتون په لاسي تڼۍ ترسره کېږي.
 
   async function bootstrapMySuperAdminAccess() {
     if (!auth.currentUser) { Alert.alert('اجازه نشته', 'لومړی خپل حساب ته ننوځئ.'); return; }
@@ -4748,7 +4727,7 @@ export default function App() {
         Alert.alert('درسونه آنلاین د تایید په کتار کې دي', 'د درسونو آنلاین غوښتنې ثبت شوې، خو په دې موبایل کې یې دایمي محلي ثبت ناکام شو. د تایید قطار کې یې وګورئ؛ تر حل مخکې همدا فایلونه بیا مه پورته کوئ، څو نقل جوړ نه شي.');
         return;
       }
-      if (cloudflareRole === 'superadmin') await syncAllPublishedLessons(true);
+      // د اپلوډ وروسته عام کتابتون په اتومات ډول له D1 نه بیا نه لوستل کېږي.
       if (hasPermission('editContent') && newItem.scholar && !scholarTaxonomy[newItem.scholar]) ensureScholarTaxonomy(newItem.scholar);
       if (hasPermission('editContent') && newItem.scholar) {
         if (!scholarNames.includes(newItem.scholar)) {
@@ -4801,13 +4780,12 @@ export default function App() {
     } else if (existingItem?.cloudReviewStatus === 'approved' && pendingLessonId && ['admin', 'superadmin'].includes(cloudflareRole) && hasPermission('publish')) {
       try {
         await workerAdminCall('reviewPendingLesson', { lessonId: pendingLessonId, decision: 'approve' });
-        await syncAllPublishedLessons(true);
         publishedImmediately = true;
       } catch (publishError) {
         Alert.alert('اصلاحات خوندي شوې، خو لا نه دي خپرې شوې', publishError?.message || 'د سرور تایید ناکام شو؛ درس د کتنې په کتار کې پاتې دی.');
       }
     }
-    if (publishedImmediately) await syncAllPublishedLessons(true);
+    // د خپرولو بدلون په سرور کې ثبت شو؛ په محلي کتابتون کې د تازه کولو لپاره لاسي Refresh وکاروئ.
     if (existingItem) {
       setSelectedItem(newItem);
       if (favorites.some(favorite => favorite.id === existingItem.id)) {
@@ -4907,8 +4885,7 @@ async function deleteGlobalItem(id) {
       await workerAdminCall('restoreDeletedLesson', { lessonId: String(id) });
       const result = await workerAdminCall('listDeletedLessons');
       setDeletedLessons(Array.isArray(result.items) ? result.items : []);
-      await syncAllPublishedLessons(true);
-      Alert.alert('بېرته راوګرځېد', 'درس بېرته د کاروونکو په عام کتابتون کې خپور شو.');
+      Alert.alert('بېرته راوګرځېد', 'درس په سرور کې بېرته خپور شو؛ د محلي کتابتون د تازه کولو لپاره لاسي Refresh وکاروئ.');
     } catch (error) { Alert.alert('بېرته راوستل ونه شول', error?.message || 'درس بېرته خپور نه شو.'); }
     finally { setDeletedLessonsBusy(false); }
   }
@@ -10064,7 +10041,7 @@ async function deleteGlobalItem(id) {
           if (payload?.queued) Alert.alert('غوښتنه ثبت شوه', `${ids.length} درسونه د ستر اډمین د منظورۍ په تمه دي.`);
           else Alert.alert('بریالی شو', `${Number(payload?.moved ?? payload?.reused ?? payload?.copied ?? payload?.deleted ?? ids.length)} درسونه ${actionLabel} شول.`);
           setBulkMoveLessonIds([]); setBulkMoveTargetSection(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
-          await syncAllPublishedLessons(true);
+          // د ډله‌ییز بدلونونو وروسته محلي کتابتون یوازې د لاسي Refresh پر مهال تازه کېږي.
         } catch (error) { Alert.alert(`${actionLabel} ناکام شو`, error?.message || 'سرور غوښتنه ونه منله.'); }
         finally { setBulkMoveBusy(false); }
       }}
@@ -12698,6 +12675,7 @@ async function deleteGlobalItem(id) {
               <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د دې فرعي فولډر درسونه</Text>
               <Text style={styles.smallMuted}>دلته د همدې کتاب د دې فرعي فولډر اړوند څو آډیو او PDF درسونه یوځای ټاکلای شئ. د فایلونو اصلي نومونه ساتل کېږي او هر فایل جلا نوم/عملیات لري.</Text>
               <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 8 }}>
+                <GoldButton title={librarySyncBusy ? 'تازه کېږي...' : '↻ د دې حدیثي فولډر لاسي تازه کول'} secondary disabled={librarySyncBusy} onPress={refreshSittaKitabManually} />
                 {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="♫ څو غږیز درسونه اپلوډ" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'audio')} />}
                 {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="▤ څو PDF درسونه اپلوډ" secondary onPress={() => pickAndSaveSittaMedia('kitab', null, null, 'pdf')} />}
                 {(hasPermission('manageAudio') || hasPermission('upload')) && <GoldButton title="☁ موجوده درسونه Cloudflare ته وسپارئ" secondary onPress={submitCurrentSittaKitabToCloud} />}
@@ -13903,6 +13881,7 @@ async function deleteGlobalItem(id) {
           <FormalLearning
             user={cloudflareUser}
             role={cloudflareRole}
+            localPublishedLessons={globalItems}
             canUploadCourses={hasPermission('courseUpload')}
             canUploadPremiumCourses={hasPermission('premiumCourseUpload') && hasPermission('upload')}
             canManageAudioRoute={hasPermission('editSettings')}
@@ -13975,6 +13954,7 @@ async function deleteGlobalItem(id) {
               subtitle="د هر عالم، علمي برخې، فولډر یا درس نوم دلته ولټوئ او درسونه ډاونلوډ کړئ"
               onBack={goBack}
             />
+            <GoldButton title={librarySyncBusy ? 'کتابتون تازه کېږي...' : '↻ د عامو درسونو لاسي تازه کول'} secondary disabled={librarySyncBusy} onPress={refreshPublicLibraryManually} />
             <Field
               textColor={settings.textColor}
               label="د علمي برخې، فولډر یا درس نوم ولټوئ"
