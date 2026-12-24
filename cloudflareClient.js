@@ -94,8 +94,8 @@ export function doc(_db, ...segments) { return { kind:'document', path:segments.
 export function where(field, op, value) { return { type:'where', field, op, value }; }
 export function orderBy(field, direction='asc') { return { type:'orderBy', field, direction }; }
 export function limit(count) { return { type:'limit', count }; }
-export function startAfter(snapshot) { return { type:'startAfter', id:snapshot?.id || snapshot }; }
-export function query(ref, ...constraints) { return { ...ref, constraints }; }
+export function startAfter(snapshot) { const data=typeof snapshot?.data==='function'?snapshot.data():null; return { type:'startAfter', id:snapshot?.id || snapshot, ...(data&&typeof data==='object'?{value:data}: {}) }; }
+export function query(ref, ...constraints) { const order=constraints.find(c=>c?.type==='orderBy'); const cursor=constraints.find(c=>c?.type==='startAfter'); if(order&&cursor?.value&&typeof cursor.value==='object'){ const field=String(order.field||''); const parts=field.split('.'); let v=cursor.value; for(const part of parts) v=v?.[part]; cursor.value=v; } return { ...ref, constraints }; }
 function snapDoc(path, data) { const id = path.split('/').pop(); return { id, ref:{kind:'document',path}, exists:()=>data!==undefined&&data!==null, data:()=>data??undefined, get:(key)=>data?.[key] }; }
 export async function getDoc(ref) { await loadSession(); const r=await api(`/v1/docs/${encodeURIComponent(ref.path)}`); return snapDoc(ref.path,r.exists?r.data:undefined); }
 export async function getDocs(ref) { await loadSession(); const r=await api('/v1/query',{method:'POST',body:JSON.stringify({path:ref.path,constraints:ref.constraints||[]})}); const docs=(r.docs||[]).map(x=>snapDoc(x.path,x.data)); return {docs,empty:docs.length===0,size:docs.length,forEach:fn=>docs.forEach(fn)}; }
@@ -208,3 +208,10 @@ export async function getScholarAudioOutputRoute(kind = 'premium') {
   const value = kind === 'qa' ? result.qaAudioOutputRoute : result.premiumAudioOutputRoute;
   return ['default','earpiece','speaker','bluetooth'].includes(value) ? value : (['default','earpiece','speaker','bluetooth'].includes(result.audioOutputRoute) ? result.audioOutputRoute : 'default');
 }
+
+
+// Server revision + append-only delta feed; does not download the full library.
+export async function getPublishedLibraryRevision(){ await loadSession(); return api('/v1/sync/revision'); }
+export async function getPublishedLessonDelta(after=0,limit=300){ await loadSession(); return api(`/v1/sync/published-delta?after=${encodeURIComponent(after)}&limit=${encodeURIComponent(limit)}`); }
+export async function registerPushToken(tokenValue,platform='unknown'){ await loadSession(); return api('/v1/push/register',{method:'POST',body:JSON.stringify({token:tokenValue,platform})}); }
+export async function unregisterPushToken(tokenValue){ await loadSession(); return api('/v1/push/unregister',{method:'POST',body:JSON.stringify({token:tokenValue})}); }

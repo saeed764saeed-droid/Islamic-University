@@ -25,7 +25,7 @@ import {
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync, getPublishedLibraryRevision, getPublishedLessonDelta, registerPushToken, unregisterPushToken } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -34,9 +34,11 @@ import * as DocumentPicker from 'expo-document-picker';
 import * as Font from 'expo-font';
 import * as Sharing from 'expo-sharing';
 import * as Notifications from 'expo-notifications';
+import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as SQLite from 'expo-sqlite';
 import ReactNativeBlobUtil from 'react-native-blob-util';
 import * as Crypto from 'expo-crypto';
 import { zip, unzip } from 'react-native-zip-archive';
@@ -251,19 +253,137 @@ async function setGlobalStorageRaw(raw) {
 // د اپلیکیشن د نورو محلي معلوماتو لپاره هم فایل‌محوره fallback کاروو.
 // AsyncStorage د کوچنیو compatibility reads لپاره پاتې دی، خو نوې لیکنې د SQLite پر DB بار نه اچوي.
 const LOCAL_FILE_STORAGE_DIR = `${FileSystem.documentDirectory}mirath-data/kv/`;
+
+// کوچني جوړښتي معلومات په SQLite کې ساتل کېږي؛ لوی کتابتون او رسنۍ فایل‌محوره پاتې کېږي.
+const LOCAL_SQLITE_MAX_BYTES = 256 * 1024;
+const LOCAL_SQLITE_KEYS = new Set([
+  STORAGE.settings, STORAGE.books, STORAGE.notes, STORAGE.reminders, STORAGE.adhkar,
+  STORAGE.favorites, STORAGE.audioMarks, STORAGE.pdfMarks, STORAGE.audioProgress,
+  STORAGE.audioPlaylist, STORAGE.audioHistory, STORAGE.pdfProgress, STORAGE.learningProgress,
+  STORAGE.sitta, STORAGE.adhkarReminders, STORAGE.scholarNames, STORAGE.folderAdmin,
+  STORAGE.sharedResources, STORAGE.customSittaBooks, STORAGE.scholarTaxonomy
+]);
+let localMetadataDbPromise = null;
+
 function getLocalStorageFile(key) {
   return `${LOCAL_FILE_STORAGE_DIR}${encodeURIComponent(String(key))}.json`;
 }
+function isLocalSqliteMetadata(key, raw) {
+  return LOCAL_SQLITE_KEYS.has(String(key)) &&
+    typeof raw === 'string' &&
+    raw.length * 2 <= LOCAL_SQLITE_MAX_BYTES;
+}
+async function getLocalMetadataDb() {
+  if (!localMetadataDbPromise) {
+    localMetadataDbPromise = (async () => {
+      const db = await SQLite.openDatabaseAsync('mirath-local-metadata.db');
+      await db.execAsync(`
+        PRAGMA journal_mode = WAL;
+        CREATE TABLE IF NOT EXISTS local_metadata (
+          key TEXT PRIMARY KEY NOT NULL,
+          value TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_local_metadata_updated_at
+        ON local_metadata(updated_at);
+      `);
+      return db;
+    })().catch(error => {
+      localMetadataDbPromise = null;
+      throw error;
+    });
+  }
+  return await localMetadataDbPromise;
+}
+async function writeLocalMetadataBackupFile(key, raw) {
+  await FileSystem.makeDirectoryAsync(LOCAL_FILE_STORAGE_DIR, { intermediates: true });
+  const target = getLocalStorageFile(key);
+  const temp = `${target}.sqlite-backup-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const backup = `${target}.sqlite-backup-previous`;
+  let movedOld = false;
+  try {
+    await FileSystem.writeAsStringAsync(temp, raw, { encoding: FileSystem.EncodingType.UTF8 });
+    const tempInfo = await FileSystem.getInfoAsync(temp);
+    if (!tempInfo.exists || tempInfo.isDirectory || tempInfo.size <= 0) {
+      throw new Error(`د ${key} د خوندي بدیل فایل لیکل بشپړ نه شول.`);
+    }
+    const oldInfo = await FileSystem.getInfoAsync(target);
+    if (oldInfo.exists) {
+      await FileSystem.deleteAsync(backup, { idempotent: true });
+      await FileSystem.moveAsync({ from: target, to: backup });
+      movedOld = true;
+    }
+    try {
+      await FileSystem.moveAsync({ from: temp, to: target });
+    } catch (error) {
+      if (movedOld) {
+        await FileSystem.moveAsync({ from: backup, to: target }).catch(() => {});
+        movedOld = false;
+      }
+      throw error;
+    }
+    const savedInfo = await FileSystem.getInfoAsync(target);
+    if (!savedInfo.exists || savedInfo.isDirectory || savedInfo.size !== tempInfo.size) {
+      throw new Error(`د ${key} د خوندي بدیل فایل تایید ونه شو.`);
+    }
+    if (movedOld) await FileSystem.deleteAsync(backup, { idempotent: true }).catch(() => {});
+  } catch (error) {
+    await FileSystem.deleteAsync(temp, { idempotent: true }).catch(() => {});
+    const targetInfo = await FileSystem.getInfoAsync(target).catch(() => ({ exists: false }));
+    const backupInfo = await FileSystem.getInfoAsync(backup).catch(() => ({ exists: false }));
+    if (!targetInfo.exists && backupInfo.exists) {
+      await FileSystem.moveAsync({ from: backup, to: target }).catch(() => {});
+    }
+    throw error;
+  }
+}
+async function saveLocalMetadataSqlite(key, raw) {
+  const db = await getLocalMetadataDb();
+  await db.runAsync(
+    'INSERT INTO local_metadata (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at',
+    String(key), raw, Date.now()
+  );
+}
 async function getLocalStorageRaw(key) {
   if (key === STORAGE.global) return await getGlobalStorageRaw();
+  if (LOCAL_SQLITE_KEYS.has(String(key))) {
+    try {
+      const db = await getLocalMetadataDb();
+      const row = await db.getFirstAsync('SELECT value FROM local_metadata WHERE key = ?', String(key));
+      if (row && typeof row.value === 'string') return row.value;
+    } catch (error) {
+      console.warn(`SQLite metadata read failed for ${key}; using safe file fallback:`, error?.message || error);
+    }
+  }
   const file = getLocalStorageFile(key);
   try {
     const info = await FileSystem.getInfoAsync(file);
-    if (info.exists && !info.isDirectory) return await FileSystem.readAsStringAsync(file);
+    if (info.exists && !info.isDirectory) {
+      const raw = await FileSystem.readAsStringAsync(file);
+      if (isLocalSqliteMetadata(key, raw)) {
+        try {
+          await saveLocalMetadataSqlite(key, raw);
+          // د بیا رغونې لپاره د فایل‌محوره کاپي ساتل کېږي؛ د SQLite تر تایید وروسته هم نه حذف کېږي.
+        } catch (migrationError) {
+          console.warn(`SQLite metadata migration deferred for ${key}:`, migrationError?.message || migrationError);
+        }
+      }
+      return raw;
+    }
   } catch (error) {
     console.warn(`File storage read failed for ${key}; trying legacy AsyncStorage:`, error?.message || error);
   }
-  return await AsyncStorage.getItem(key);
+  const legacyRaw = await AsyncStorage.getItem(key);
+  if (legacyRaw !== null && isLocalSqliteMetadata(key, legacyRaw)) {
+    try {
+      await writeLocalMetadataBackupFile(key, legacyRaw);
+      await saveLocalMetadataSqlite(key, legacyRaw);
+      // AsyncStorage هم د انتقال تر بشپړې ازموینې پورې د احتیاطي کاپي په توګه ساتل کېږي.
+    } catch (migrationError) {
+      console.warn(`Legacy SQLite metadata migration deferred for ${key}:`, migrationError?.message || migrationError);
+    }
+  }
+  return legacyRaw;
 }
 const localStorageWriteChains = new Map();
 async function setLocalStorageRaw(key, raw) {
@@ -281,11 +401,32 @@ async function removeLocalStorageRaw(key) {
     return;
   }
   await FileSystem.deleteAsync(getLocalStorageFile(key), { idempotent: true }).catch(() => {});
+  await FileSystem.deleteAsync(`${getLocalStorageFile(key)}.sqlite-backup-previous`, { idempotent: true }).catch(() => {});
+  if (LOCAL_SQLITE_KEYS.has(String(key))) {
+    try {
+      const db = await getLocalMetadataDb();
+      await db.runAsync('DELETE FROM local_metadata WHERE key = ?', String(key));
+    } catch (error) {
+      console.warn(`SQLite metadata removal deferred for ${key}:`, error?.message || error);
+    }
+  }
   await AsyncStorage.removeItem(key).catch(() => {});
 }
 async function writeLocalStorageRaw(key, raw) {
   if (key === STORAGE.global) return await setGlobalStorageRaw(raw);
   if (typeof raw !== 'string') throw new Error('د محلي معلوماتو ارزښت باید متن وي.');
+  if (isLocalSqliteMetadata(key, raw)) {
+    // لومړی د فایل بدیل په خوندي ډول لیکل کېږي، بیا SQLite تازه کېږي.
+    // دواړه کاپۍ ساتل کېږي څو د SQLite د خرابېدو پر مهال معلومات بېرته ولوستل شي.
+    await writeLocalMetadataBackupFile(key, raw);
+    try {
+      await saveLocalMetadataSqlite(key, raw);
+      return;
+    } catch (sqliteWriteError) {
+      console.warn(`SQLite metadata write failed for ${key}; verified file backup retained:`, sqliteWriteError?.message || sqliteWriteError);
+      return;
+    }
+  }
   await FileSystem.makeDirectoryAsync(LOCAL_FILE_STORAGE_DIR, { intermediates: true });
   const target = getLocalStorageFile(key);
   const temp = `${target}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -1009,6 +1150,7 @@ export default function App() {
   useEffect(() => {
     const subscription = Notifications.addNotificationReceivedListener(notification => {
       const data = notification?.request?.content?.data || {};
+      if (data.type === 'library_delta') { syncAllPublishedLessons(true).catch(() => {}); return; }
       if (data.type !== 'audioAutoStart' || !data.audioId) return;
       const scheduledItem = (globalItems || []).find(item => String(item.id) === String(data.audioId));
       if (scheduledItem) {
@@ -1221,6 +1363,7 @@ export default function App() {
     loadAllData();
     const openFromNotification = response => {
       const data = response?.notification?.request?.content?.data || {};
+      if (data.type === 'library_delta') { syncAllPublishedLessons(true).catch(() => {}); setScreen('allLessons'); return; }
       if (data.type === 'adhkar-reminder-end' && data.reminderId) {
         getLocalStorageRaw(STORAGE.adhkarReminders).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
@@ -1287,6 +1430,36 @@ export default function App() {
     });
     return () => { unsubscribe(); if (roleUnsubscribe) roleUnsubscribe(); };
   }, []);
+
+  // د اپ بېرته مخکینۍ برخې ته راتلو سره د کتابتون delta revision په لنډه موده کې چک کېږي.
+  useEffect(() => {
+    if (!cloudflareUser) return;
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') syncAllPublishedLessons(false).catch(() => {});
+    });
+    return () => subscription?.remove?.();
+  }, [cloudflareUser?.uid]);
+
+  // د نوي عام درس د خبرتیا لپاره د دې وسیلې Expo Push Token ثبتول.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (!cloudflareUser || Platform.OS === 'web') return;
+      try {
+        const savedPushToken = await AsyncStorage.getItem('mirath_expo_push_token_v1');
+        if (settings?.notificationsEnabled === false) { if (savedPushToken) await unregisterPushToken(savedPushToken).catch(() => {}); return; }
+        if (Platform.OS === 'android') await Notifications.setNotificationChannelAsync('default', { name: 'عمومي خبرتیاوې', importance: Notifications.AndroidImportance.DEFAULT });
+        let permission = await Notifications.getPermissionsAsync();
+        if (!permission.granted) permission = await Notifications.requestPermissionsAsync();
+        if (!permission.granted) return;
+        const projectId = Constants.easConfig?.projectId || Constants.expoConfig?.extra?.eas?.projectId;
+        if (!projectId) { console.warn('Expo Push skipped: EAS projectId is not configured.'); return; }
+        const tokenResult = await Notifications.getExpoPushTokenAsync({ projectId });
+        if (!cancelled && tokenResult?.data) { await registerPushToken(tokenResult.data, Platform.OS); await AsyncStorage.setItem('mirath_expo_push_token_v1', tokenResult.data); }
+      } catch (error) { console.warn('Push token registration skipped:', error?.message || error); }
+    })();
+    return () => { cancelled = true; };
+  }, [cloudflareUser?.uid, settings?.notificationsEnabled]);
 
   // ټول رولونه د ستر اډمین له صریح اجازې پرته مدیریتي صلاحیت نه لري.
   // یوازې ستر اډمین تل بشپړ واک لري؛ د نورو رولونو لپاره تش/ناټاکل شوی واک بند دی.
@@ -1925,7 +2098,9 @@ export default function App() {
       const syncMap = rawSync ? JSON.parse(rawSync) : {};
       const lastSync = Number(syncMap[scopeKey] || 0);
       // د هر فولډر معلومات محلي cache کېږي؛ بې ضرورته د ټول کتابتون لوستل نه کېږي.
-      if (!force && Date.now() - lastSync < 30 * 1000) return;
+      // د فولډر د هر ځل پرانیستلو/شاته تګ پر مهال D1 مه لوله؛ پنځه دقیقې محلي cache وساته.
+      // د نوي خپاره شوي درس لپاره live scope subscription لا هم د تازه بدلون خبر ورکوي.
+      if (!force && Date.now() - lastSync < 5 * 60 * 1000) return;
       const snapshot = await getDocs(query(collection(db, 'publishedLessons'), where('scopeKey', '==', scopeKey), where('status', '==', 'approved')));
       const incoming = snapshot.docs.map(row => row.data()?.item).filter(item => item && item.id).sort((a, b) => (Number(a.sortOrder ?? Number.MAX_SAFE_INTEGER) - Number(b.sortOrder ?? Number.MAX_SAFE_INTEGER))).map(item => ({ ...item, cloudReviewStatus: 'approved' }));
       {
@@ -1975,20 +2150,53 @@ export default function App() {
       // خراب محلي JSON باید د ټول Cloudflare کتابتون د تازه کولو مخه ونه نیسي.
       // اصلي raw ارزښت نه حذفوو؛ یوازې د همغږۍ لپاره تش لېست کاروو.
       let localItems = [];
+      let localCacheValid = true;
       if (localRaw) {
         try {
           const parsedLocalItems = JSON.parse(localRaw);
           localItems = Array.isArray(parsedLocalItems) ? parsedLocalItems : [];
         } catch (localParseError) {
+          localCacheValid = false;
           console.warn('Local lesson cache is invalid; attempting full Cloudflare restore:', localParseError?.message || localParseError);
         }
       }
-      const hasLocalLibrary = localItems.length > 0;
-      // محلي کتابتون یوازې cache دی، مرکزي سرچینه نه ده. د زړو ۱۲ ساعته واټن له امله
-      // د وړیا Cloudflare پلان او ډېرو کارکوونکو لپاره بشپړ کتابتون یوازې هر ۱ ساعت لوستل کېږي.
-      // د یوې برخې/فولډر د پرانیستلو پر مهال جلا محدود scope sync ترسره کېږي.
-      if (!force && hasLocalLibrary && Date.now() - lastSync < 60 * 60 * 1000) return;
-      // د ټولو تایید شویو درسونو پاڼه په پاڼه لوستل؛ یوازې لومړني ۵۰۰ درسونه مه محدودوه.
+      const hasLocalLibrary = !!localRaw && localCacheValid;
+      const savedRevision = Number(await getLocalStorageRaw('published_all_revision_v1') || 0);
+      const hasSeededLibrary = (await getLocalStorageRaw('published_all_seeded_v1')) === '1' && localCacheValid;
+      if (!force && hasSeededLibrary && Date.now() - lastSync < 5 * 60 * 1000) return;
+      // که محلي بنسټ او revision موجود وي، یوازې نوي/بدل شوي/حذف شوي ریکارډونه رااخلو.
+      if (hasSeededLibrary) {
+        let revision = savedRevision;
+        let merged = [...localItems];
+        let changed = 0;
+        while (true) {
+          const delta = await getPublishedLessonDelta(revision, 300);
+          const changes = Array.isArray(delta?.changes) ? delta.changes : [];
+          for (const change of changes) {
+            const id = String(change.id || ''); if (!id) continue;
+            const index = merged.findIndex(row => String(row?.id) === id);
+            if (change.operation === 'remove' || !change.data?.item) {
+              if (index >= 0 && merged[index]?.cloudReviewStatus === 'approved') merged.splice(index, 1);
+            } else {
+              const item = { ...change.data.item, cloudReviewStatus: 'approved' };
+              if (index >= 0) merged[index] = { ...merged[index], ...item };
+              else merged.unshift(item);
+            }
+            changed++;
+          }
+          revision = Number(delta?.revision || revision);
+          if (!delta?.hasMore) break;
+        }
+        if (changed) { setGlobalItems(merged); await setGlobalStorageRaw(JSON.stringify(merged)); }
+        await setLocalStorageRaw('published_all_revision_v1', String(revision));
+        await setLocalStorageRaw('published_all_sync_v1', String(Date.now()));
+        return;
+      }
+      if (!force && hasLocalLibrary && Date.now() - lastSync < 5 * 60 * 1000) return;
+      // د seed له پیل مخکې revision اخلو؛ د seed پر مهال راغلي بدلونونه به په راتلونکي delta کې پاتې نه شي.
+      const seedRevisionState = await getPublishedLibraryRevision().catch(() => null);
+      const seedRevision = Number(seedRevisionState?.revision || 0);
+      // لومړی ځل یا د زاړه کلاینت لپاره بشپړ seed؛ ورپسې delta sync کارېږي.
       const incoming = [];
       let cursor = null;
       while (true) {
@@ -2039,6 +2247,8 @@ export default function App() {
         await setGlobalStorageRaw(JSON.stringify(merged));
         if (removed.length) await removeOfflineFilesForRemovedLessons(removed, merged);
       }
+      if (seedRevisionState?.revision != null) await setLocalStorageRaw('published_all_revision_v1', String(seedRevision));
+      await setLocalStorageRaw('published_all_seeded_v1', '1');
       await setLocalStorageRaw('published_all_sync_v1', String(Date.now()));
       console.log(`Public library sync completed: ${incoming.length} approved lessons`);
     } catch (error) {
@@ -2048,35 +2258,16 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    if (!loading) syncAllPublishedLessons();
-  }, [loading]);
+  // Offline-first phase 1: do not fetch the entire public library on every app launch.
 
   useEffect(() => {
     if (!loading && screen === 'allLessons') syncAllPublishedLessons(false);
   }, [loading, screen]);
 
-  // په بل موبایل کې د هماغه Gmail له ننوتلو وروسته او د اپ د بېرته فعالېدو پر مهال
-  // مرکزي Cloudflare کتابتون د یو ساعت د حد په رعایت بیا ولوله؛ محلي AsyncStorage د موبایلونو ترمنځ نه شریکېږي.
-  useEffect(() => {
-    if (loading) return undefined;
-    const refresh = () => {
-      if (AppState.currentState === 'active') syncAllPublishedLessons(false).catch(error => {
-        console.warn('Foreground public library sync failed:', error?.message || error);
-      });
-    };
-    const timer = setInterval(refresh, 60 * 60 * 1000);
-    const subscription = AppState.addEventListener('change', state => {
-      if (state === 'active') refresh();
-    });
-    return () => { clearInterval(timer); subscription?.remove?.(); };
-  }, [loading]);
+  // د بشپړ کتابتون تازه کول د «ټولو درسونو» پاڼې ته د ننوتلو پر مهال، د ۲۴ ساعتونو cache په رعایت ترسره کېږي.
 
-  useEffect(() => {
-    if (!loading && ['sectionFolder', 'scholarSection', 'generalMaterials', 'quran', 'quranAcademicSurahs', 'quranAcademicAyahs', 'quranAcademicAyahDetails', 'arabicBookDetails'].includes(screen)) {
-      syncPublishedLessonsForScope(selectedSection, selectedFolder);
-    }
-  }, [loading, screen, selectedSection, selectedFolder, selectedFolderParent]);
+  // د ټاکلي فولډر live scoped refresh لاندې onSnapshot اداره کوي؛
+  // د ۵ دقیقو جلا query لرې شوی څو په یوه فولډر کې دوه ځله D1 ونه لوستل شي.
 
   useEffect(() => {
     if (loading || screen !== 'sittaKitabLessons' || !selectedSittaBook?.id || !selectedSittaKitab) return undefined;
@@ -8862,13 +9053,17 @@ async function deleteGlobalItem(id) {
       if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
       if (cloudflareUser && hasPermission(permission)) {
         try {
-          const result = await setDoc(doc(db, 'appConfig', 'public'), { folderAdmin: merged, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
+          // اداري تنظیمات باید هېڅکله د عادي offline queue له لارې د بریالي ثبت په نوم ونه ښودل شي.
+          // setDocOnline مستقیم د Worker ځواب اخلي؛ د کارکوونکي غوښتنه approval queue ته ځي.
+          const result = await setDocOnline(doc(db, 'appConfig', 'public'), { folderAdmin: merged, folderAdminPermission: permission, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
           if (result?.queued === true) {
-            Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ لپاره ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
+            Alert.alert('د منظورۍ انتظار', 'د فولډر بدلون د ستر اډمین د منظورۍ په کتار کې ثبت شو؛ تر منظورۍ مخکې به په عامه کتابتون کې نه خپرېږي.');
             return false;
           }
-          if (result?.queuedOffline === true) folderAdminPendingSyncRef.current = merged;
-          else folderAdminPendingSyncRef.current = null;
+          if (result?.queuedOffline === true || result?.success !== true) {
+            throw new Error('سرور د فولډر تنظیمات په D1 کې تایید نه کړل. بدلون محلي نه دی فعال شوی؛ انټرنیټ وګورئ او بیا هڅه وکړئ.');
+          }
+          folderAdminPendingSyncRef.current = null;
           folderAdminRef.current = merged;
           setFolderAdmin(merged);
           await saveData(STORAGE.folderAdmin, merged);
