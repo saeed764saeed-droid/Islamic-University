@@ -100,3 +100,34 @@ CREATE INDEX IF NOT EXISTS idx_documents_collection_scope_status_docid
   ON documents(collection_name, JSON_EXTRACT(data, '$.scopeKey'), JSON_EXTRACT(data, '$.status'), doc_id ASC);
 CREATE INDEX IF NOT EXISTS idx_documents_sitta_lookup
   ON documents(collection_name, JSON_EXTRACT(data, '$.item.contentType'), JSON_EXTRACT(data, '$.item.sittaBookId'), JSON_EXTRACT(data, '$.item.sittaKitabName'), JSON_EXTRACT(data, '$.status'), doc_id ASC);
+
+
+-- Append-only delta-sync history, including tombstones for physical deletes.
+CREATE TABLE IF NOT EXISTS library_changes (
+  change_id INTEGER PRIMARY KEY AUTOINCREMENT,
+  path TEXT NOT NULL,
+  collection_name TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  operation TEXT NOT NULL CHECK(operation IN ('insert','update','delete')),
+  data TEXT,
+  changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_library_changes_collection_id ON library_changes(collection_name, change_id);
+CREATE TABLE IF NOT EXISTS push_tokens (
+  token TEXT PRIMARY KEY,
+  uid TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT 'unknown',
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_push_tokens_active ON push_tokens(active, uid);
+CREATE TRIGGER IF NOT EXISTS trg_documents_change_insert AFTER INSERT ON documents BEGIN
+  INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(NEW.path,NEW.collection_name,NEW.doc_id,'insert',NEW.data);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_documents_change_update AFTER UPDATE ON documents WHEN OLD.data <> NEW.data BEGIN
+  INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(NEW.path,NEW.collection_name,NEW.doc_id,'update',NEW.data);
+END;
+CREATE TRIGGER IF NOT EXISTS trg_documents_change_delete AFTER DELETE ON documents BEGIN
+  INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(OLD.path,OLD.collection_name,OLD.doc_id,'delete',OLD.data);
+END;

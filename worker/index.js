@@ -10,6 +10,16 @@ let _authSchemaReady=false; async function ensureAuthSchema(env){if(_authSchemaR
 // Additive read-optimization indexes. They do not modify or delete existing rows.
 await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_documents_collection_updated ON documents(collection_name, updated_at DESC)').run();
 await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_documents_collection_docid ON documents(collection_name, doc_id ASC)').run();
+// Incremental public-library sync: append-only change log with delete tombstones.
+await env.DB.prepare(`CREATE TABLE IF NOT EXISTS library_changes (change_id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL, collection_name TEXT NOT NULL, doc_id TEXT NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('insert','update','delete')), data TEXT, changed_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')) )`).run();
+await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_library_changes_collection_id ON library_changes(collection_name, change_id)').run();
+await env.DB.prepare(`CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, uid TEXT NOT NULL, platform TEXT NOT NULL DEFAULT 'unknown', active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)`).run();
+await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_push_tokens_active ON push_tokens(active, uid)').run();
+// Triggers also capture writes made through batch statements, plus physical deletes.
+await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS trg_documents_change_insert AFTER INSERT ON documents BEGIN INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(NEW.path,NEW.collection_name,NEW.doc_id,'insert',NEW.data); END`).run();
+await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS trg_documents_change_update AFTER UPDATE ON documents WHEN OLD.data <> NEW.data BEGIN INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(NEW.path,NEW.collection_name,NEW.doc_id,'update',NEW.data); END`).run();
+await env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS trg_documents_change_delete AFTER DELETE ON documents BEGIN INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(OLD.path,OLD.collection_name,OLD.doc_id,'delete',OLD.data); END`).run();
+
 await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_documents_collection_status_docid ON documents(collection_name, JSON_EXTRACT(data, '$.status'), doc_id ASC)").run();
 await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_documents_collection_scope_status_docid ON documents(collection_name, JSON_EXTRACT(data, '$.scopeKey'), JSON_EXTRACT(data, '$.status'), doc_id ASC)").run();
 await env.DB.prepare("CREATE INDEX IF NOT EXISTS idx_documents_sitta_lookup ON documents(collection_name, JSON_EXTRACT(data, '$.item.contentType'), JSON_EXTRACT(data, '$.item.sittaBookId'), JSON_EXTRACT(data, '$.item.sittaKitabName'), JSON_EXTRACT(data, '$.status'), doc_id ASC)").run();
@@ -122,7 +132,20 @@ async function reconcileAcademicStructure(env, cfg, previous){
   .bind('appConfig/public','appConfig','public',JSON.stringify(next),new Date().toISOString()).run();
  return next;
 }
-async function docPut(env,path,data,merge=false){data=resolveSentinels(data);let next=data;const previous=path==='appConfig/public'?await docGet(env,path):null;if(merge){const old=previous||await docGet(env,path);next={...(old||{}),...data};}await env.DB.prepare('INSERT INTO documents(path,collection_name,doc_id,data,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind(path,path.split('/').slice(0,-1).join('/'),path.split('/').pop(),JSON.stringify(next),new Date().toISOString()).run();if(path==='appConfig/public')next=await reconcileAcademicStructure(env,next,previous);return next;}
+async function sendLibraryPush(env, payload){
+ try {
+  const rows=await env.DB.prepare('SELECT token FROM push_tokens WHERE active=1').all();
+  const tokens=(rows.results||[]).map(r=>r.token).filter(Boolean);
+  for(let i=0;i<tokens.length;i+=100){
+   const messages=tokens.slice(i,i+100).map(to=>({to,sound:'default',title:'میراث اسلام — نوی معلومات',body:String(payload.body||'په کتابتون کې نوي بدلونونه خپاره شول.').slice(0,160),data:{type:'library_delta',revision:payload.revision||0,lessonId:payload.lessonId||null}}));
+   const response=await fetch('https://exp.host/--/api/v2/push/send',{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(messages)});
+   const result=await response.json().catch(()=>({}));
+   const tickets=Array.isArray(result.data)?result.data:[];
+   for(let j=0;j<tickets.length;j++) if(tickets[j]?.details?.error==='DeviceNotRegistered') await env.DB.prepare('UPDATE push_tokens SET active=0,updated_at=? WHERE token=?').bind(new Date().toISOString(),messages[j].to).run();
+  }
+ } catch(error){ console.warn('Expo push delivery skipped:',error?.message||error); }
+}
+async function docPut(env,path,data,merge=false){data=resolveSentinels(data);let next=data;const previous=(path.startsWith('publishedLessons/')||path==='appConfig/public')?await docGet(env,path):null;if(merge){const old=previous||await docGet(env,path);next={...(old||{}),...data};}await env.DB.prepare('INSERT INTO documents(path,collection_name,doc_id,data,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at').bind(path,path.split('/').slice(0,-1).join('/'),path.split('/').pop(),JSON.stringify(next),new Date().toISOString()).run();if(path==='appConfig/public')next=await reconcileAcademicStructure(env,next,previous);if(path.startsWith('publishedLessons/')&&next?.status==='approved'&&!next?.isPrivate&&!next?.isPremium&&!next?.item?.isPrivate&&!next?.item?.isPremium&&JSON.stringify(previous)!==JSON.stringify(next)){const rev=await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first();await sendLibraryPush(env,{revision:Number(rev?.revision||0),lessonId:path.split('/').pop(),body:'نوی درس یا تازه شوی درس په کتابتون کې خپور شو.'});}return next;}
 function docUpsertStatement(env,path,data){
  const next=resolveSentinels(data);
  return env.DB.prepare('INSERT INTO documents(path,collection_name,doc_id,data,updated_at) VALUES(?,?,?,?,?) ON CONFLICT(path) DO UPDATE SET data=excluded.data,updated_at=excluded.updated_at')
@@ -299,17 +322,22 @@ async function queryDocs(req, env, u) {
   const order = constraints.find(c => c?.type === 'orderBy');
   const cursor = constraints.find(c => c?.type === 'startAfter');
   const nameOrdered = order?.field === '__name__';
+  const orderJsonPath = order && !nameOrdered ? queryFieldPath(order.field) : null;
+  const orderColumn = nameOrdered ? 'doc_id' : (orderJsonPath ? `JSON_EXTRACT(data, '${orderJsonPath}')` : 'updated_at');
+  const direction = order?.direction === 'desc' ? 'DESC' : 'ASC';
   let cursorPushed = false;
-  if (cursor && nameOrdered && cursor.id !== undefined && cursor.id !== null) {
-    predicates.push(`doc_id ${order.direction === 'desc' ? '<' : '>'} ?`);
-    bindings.push(String(cursor.id));
-    cursorPushed = true;
-  } else if (cursor) {
-    allWherePushed = false;
-  }
+  if (cursor && cursor.id !== undefined && cursor.id !== null && nameOrdered) {
+    predicates.push(`doc_id ${direction === 'DESC' ? '<' : '>'} ?`);
+    bindings.push(String(cursor.id)); cursorPushed = true;
+  } else if (cursor && orderJsonPath && cursor.value !== null && cursor.value !== undefined && Object.prototype.hasOwnProperty.call(cursor,'value')) {
+    const cmp = direction === 'DESC' ? '<' : '>';
+    predicates.push(`(${orderColumn} ${cmp} ? OR (${orderColumn} = ? AND doc_id > ?))`);
+    bindings.push(sqlValue(cursor.value),sqlValue(cursor.value),String(cursor.id||'')); cursorPushed = true;
+  } else if (cursor) { allWherePushed = false; }
 
   const sqlOrder = nameOrdered
-    ? ` ORDER BY doc_id ${order.direction === 'desc' ? 'DESC' : 'ASC'}`
+    ? ` ORDER BY doc_id ${direction}`
+    : orderJsonPath ? ` ORDER BY ${orderColumn} ${direction}, doc_id ASC`
     : ' ORDER BY updated_at DESC';
   const sqlLimit = allWherePushed ? ' LIMIT ?' : ' LIMIT 10000';
   if (allWherePushed) bindings.push(maxRows);
@@ -406,6 +434,7 @@ async function approvalState(env,kind,payload){
    copies.push(docUpsertStatement(env,`publishedLessons/${copyId}`,copyDoc));
   }
   await env.DB.batch(copies);
+  await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),body:'نوي درسونه په کتابتون کې اضافه شول.'});
   await logAction(env,u,'published_lessons_bulk_copied','batch',{lessonIds:ids,count:copies.length});
   return json({success:true,copied:copies.length});
  }
@@ -426,6 +455,7 @@ async function approvalState(env,kind,payload){
    writes.push(docUpsertStatement(env,`publishedLessons/${reuseId}`,reusedDoc));
   }
   for(let i=0;i<writes.length;i+=50)await env.DB.batch(writes.slice(i,i+50));
+  await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),body:'درسونه په نوو فولډرونو کې هم خپاره شول.'});
   await logAction(env,u,'published_lessons_bulk_reused','batch',{lessonIds:ids,targetSection,targetFolder,targetFolderParent,count:writes.length,mediaReused:true});
   return json({success:true,reused:writes.length,targetSection,targetFolder,targetFolderParent,mediaReused:true});
  }
@@ -443,6 +473,7 @@ async function approvalState(env,kind,payload){
    deletes.push(env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path));
   }
   for(let i=0;i<updates.length;i+=50)await env.DB.batch([...updates.slice(i,i+50),...deletes.slice(i,i+50)]);
+  await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),body:'له عام کتابتون څخه ځینې درسونه لرې شول.'});
   await logAction(env,u,'published_lessons_bulk_soft_deleted','batch',{lessonIds:ids,count:ids.length,mediaRetained:true});
   return json({success:true,deleted:ids.length,mediaRetained:true});
  }
@@ -472,7 +503,7 @@ async function adminRoute(req,url,env,u,internal={}){const action=decodeURICompo
   await docPut(env,'appConfig/academicStructure',next);await logAction(env,u,'academic_structure_synced','academicStructure',{revision:next.revision,sections:cleanSections.length,scholarCount:Object.keys(scholarFolders).length});return json({success:true,revision:next.revision,structure:next});
  }
  if(action==='listDeletedLessons'){if(!can(u,'deleteContent'))return json({error:'د حذف شوو درسونو د کتنې اجازه نشته.'},403);const rows=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name='deletedLessons' ORDER BY updated_at DESC LIMIT 500").all();return json({items:(rows.results||[]).map(r=>({id:r.path.split('/').pop(),...JSON.parse(r.data)}))});}
- if(action==='softDeletePublishedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د حذف اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`publishedLessons/${id}`;const pub=await docGet(env,path);if(!pub)return json({error:'خپور شوی درس ونه موندل شو.'},404);if(pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)return json({error:'خصوصي/قیمتي درسونه له دې عام حذف څخه نه شي حذف کېدای.'},403);const now=new Date().toISOString();await docPut(env,`deletedLessons/${id}`,{...pub,deletedAt:now,deletedBy:u.uid,deletedByEmail:u.email,originalStatus:pub.status||'approved'});await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(pub.mediaIds)?pub.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=pub.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}const allPublished=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name IN ('publishedLessons','deletedLessons') AND path<>?").bind(`deletedLessons/${id}`).all();for(const mediaId of mediaIds){let shared=false;for(const otherRow of (allPublished.results||[])){const other=JSON.parse(otherRow.data),oi=other.item||{};const refs=new Set((other.mediaIds||[]).map(String));for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(oi[field])refs.add(String(oi[field]));const addRef=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)refs.add(decodeURIComponent(m[1]));};addRef(oi.audio);addRef(oi.pdf);addRef(oi.pdfCoverUri);addRef(oi.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (oi[group]||[])){if(file.mediaId)refs.add(String(file.mediaId));addRef(file.uri||file.downloadUrl);}if(refs.has(mediaId)){shared=true;break;}}if(!shared){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset)await docPut(env,`mediaAssets/${mediaId}`,{...asset,preTrashStatus:asset.status,status:'trashed',trashedByLessonId:id,trashedAt:now});}}await logAction(env,u,'published_lesson_soft_deleted',id,{title:pub.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
+ if(action==='softDeletePublishedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د حذف اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`publishedLessons/${id}`;const pub=await docGet(env,path);if(!pub)return json({error:'خپور شوی درس ونه موندل شو.'},404);if(pub.isPrivate||pub.isPremium||pub.item?.isPrivate||pub.item?.isPremium)return json({error:'خصوصي/قیمتي درسونه له دې عام حذف څخه نه شي حذف کېدای.'},403);const now=new Date().toISOString();await docPut(env,`deletedLessons/${id}`,{...pub,deletedAt:now,deletedBy:u.uid,deletedByEmail:u.email,originalStatus:pub.status||'approved'});await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),lessonId:id,body:'یو درس له عام کتابتون څخه لرې شو.'});const mediaIds=new Set(Array.isArray(pub.mediaIds)?pub.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=pub.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}const allPublished=await env.DB.prepare("SELECT path,data FROM documents WHERE collection_name IN ('publishedLessons','deletedLessons') AND path<>?").bind(`deletedLessons/${id}`).all();for(const mediaId of mediaIds){let shared=false;for(const otherRow of (allPublished.results||[])){const other=JSON.parse(otherRow.data),oi=other.item||{};const refs=new Set((other.mediaIds||[]).map(String));for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(oi[field])refs.add(String(oi[field]));const addRef=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)refs.add(decodeURIComponent(m[1]));};addRef(oi.audio);addRef(oi.pdf);addRef(oi.pdfCoverUri);addRef(oi.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (oi[group]||[])){if(file.mediaId)refs.add(String(file.mediaId));addRef(file.uri||file.downloadUrl);}if(refs.has(mediaId)){shared=true;break;}}if(!shared){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset)await docPut(env,`mediaAssets/${mediaId}`,{...asset,preTrashStatus:asset.status,status:'trashed',trashedByLessonId:id,trashedAt:now});}}await logAction(env,u,'published_lesson_soft_deleted',id,{title:pub.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
  if(action==='restoreDeletedLesson'){if(!can(u,'deleteContent'))return json({error:'د درس د بېرته راګرځولو اجازه نشته.'},403);const id=String(b.lessonId||'');if(!id||id.includes('/'))return json({error:'د درس پېژندپاڼه ناسمه ده.'},400);const path=`deletedLessons/${id}`;const deleted=await docGet(env,path);if(!deleted)return json({error:'حذف شوی درس ونه موندل شو.'},404);const restored={...deleted,status:'approved',restoredAt:new Date().toISOString(),restoredBy:u.uid};delete restored.deletedAt;delete restored.deletedBy;delete restored.deletedByEmail;delete restored.originalStatus;await docPut(env,`publishedLessons/${id}`,restored);await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();const mediaIds=new Set(Array.isArray(restored.mediaIds)?restored.mediaIds.map(String):[]);const addMedia=value=>{const m=String(value||'').match(/\/media\/([^/?#]+)/);if(m)mediaIds.add(decodeURIComponent(m[1]));};const item=restored.item||{};for(const field of ['audioMediaId','pdfMediaId','videoMediaId','pdfCoverMediaId'])if(item[field])mediaIds.add(String(item[field]));addMedia(item.audio);addMedia(item.pdf);addMedia(item.pdfCoverUri);addMedia(item.audioCoverUri);for(const group of ['audioTracks','attachments','audioFiles','pdfFiles','linkedSharedResources'])for(const file of (item[group]||[])){if(file.mediaId)mediaIds.add(String(file.mediaId));addMedia(file.uri||file.downloadUrl);}for(const mediaId of mediaIds){const asset=await docGet(env,`mediaAssets/${mediaId}`);if(asset?.status==='trashed'&&asset.trashedByLessonId===id){const next={...asset,status:asset.preTrashStatus||'approved'};delete next.preTrashStatus;delete next.trashedByLessonId;delete next.trashedAt;await docPut(env,`mediaAssets/${mediaId}`,next);}}await logAction(env,u,'published_lesson_restored',id,{title:restored.item?.title||'',mediaCount:mediaIds.size});return json({success:true,id});}
  if(action==='hardDeleteDeletedLesson'){
   if(!can(u,'deleteContent'))return json({error:'د تل لپاره د حذف اجازه نشته.'},403);
@@ -761,6 +792,7 @@ async function adminRoute(req,url,env,u,internal={}){const action=decodeURICompo
   }));
   writes.push(docUpsertStatement(env,p,{...d,status:'approved',reviewedBy:u.uid,reviewedAt:now}));
   await env.DB.batch(writes);
+  await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),lessonId:publishedId,body:'نوی درس تایید او په کتابتون کې خپور شو.'});
   try{await logAction(env,u,'lesson_published',b.lessonId,{section:d.section,folder:d.folder,mediaCount:ids.length});}
   catch(e){console.warn('Published lesson audit log failed:',e?.message||e);}
   return json({success:true,status:'approved',cleanupMediaIds:[]});
@@ -999,7 +1031,41 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
  }
  const authResponse=await authRoute(req,url,env);if(authResponse)return authResponse;
  if(url.pathname==='/v1/query'&&req.method==='POST')return queryDocs(req,env,await userFor(req,env));
- if(url.pathname.startsWith('/v1/docs/')){const path=cleanPath(url.pathname.slice('/v1/docs/'.length));const u=await userFor(req,env);if(req.method==='GET'){if(!await authorizeDocRead(u,path))return json({error:'اجازه نشته.'},403);const data=await docGet(env,path);return json({data:publicDocument(path,data)??null,exists:!!data});}if(req.method==='PUT'){const b=await body(req);if(!await authorizeDocWrite(u,path,b.data,'PUT'))return json({error:'د دې معلوماتو د ثبت اجازه نشته.'},403);const oldMediaAsset=path.startsWith('mediaAssets/')?await docGet(env,path):null;const mediaNeedsApproval=path.startsWith('mediaAssets/')&&(['approved','published'].includes(String(b.data?.status||''))||['approved','published'].includes(String(oldMediaAsset?.status||'')));if(u&&u.role!=='superadmin'&&(['publishedLessons','formalCourses','appConfig','library_sync_v1'].includes(path.split('/')[0])||mediaNeedsApproval)){const id=makeApprovalId(req);await env.DB.prepare(`INSERT OR IGNORE INTO approval_requests(id,kind,actor_uid,actor_email,payload,status,created_at) VALUES(?,?,?,?,?,'pending',?)`).bind(id,'document',u.uid,u.email,JSON.stringify({path,data:b.data||{},operation:'PUT',merge:!!b.merge,baseHash:await approvalFingerprint(await docGet(env,path))}),new Date().toISOString()).run();await logAction(env,u,'approval_requested',id,{path,operation:'PUT'});return json({success:true,queued:true,approvalId:id,message:'بدلون د منظورۍ لپاره ثبت شو.'},202);}await docPut(env,path,b.data||{},b.merge);return json({success:true});}if(req.method==='DELETE'){const existing=await docGet(env,path);if(!existing||!await authorizeDocWrite(u,path,existing,'DELETE'))return json({error:'اجازه نشته.'},403);if(!admin(u)&&existing.ownerUid!==u.uid&&existing.uid!==u.uid)return json({error:'اجازه نشته.'},403);if(u&&u.role!=='superadmin'&&(['publishedLessons','formalCourses','appConfig','library_sync_v1'].includes(path.split('/')[0])||(path.startsWith('mediaAssets/')&&['approved','published'].includes(String(existing.status||''))))){const id=makeApprovalId(req);await env.DB.prepare(`INSERT OR IGNORE INTO approval_requests(id,kind,actor_uid,actor_email,payload,status,created_at) VALUES(?,?,?,?,?,'pending',?)`).bind(id,'document',u.uid,u.email,JSON.stringify({path,data:existing,operation:'DELETE',baseHash:await approvalFingerprint(existing)}),new Date().toISOString()).run();await logAction(env,u,'approval_requested',id,{path,operation:'DELETE'});return json({success:true,queued:true,approvalId:id,message:'حذف د منظورۍ لپاره ثبت شو.'},202);}await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();return json({success:true});}}
+ if(url.pathname==='/v1/sync/revision'&&req.method==='GET'){
+  const row=await env.DB.prepare('SELECT COALESCE(MAX(change_id),0) AS revision FROM library_changes').first();
+  return json({revision:Number(row?.revision||0)});
+ }
+ if(url.pathname==='/v1/sync/published-delta'&&req.method==='GET'){
+  const rawAfter=Number(url.searchParams.get('after')||0),rawTake=Number(url.searchParams.get('limit')||300);
+  const after=Number.isFinite(rawAfter)?Math.max(0,Math.floor(rawAfter)):0;
+  const take=Number.isFinite(rawTake)?Math.max(1,Math.min(500,Math.floor(rawTake))):300;
+  const rows=await env.DB.prepare("SELECT change_id,path,doc_id,operation,data,changed_at FROM library_changes WHERE collection_name='publishedLessons' AND change_id>? ORDER BY change_id ASC LIMIT ?").bind(after,take+1).all();
+  const items=rows.results||[],hasMore=items.length>take,page=items.slice(0,take);
+  const changes=page.map(row=>{
+   let data=null;try{data=row.data?JSON.parse(row.data):null;}catch{}
+   const item=data?.item||{};
+   const privateRow=!!(data?.isPrivate||data?.isPremium||item?.isPrivate||item?.isPremium);
+   const publicApproved=data?.status==='approved'&&!privateRow&&!!data?.item;
+   return {revision:Number(row.change_id),id:String(row.doc_id),operation:(row.operation==='delete'||!publicApproved)?'remove':'upsert',data:publicApproved?publicDocument(row.path,data):null,changedAt:row.changed_at};
+  });
+  const current=await env.DB.prepare('SELECT COALESCE(MAX(change_id),0) AS revision FROM library_changes').first();
+  const revision=hasMore?Number(page[page.length-1]?.change_id||after):Number(current?.revision||after);
+  return json({changes,revision,hasMore});
+ }
+ if(url.pathname==='/v1/push/register'&&req.method==='POST'){
+  const u=await userFor(req,env);if(!u)return json({error:'د Push خبرتیاوو لپاره لومړی حساب ته ننوځئ.'},401);
+  const b=await body(req),pushToken=String(b.token||'').trim();
+  if(!/^Expo(nent)?PushToken\[[A-Za-z0-9_-]+\]$/.test(pushToken))return json({error:'د Expo Push Token بڼه ناسمه ده.'},400);
+  const now=new Date().toISOString();
+  await env.DB.prepare('INSERT INTO push_tokens(token,uid,platform,active,created_at,updated_at) VALUES(?,?,?,1,?,?) ON CONFLICT(token) DO UPDATE SET uid=excluded.uid,platform=excluded.platform,active=1,updated_at=excluded.updated_at').bind(pushToken,u.uid,String(b.platform||'unknown').slice(0,20),now,now).run();
+  return json({success:true});
+ }
+ if(url.pathname==='/v1/push/unregister'&&req.method==='POST'){
+  const u=await userFor(req,env);if(!u)return json({error:'اجازه نشته.'},401);const b=await body(req);
+  await env.DB.prepare('UPDATE push_tokens SET active=0,updated_at=? WHERE token=? AND uid=?').bind(new Date().toISOString(),String(b.token||''),u.uid).run();return json({success:true});
+ }
+
+ if(url.pathname.startsWith('/v1/docs/')){const path=cleanPath(url.pathname.slice('/v1/docs/'.length));const u=await userFor(req,env);if(req.method==='GET'){if(!await authorizeDocRead(u,path))return json({error:'اجازه نشته.'},403);const data=await docGet(env,path);return json({data:publicDocument(path,data)??null,exists:!!data});}if(req.method==='PUT'){const b=await body(req);if(!await authorizeDocWrite(u,path,b.data,'PUT'))return json({error:'د دې معلوماتو د ثبت اجازه نشته.'},403);const oldMediaAsset=path.startsWith('mediaAssets/')?await docGet(env,path):null;const mediaNeedsApproval=path.startsWith('mediaAssets/')&&(['approved','published'].includes(String(b.data?.status||''))||['approved','published'].includes(String(oldMediaAsset?.status||'')));if(u&&u.role!=='superadmin'&&(['publishedLessons','formalCourses','appConfig','library_sync_v1'].includes(path.split('/')[0])||mediaNeedsApproval)){const id=makeApprovalId(req);await env.DB.prepare(`INSERT OR IGNORE INTO approval_requests(id,kind,actor_uid,actor_email,payload,status,created_at) VALUES(?,?,?,?,?,'pending',?)`).bind(id,'document',u.uid,u.email,JSON.stringify({path,data:b.data||{},operation:'PUT',merge:!!b.merge,baseHash:await approvalFingerprint(await docGet(env,path))}),new Date().toISOString()).run();await logAction(env,u,'approval_requested',id,{path,operation:'PUT'});return json({success:true,queued:true,approvalId:id,message:'بدلون د منظورۍ لپاره ثبت شو.'},202);}await docPut(env,path,b.data||{},b.merge);return json({success:true});}if(req.method==='DELETE'){const existing=await docGet(env,path);if(!existing||!await authorizeDocWrite(u,path,existing,'DELETE'))return json({error:'اجازه نشته.'},403);if(!admin(u)&&existing.ownerUid!==u.uid&&existing.uid!==u.uid)return json({error:'اجازه نشته.'},403);if(u&&u.role!=='superadmin'&&(['publishedLessons','formalCourses','appConfig','library_sync_v1'].includes(path.split('/')[0])||(path.startsWith('mediaAssets/')&&['approved','published'].includes(String(existing.status||''))))){const id=makeApprovalId(req);await env.DB.prepare(`INSERT OR IGNORE INTO approval_requests(id,kind,actor_uid,actor_email,payload,status,created_at) VALUES(?,?,?,?,?,'pending',?)`).bind(id,'document',u.uid,u.email,JSON.stringify({path,data:existing,operation:'DELETE',baseHash:await approvalFingerprint(existing)}),new Date().toISOString()).run();await logAction(env,u,'approval_requested',id,{path,operation:'DELETE'});return json({success:true,queued:true,approvalId:id,message:'حذف د منظورۍ لپاره ثبت شو.'},202);}await env.DB.prepare('DELETE FROM documents WHERE path=?').bind(path).run();if(path.startsWith('publishedLessons/'))await sendLibraryPush(env,{revision:Number((await env.DB.prepare('SELECT MAX(change_id) AS revision FROM library_changes').first())?.revision||0),lessonId:path.split('/').pop(),body:'له کتابتون څخه یو درس حذف یا لرې شو.'});return json({success:true});}}
  const reviewPreviewMatch=url.pathname.match(/^\/admin\/media-preview\/([^/]+)$/);
  if(reviewPreviewMatch&&req.method==='GET'){
   const u=await userFor(req,env);
