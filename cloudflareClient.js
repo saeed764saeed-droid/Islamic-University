@@ -147,9 +147,9 @@ export function onSnapshot(ref, next, error) {
     }
   };
   // دا Listener یوازې د کوچنیو اداري اسنادو (لکه userRoles/appConfig/courseEnrollments) لپاره دی؛
-  // د درسونو live listener لرې شوی، نو لوی publishedLessons جدول ساعت‌وار نه لوستل کېږي.
+  // د درسونو live listener لرې شوی، نو لوی publishedLessons جدول په تکراري polling نه لوستل کېږي.
   read();
-  const timer = setInterval(() => { if (active) read(); }, 60 * 60 * 1000);
+  const timer = setInterval(() => { if (active) read(); }, 6 * 60 * 60 * 1000);
   return () => { active = false; clearInterval(timer); };
 }
 export async function ensureScholarGuestSession() {
@@ -205,3 +205,12 @@ export async function getPublishedLibraryRevision(){ await loadSession(); return
 export async function getPublishedLessonDelta(after=0,limit=300){ await loadSession(); return api(`/v1/sync/published-delta?after=${encodeURIComponent(after)}&limit=${encodeURIComponent(limit)}`); }
 export async function registerPushToken(tokenValue,platform='unknown'){ await loadSession(); return api('/v1/push/register',{method:'POST',body:JSON.stringify({token:tokenValue,platform})}); }
 export async function unregisterPushToken(tokenValue){ await loadSession(); return api('/v1/push/unregister',{method:'POST',body:JSON.stringify({token:tokenValue})}); }
+
+
+// د عامو منظور شوو درسونو سروري لټون؛ یوازې د کارن د Search تڼۍ په کېکاږلو اجرا کېږي.
+export async function searchPublicLessons(fullTitle) {
+  const q = String(fullTitle || '').trim();
+  if (q.length < 2) return [];
+  const result = await api(`/v1/library/search?q=${encodeURIComponent(q)}`);
+  return Array.isArray(result.items) ? result.items : [];
+}
