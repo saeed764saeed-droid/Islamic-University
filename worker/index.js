@@ -441,7 +441,7 @@ async function approvalState(env,kind,payload){
  if(action==='reusePublishedLessons'){
   if(!can(u,'editContent')||!can(u,'createContent'))return json({error:'د درسونو د دوهم استعمال اجازه نشته.'},403);
   const ids=[...new Set((Array.isArray(b.lessonIds)?b.lessonIds:[]).map(x=>String(x||'').trim()).filter(x=>x&&!x.includes('/')))].slice(0,100);
-  const targetSection=String(b.targetSection||'').trim().slice(0,200),targetFolder=String(b.targetFolder||'').trim().slice(0,200),targetFolderParent=String(b.targetFolderParent||'').trim().slice(0,200);
+  const targetSection=String(b.targetSection||'').trim().slice(0,200),targetFolder=String(b.targetFolder||'').trim().slice(0,200),targetFolderParent=String(b.targetFolderParent||'').trim().slice(0,200),targetScholar=String(b.targetScholar||'').trim().slice(0,200);
   if(!ids.length||!targetSection||!targetFolder)return json({error:'درسونه او د دوهم استعمال موخه په سمه توګه وټاکئ.'},400);
   const writes=[],now=new Date().toISOString();
   for(const id of ids){
@@ -538,8 +538,8 @@ async function adminRoute(req,url,env,u,internal={}){const action=decodeURICompo
    if(!published)return json({error:`درس ونه موندل شو: ${id}`},404);
    const item=published.item||{};
    if(published.isPrivate||published.isPremium||item.isPrivate||item.isPremium||item.premiumOnly||item.premiumCourseId)return json({error:'خصوصي او قیمتي کورسونه د دې عام ډله‌ییز انتقال له لارې نه شي لېږدېدای.'},403);
-   const nextItem={...item,section:targetSection,folder:targetFolder,folderParent:targetFolderParent,bulkMovedAt:new Date().toISOString(),bulkMovedBy:u.uid};
-   updates.push({path,data:{...published,section:targetSection,folder:targetFolder,folderParent:targetFolderParent,item:nextItem,updatedAt:new Date().toISOString(),lastBulkMove:{by:u.uid,at:new Date().toISOString()}}});
+   const nextItem={...item,section:targetSection,folder:targetFolder,folderParent:targetFolderParent,...(targetScholar?{scholar:targetScholar}:{}),bulkMovedAt:new Date().toISOString(),bulkMovedBy:u.uid};
+   updates.push({path,data:{...published,section:targetSection,folder:targetFolder,folderParent:targetFolderParent,...(targetScholar?{scholar:targetScholar}:{}),item:nextItem,updatedAt:new Date().toISOString(),lastBulkMove:{by:u.uid,at:new Date().toISOString()}}});
   }
   await env.DB.batch(updates.map(x=>docUpsertStatement(env,x.path,x.data)));
   await logAction(env,u,'published_lessons_bulk_moved','batch',{lessonIds:ids,targetSection,targetFolder,targetFolderParent,count:updates.length});
@@ -1030,6 +1030,22 @@ export default {async fetch(req,env){if(req.method==='OPTIONS')return new Respon
   return new Response(page,{headers:{...cors,'Content-Type':'text/html; charset=utf-8','Cache-Control':'public, max-age=60'}});
  }
  const authResponse=await authRoute(req,url,env);if(authResponse)return authResponse;
+ if(url.pathname==='/v1/library/search'&&req.method==='GET'){
+  const q=String(url.searchParams.get('q')||'').trim().slice(0,120);
+  if(q.length<2)return json({items:[]});
+  const rows=await env.DB.prepare("SELECT doc_id,data FROM documents WHERE collection_name='publishedLessons' AND data LIKE ? ORDER BY updated_at DESC LIMIT 80").bind(`%${q}%`).all();
+  const items=[];
+  for(const row of (rows.results||[])){
+   let doc=null;try{doc=JSON.parse(row.data||'{}');}catch{}
+   const item=doc?.item||{};
+   if(doc?.status!=='approved'||doc?.isPrivate||doc?.isPremium||item?.isPrivate||item?.isPremium||item?.premiumOnly||item?.premiumCourseId)continue;
+   const haystack=[item.title,item.displayTitle,item.scholar,item.section,item.folder,item.folderParent,item.description].join(' ').toLocaleLowerCase();
+   if(!haystack.includes(q.toLocaleLowerCase()))continue;
+   items.push({...item,id:String(row.doc_id),scholar:item.scholar||doc.scholar||''});
+   if(items.length>=30)break;
+  }
+  return json({items});
+ }
  if(url.pathname==='/v1/query'&&req.method==='POST')return queryDocs(req,env,await userFor(req,env));
  if(url.pathname==='/v1/sync/revision'&&req.method==='GET'){
   const row=await env.DB.prepare('SELECT COALESCE(MAX(change_id),0) AS revision FROM library_changes').first();
