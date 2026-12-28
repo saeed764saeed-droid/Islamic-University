@@ -25,7 +25,7 @@ import {
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync, getPublishedLibraryRevision, getPublishedLessonDelta, registerPushToken, unregisterPushToken, searchPublicLessons } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync, getPublishedLibraryRevision, getPublishedLessonDelta, registerPushToken, unregisterPushToken } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -109,6 +109,8 @@ const COLORS = {
   border: '#718052',
   black: '#090D0A'
 };
+const DEFAULT_LESSON_UI_COLORS = { title:'#E4C879', play:'#E4C879', favorite:'#E7A6B5', link:'#83C7D8', share:'#A9C98B', download:'#D8B477', info:'#A9B8E8' };
+const LESSON_UI_COLOR_CHOICES = ['#E4C879','#F5E5B1','#83C7D8','#A9C98B','#E7A6B5','#B9A0E8','#F0A66B','#FFFFFF'];
 
 // د ستر اډمین له خوا د تنظیمېدونکو عامه انټرنیټي ادرسونو ثابت چوکاټونه.
 const INTERNET_ADDRESS_PLATFORMS = [
@@ -994,6 +996,8 @@ export default function App() {
   const offlineDownloadTasksRef = useRef(new Map());
   const [learningPathSection, setLearningPathSection] = useState('');
   const [learningPathFolder, setLearningPathFolder] = useState('');
+  const [learningPathView, setLearningPathView] = useState('sections');
+  const [learningPathScholar, setLearningPathScholar] = useState('');
 
   // ------------------------------------------------
   // 10.2 - د انتخاب شویو برخو معلومات
@@ -1118,6 +1122,7 @@ export default function App() {
   const [audioMarks, setAudioMarks] = useState([]);
   const [pdfMarks, setPdfMarks] = useState([]);
   const [audioStatus, setAudioStatus] = useState({ isLoaded: false, isPlaying: false, positionMillis: 0, durationMillis: 0, rate: 1 });
+  const [audioInlineMode, setAudioInlineMode] = useState(false);
   const [audioBookmarkText, setAudioBookmarkText] = useState('');
   const [audioTrackWidth, setAudioTrackWidth] = useState(1);
   const [audioLoopRange, setAudioLoopRange] = useState({ startMillis: null, endMillis: null, enabled: false });
@@ -1152,11 +1157,8 @@ export default function App() {
   useEffect(() => {
     const subscription = Notifications.addNotificationReceivedListener(notification => {
       const data = notification?.request?.content?.data || {};
-      // د نوي عام درس خبرتیا: یوازې Delta Sync اجرا کېږي؛ ټول کتابتون نه بیا ښکته کېږي.
-      if (data.type === 'library_delta') {
-        syncAllPublishedLessons(true).catch(error => console.warn('Push-triggered library delta failed:', error?.message || error));
-        return;
-      }
+      // خبرتیا د تازه بدلون خبر ورکوي؛ د کتابتون Sync یوازې د اپ پرانیستلو/لاسي تڼۍ له لارې کېږي.
+      if (data.type === 'library_delta') return;
       if (data.type !== 'audioAutoStart' || !data.audioId) return;
       const scheduledItem = (globalItems || []).find(item => String(item.id) === String(data.audioId));
       if (scheduledItem) {
@@ -1209,6 +1211,7 @@ export default function App() {
     audioCoverSubtitle: 'د قرآن او سنت د علمونو مرکز',
     audioCoverTextColor: '#E4C879',
     audioCoverImageUri: '',
+    lessonUiColors: { ...DEFAULT_LESSON_UI_COLORS },
     calculationMethod: 'Karachi',
     madhab: 'Hanafi',
 
@@ -1276,7 +1279,6 @@ export default function App() {
   const [batchLessonNamesText, setBatchLessonNamesText] = useState('');
   const [bulkMoveSearch, setBulkMoveSearch] = useState('');
   const [bulkMoveTargetSection, setBulkMoveTargetSection] = useState('');
-  const [bulkMoveTargetScholar, setBulkMoveTargetScholar] = useState('');
   const [bulkMoveTargetFolder, setBulkMoveTargetFolder] = useState('');
   const [bulkMoveTargetFolderParent, setBulkMoveTargetFolderParent] = useState('');
   const [bulkMoveBusy, setBulkMoveBusy] = useState(false);
@@ -1311,8 +1313,6 @@ export default function App() {
 
   const [searchText, setSearchText] = useState('');
   const [allLessonsSearch, setAllLessonsSearch] = useState('');
-  const [serverLessonSearchBusy, setServerLessonSearchBusy] = useState(false);
-  const [serverLessonSearchResults, setServerLessonSearchResults] = useState([]);
   const [internetAddresses, setInternetAddresses] = useState({});
   const [internetAddressesDraft, setInternetAddressesDraft] = useState({});
   const [internetAddressesSaving, setInternetAddressesSaving] = useState(false);
@@ -1372,11 +1372,7 @@ export default function App() {
     loadAllData();
     const openFromNotification = response => {
       const data = response?.notification?.request?.content?.data || {};
-      if (data.type === 'library_delta') {
-        setScreen('allLessons');
-        syncAllPublishedLessons(true).catch(error => console.warn('Opened notification library sync failed:', error?.message || error));
-        return;
-      }
+      if (data.type === 'library_delta') { setScreen('allLessons'); return; }
       if (data.type === 'adhkar-reminder-end' && data.reminderId) {
         getLocalStorageRaw(STORAGE.adhkarReminders).then(raw => {
           const rows = raw ? JSON.parse(raw) : [];
@@ -1444,8 +1440,8 @@ export default function App() {
     return () => { unsubscribe(); if (roleUnsubscribe) roleUnsubscribe(); };
   }, []);
 
-  // د عام کتابتون همغږي د اپ پرانیستلو، بېرته فعالېدو او هر ۶ ساعتونو کې Freshness check کوي.
-  // د ۶ ساعتونو دننه syncAllPublishedLessons د محلي timestamp له مخې سرور ته نوې غوښتنه نه لېږي.
+  // د عام کتابتون همغږي یوازې یو ځل د اپ د پرانیستلو پر مهال کېږي؛
+  // د شالید/مخکینۍ برخې بدلونونه په خپله سروري غوښتنه نه جوړوي.
   useEffect(() => {
     if (loading || initialLibrarySyncStartedRef.current) return;
     initialLibrarySyncStartedRef.current = true;
@@ -1453,16 +1449,6 @@ export default function App() {
       await retryOfflineSync().catch(() => null);
       await syncAllPublishedLessons(false).catch(() => false);
     })();
-    const interval = setInterval(() => {
-      if (AppState.currentState === 'active') syncAllPublishedLessons(false).catch(() => false);
-    }, 6 * 60 * 60 * 1000);
-    const appStateSubscription = AppState.addEventListener('change', nextState => {
-      if (nextState === 'active') syncAllPublishedLessons(false).catch(() => false);
-    });
-    return () => {
-      clearInterval(interval);
-      appStateSubscription?.remove?.();
-    };
   }, [loading]);
 
   // د نوي عام درس د خبرتیا لپاره د دې وسیلې Expo Push Token ثبتول.
@@ -2188,7 +2174,6 @@ export default function App() {
       const hasLocalLibrary = !!localRaw && localCacheValid;
       const savedRevision = Number(await getLocalStorageRaw('published_all_revision_v1') || 0);
       const hasSeededLibrary = (await getLocalStorageRaw('published_all_seeded_v1')) === '1' && localCacheValid;
-      // اتوماتیک چک هر ۶ ساعته دی (د ۲۴ ساعت له غوښتل شوي حد څخه ډېر کم)؛ Push خبرتیا یې لا سمدستي تازه کوي.
       if (!force && hasSeededLibrary && Date.now() - lastSync < 6 * 60 * 60 * 1000) return true;
       // که محلي بنسټ او revision موجود وي، یوازې نوي/بدل شوي/حذف شوي ریکارډونه رااخلو.
       if (hasSeededLibrary) {
@@ -2283,22 +2268,6 @@ export default function App() {
       // خطا په log کې ساتو او پخوانی محلي کتابتون نه حذفوو.
       console.warn('Public library sync failed:', error?.code || error?.message || error);
       return false;
-    }
-  }
-
-  async function searchPublicLessonsOnServer() {
-    const fullTitle = String(allLessonsSearch || '').trim();
-    if (fullTitle.length < 2 || serverLessonSearchBusy) return;
-    setServerLessonSearchBusy(true);
-    setServerLessonSearchResults([]);
-    try {
-      const rows = await searchPublicLessons(fullTitle);
-      setServerLessonSearchResults(rows);
-      if (!rows.length) Alert.alert('پایله ونه موندل شوه', 'په سرور کې هم د همدې بشپړ نوم لپاره عام منظور شوی درس ونه موندل شو.');
-    } catch (error) {
-      Alert.alert('سروري لټون ناکام شو', error?.message || 'اوس مهال سرور ته لاسرسی نشته.');
-    } finally {
-      setServerLessonSearchBusy(false);
     }
   }
 
@@ -2728,6 +2697,10 @@ export default function App() {
     } catch (error) { Alert.alert(t('فونټ فعال نه شو'), error?.message || t('د TTF/OTF فونټ فایل لوستل ناکام شول.')); }
   }
 
+  const lessonUiColors = { ...DEFAULT_LESSON_UI_COLORS, ...(settings.lessonUiColors || {}) };
+  async function updateLessonUiColor(key, color) { if (cloudflareRole !== 'superadmin') return; await updateSettings({ lessonUiColors: { ...lessonUiColors, [key]: color } }); }
+  async function resetLessonUiColors() { if (cloudflareRole === 'superadmin') await updateSettings({ lessonUiColors: { ...DEFAULT_LESSON_UI_COLORS } }); }
+
   async function updateSettings(newSettings) {
     const updated = {
       ...settings,
@@ -2736,9 +2709,9 @@ export default function App() {
 
     setSettings(updated);
     await saveData(STORAGE.settings, updated);
-    if (cloudflareUser && hasPermission('editSettings') && ['headingColor', 'textColor', 'fontFamily'].some(key => Object.prototype.hasOwnProperty.call(newSettings, key))) {
+    if (cloudflareUser && hasPermission('editSettings') && ['headingColor', 'textColor', 'fontFamily', 'lessonUiColors'].some(key => Object.prototype.hasOwnProperty.call(newSettings, key))) {
       try {
-        const visualSettings = { headingColor: updated.headingColor, textColor: updated.textColor };
+        const visualSettings = { headingColor: updated.headingColor, textColor: updated.textColor, ...(Object.prototype.hasOwnProperty.call(newSettings, 'lessonUiColors') ? { lessonUiColors: updated.lessonUiColors } : {}) };
         // د موبایل له حافظې څخه وارد شوی فونټ یوازې په همدې وسیله موجود وي؛ سرور ته یې نوم مه لېږئ.
         if (!String(updated.fontFamily || '').startsWith('MirathCustomFont_')) visualSettings.fontFamily = updated.fontFamily;
         await setDoc(doc(db, 'appConfig', 'public'), { visualSettings, updatedBy: cloudflareUser.uid, updatedAt: serverTimestamp() }, { merge: true });
@@ -5000,13 +4973,38 @@ async function deleteGlobalItem(id) {
     });
   }
 
-  async function persistAudioProgress(item, positionMillis) {
+  function getScholarLearningAudioQueue(scholar) {
+    const rows = globalItems.map((item, index) => ({ item, index }))
+      .filter(({ item }) => String(item.scholar || '').trim() === String(scholar || '').trim() && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && !item.premiumLessonId && item.accessType !== 'private' && item.visibility !== 'private' && item.courseAccess !== 'private' && !item.isGeneralMaterial)
+      .sort((a, b) => {
+        const av = Number(a.item.sortOrder ?? a.item.lessonNumber ?? a.item.folderSortOrder);
+        const bv = Number(b.item.sortOrder ?? b.item.lessonNumber ?? b.item.folderSortOrder);
+        const aHas = Number.isFinite(av) && (a.item.sortOrder != null || a.item.lessonNumber != null || a.item.folderSortOrder != null);
+        const bHas = Number.isFinite(bv) && (b.item.sortOrder != null || b.item.lessonNumber != null || b.item.folderSortOrder != null);
+        if (aHas && bHas && av !== bv) return av - bv;
+        if (aHas !== bHas) return aHas ? -1 : 1;
+        return a.index - b.index;
+      });
+    return rows.flatMap(({ item }) => {
+      const tracks = Array.isArray(item.audioTracks) && item.audioTracks.length ? item.audioTracks : [{ id: 'main', name: item.title || 'آډیو', uri: item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '') }];
+      return tracks.filter(track => track?.uri || track?.downloadUrl || track?.mediaId).map((track, index) => ({
+        ...item,
+        id: tracks.length > 1 || track.id !== 'main' ? `${item.id}::${track.id || index}` : item.id,
+        title: tracks.length > 1 ? `${item.title} – ${track.name || `کلیپ ${index + 1}`}` : item.title,
+        audio: track.uri || track.downloadUrl || (track.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : ''),
+        audioTrackName: track.name || ''
+      }));
+    });
+  }
+
+  async function persistAudioProgress(item, positionMillis, durationMillis = 0) {
     if (!item?.id) return;
     try {
       const resourceId = item.progressKey || String(item.id).split('::')[0];
       const progress = {
         resourceId, title: item.title || '', uri: item.audio,
         positionMillis: Math.max(0, Math.floor(positionMillis || 0)),
+        durationMillis: Math.max(0, Math.floor(durationMillis || 0)),
         updatedAt: new Date().toISOString()
       };
       const raw = await getLocalStorageRaw(STORAGE.audioProgress);
@@ -5018,7 +5016,7 @@ async function deleteGlobalItem(id) {
       saved._last = progress;
       await setLocalStorageRaw(STORAGE.audioProgress, JSON.stringify(saved));
       setResumeEntry({ ...progress, type: 'audio' });
-      setAudioHistory(previous => { const next = previous.map(row => row.id === resourceId ? { ...row, lastPositionMillis: progress.positionMillis, playedAt: progress.updatedAt } : row); setLocalStorageRaw(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
+      setAudioHistory(previous => { const next = previous.map(row => row.id === resourceId ? { ...row, lastPositionMillis: progress.positionMillis, durationMillis: progress.durationMillis || row.durationMillis || 0, playedAt: progress.updatedAt } : row); setLocalStorageRaw(STORAGE.audioHistory, JSON.stringify(next)).catch(() => {}); return next; });
     } catch (error) {}
   }
 
@@ -5213,7 +5211,20 @@ async function deleteGlobalItem(id) {
     try { return await task; } finally { offlineDownloadTasksRef.current.delete(mediaKey); }
   }
 
+  function confirmWifiDownload() {
+    return new Promise(resolve => Alert.alert(
+      'یوازې د Wi-Fi له لارې ډاونلوډ',
+      'د موبایل د ډیټا د مصرف د مخنیوي لپاره ډاډ ترلاسه کړئ چې موبایل مو له Wi-Fi سره وصل دی.',
+      [
+        { text: 'لغوه', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'Wi-Fi وصل دی؛ دوام', onPress: () => resolve(true) }
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) }
+    ));
+  }
+
   async function downloadCurrentAudioOffline() {
+    if (!(await confirmWifiDownload())) return;
     const item = audioItemRef.current;
     if (!item?.audio) return;
     const approved = String(item.approvedAudioFilename || '').trim();
@@ -5222,11 +5233,12 @@ async function deleteGlobalItem(id) {
   }
 
   async function downloadSelectedPdfOffline() {
-    if (!selectedItem?.pdf) return;
+    if (!selectedItem?.pdf || !(await confirmWifiDownload())) return;
     await downloadMediaForOffline(selectedItem.remotePdfUri || selectedItem.pdf, `${selectedItem.pdfName || selectedItem.pdfDisplayName || selectedItem.title || 'کتاب'}.pdf`, 'application/pdf', selectedItem.pdfCoverUri || '');
   }
 
   async function downloadLessonAudioOffline(item) {
+    if (!(await confirmWifiDownload())) return;
     if (!item || item.isPrivate || item.isPremium || item.premiumOnly) {
       Alert.alert('خصوصي درس', 'دا درس د عام آف‌لاین ډاونلوډ برخه نه ده.');
       return;
@@ -5240,6 +5252,7 @@ async function deleteGlobalItem(id) {
   }
 
   async function downloadLessonPdfOffline(item) {
+    if (!(await confirmWifiDownload())) return;
     if (!item || item.isPrivate || item.isPremium || item.premiumOnly) {
       Alert.alert('خصوصي درس', 'دا PDF د عام آف‌لاین ډاونلوډ برخه نه ده.');
       return;
@@ -5262,9 +5275,9 @@ async function deleteGlobalItem(id) {
       for (const track of tracks) if (track.uri && /^https?:\/\//i.test(track.uri) && !seen.has(track.uri)) { seen.add(track.uri); candidates.push({ ...track, title: item.title || track.name }); }
     }
     if (!candidates.length) { Alert.alert('آډیو نشته', 'د عام آف‌لاین ډاونلوډ لپاره آډیو درسونه ونه موندل شول.'); return; }
-    Alert.alert('د ټولو عامو آډیوګانو ډاونلوډ', `په دې موبایل کې به ${candidates.length} آډیو فایلونه خوندي شي. دا کار حافظه او انټرنېټ مصرفوي؛ قیمتي/خصوصي کورسونه نه شاملېږي. دوام ورکړو؟`, [
+    Alert.alert('د Wi-Fi له لارې ډاونلوډ', `یوازې هغه وخت دوام ورکړئ چې موبایل مو له Wi-Fi سره وصل وي. ${candidates.length} عام آډیو فایلونه به خوندي شي؛ خصوصي/قیمتي کورسونه نه شاملېږي. د موبایل ډیټا د مصرف د مخنیوي لپاره د دوام مخکې Wi-Fi وګورئ.`, [
       { text: 'لغوه', style: 'cancel' },
-      { text: 'هو، ډاونلوډ یې کړه', onPress: async () => {
+      { text: 'Wi-Fi وصل دی؛ دوام', onPress: async () => {
         setBulkDownloadBusy(true);
         let success = 0, failed = 0;
         try {
@@ -5464,9 +5477,9 @@ async function deleteGlobalItem(id) {
     const sourceItems = (items || []).filter(Boolean);
     if (!sourceItems.length) { Alert.alert('درسونه نشته', 'په ټاکلې علمي برخه یا فولډر کې د ډاونلوډ لپاره درسونه ثبت نه دي.'); return; }
     const files = collectBulkDownloadFiles(sourceItems);
-    Alert.alert('د درسونو ډاونلوډ', `په ZIP فایل کې به د ${sourceItems.length} درسونو فهرست او ${files.length} رسنیز فایلونه شامل وي. جوړول یې پیل شي؟ د ډېرو فایلونو لپاره لږ وخت او د موبایل خالي ځای ته اړتیا ده.`, [
+    Alert.alert('د Wi-Fi له لارې د درسونو ډاونلوډ', `یوازې هغه وخت دوام ورکړئ چې موبایل مو له Wi-Fi سره وصل وي. په ZIP فایل کې به د ${sourceItems.length} درسونو فهرست او ${files.length} رسنیز فایلونه شامل شي. د موبایل د ډیټا د مصرف د مخنیوي لپاره Wi-Fi وګورئ.`, [
       { text: 'لغوه', style: 'cancel' },
-      { text: 'هو، پیل یې کړه', onPress: async () => {
+      { text: 'Wi-Fi وصل دی؛ پیل', onPress: async () => {
         setBulkDownloadBusy(true); setBulkDownloadStatus('د فایلونو چمتو کول...');
         let workDir = '';
         try {
@@ -5517,7 +5530,7 @@ async function deleteGlobalItem(id) {
     ]);
   }
 
-  async function startAudio(item, requestedPosition) {
+  async function startAudio(item, requestedPosition, inline = false, queueOverride = null) {
     if (!item?.audio) {
       Alert.alert('آډیو نشته', 'د دې درس لپاره آډیو فایل نه دی ثبت شوی.');
       return;
@@ -5536,7 +5549,7 @@ async function deleteGlobalItem(id) {
         try { audioSoundRef.current.pause(); audioSoundRef.current.clearLockScreenControls(); audioSoundRef.current.remove(); } catch (error) {}
         audioSoundRef.current = null;
       }
-      if (!String(item.id || '').startsWith('offline-')) audioQueueRef.current = getAudioQueue(item);
+      if (!String(item.id || '').startsWith('offline-')) audioQueueRef.current = Array.isArray(queueOverride) && queueOverride.length ? queueOverride : getAudioQueue(item);
       audioFinishHandledRef.current = false;
       audioLoopRef.current = { startMillis: null, endMillis: null, enabled: false };
       setAudioLoopRange({ startMillis: null, endMillis: null, enabled: false });
@@ -5583,14 +5596,7 @@ async function deleteGlobalItem(id) {
       const premiumHeaders = item?.premiumSession ? await getMediaAuthHeaders() : undefined;
       const audioSource = premiumHeaders ? { uri: item.audio, headers: premiumHeaders } : (offlineUri || item.audio);
       const player = createAudioPlayer(audioSource, { updateInterval: 500, downloadFirst: false });
-      // عامه درس: پلې بیک سمدستي د stream له لارې پیلېږي؛ په شالید کې یې آفلاین کاپي هم خوندي کېږي.
-      // خصوصي/پریمیم او preview درسونه په اوتومات ډول نه ډاونلوډوو.
-      const isProtectedAudio = !!(item?.isPrivate || item?.isPremium || item?.premiumOnly || item?.accessType === 'private' || item?.visibility === 'private' || item?.courseAccess === 'private' || item?.premiumCourseId || item?.premiumLessonId || item?.previewOnly || item?.premiumSession);
-      if (!isProtectedAudio && item?.audio) {
-        const audioFileName = `${String(item.title || 'درس').replace(/[\\/:*?"<>|]/g, '_')}.mp3`;
-        Promise.resolve().then(() => downloadMediaForOffline(item.audio, audioFileName, 'audio/mpeg', '', { silent: true }))
-          .catch(error => console.warn('Background lesson download failed:', error?.message || error));
-      }
+      // د عادي اورېدو پر مهال شالیدي ډاونلوډ نه کوو؛ فایل یوازې د کارن په غوښتنه د Wi-Fi له تایید وروسته خوندي کېږي.
       audioSoundRef.current = player;
       player.addListener('playbackStatusUpdate', status => {
         if (!status.isLoaded) return;
@@ -5633,7 +5639,7 @@ async function deleteGlobalItem(id) {
         }
         if (mapped.positionMillis - lastProgressSaveRef.current >= 5000) {
           lastProgressSaveRef.current = mapped.positionMillis;
-          if (!audioItemRef.current?.previewOnly) persistAudioProgress(audioItemRef.current, mapped.positionMillis);
+          if (!audioItemRef.current?.previewOnly) persistAudioProgress(audioItemRef.current, mapped.positionMillis, mapped.durationMillis);
         }
         if (status.didJustFinish && !audioFinishHandledRef.current) {
           audioFinishHandledRef.current = true;
@@ -5648,7 +5654,8 @@ async function deleteGlobalItem(id) {
         }
       });
       setAudioStatus({ isLoaded: false, isPlaying: false, positionMillis: startAt, durationMillis: 0, rate: 1 });
-      setScreen('audioPlayer');
+      setAudioInlineMode(!!inline);
+      if (!inline) setScreen('audioPlayer');
     } catch (error) {
       Alert.alert('د غږ ستونزه', 'آډیو پرانیستل نه شوه. د فایل شتون او اجازه وګورئ.');
     }
@@ -5703,9 +5710,12 @@ async function deleteGlobalItem(id) {
     const current = audioItemRef.current;
     const isOfflineQueue = String(current?.id || '').startsWith('offline-');
     const playlistQueue = playlistModeRef.current ? audioPlaylist.map(row => globalItems.find(item => String(item.id) === row.id) || row).filter(row => row?.audio) : [];
-    const queue = playlistQueue.length ? playlistQueue : (isOfflineQueue && audioQueueRef.current.length ? audioQueueRef.current : getAudioQueue(current));
+    const savedQueue = audioQueueRef.current || [];
+    const currentBaseId = String(current?.id || '').split('::')[0];
+    const queue = playlistQueue.length ? playlistQueue : ((savedQueue.length && savedQueue.some(row => String(row.id) === String(current?.id) || String(row.id).split('::')[0] === currentBaseId)) ? savedQueue : (isOfflineQueue && savedQueue.length ? savedQueue : getAudioQueue(current)));
     if (!isOfflineQueue) audioQueueRef.current = queue;
-    const index = queue.findIndex(item => item.id === current?.id);
+    const exactIndex = queue.findIndex(item => String(item.id) === String(current?.id));
+    const index = exactIndex >= 0 ? exactIndex : queue.findIndex(item => String(item.id).split('::')[0] === currentBaseId);
     const nextIndex = previous ? index - 1 : index + 1;
     if (nextIndex < 0 || nextIndex >= queue.length) {
       if (playlistModeRef.current) { playlistModeRef.current = false; setPlaylistMode(false); }
@@ -5714,7 +5724,7 @@ async function deleteGlobalItem(id) {
       }
       return;
     }
-    await startAudio(queue[nextIndex], 0);
+    await startAudio(queue[nextIndex], 0, audioInlineMode, queue);
   }
 
   function setAudioLoopPoint(which) {
@@ -10008,6 +10018,33 @@ async function deleteGlobalItem(id) {
     openItem(item);
   }
 
+  function renderLearningInlinePlayer(item) {
+    const isCurrent = String(audioItemRef.current?.id || '').split('::')[0] === String(item?.id || '');
+    if (!isCurrent || !audioStatus.isLoaded) return null;
+    return (
+      <View style={{ marginTop: -2, marginHorizontal: 5, marginBottom: 10, padding: 12, borderRadius: 13, borderWidth: 1.2, borderColor: COLORS.gold, backgroundColor: COLORS.card2 }}>
+        <Text style={[styles.cardHeading, { textAlign: 'center', marginBottom: 3, fontSize: 14 }]}>{audioItemRef.current?.title || item.title || 'اوسنی درس'}</Text>
+        <TouchableOpacity activeOpacity={1} onLayout={event => setAudioTrackWidth(Math.max(1, event.nativeEvent.layout.width))} onPress={event => seekAudioToFraction(event.nativeEvent.locationX / audioTrackWidth)} style={{ height: 7, backgroundColor: COLORS.border, borderRadius: 8, marginTop: 9, overflow: 'hidden' }}>
+          <View style={{ height: 7, width: `${audioStatus.durationMillis ? Math.min(100, audioStatus.positionMillis / audioStatus.durationMillis * 100) : 0}%`, backgroundColor: COLORS.gold }} />
+        </TouchableOpacity>
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 }}>
+          <Text style={styles.smallMuted}>{formatDuration(audioStatus.positionMillis)}</Text>
+          <Text style={styles.smallMuted}>{formatDuration(audioStatus.durationMillis)}</Text>
+        </View>
+        <View style={{ flexDirection: 'row-reverse', justifyContent: 'space-around', alignItems: 'center', marginTop: 9 }}>
+          <TouchableOpacity onPress={() => playNextAudio(true)}><Ionicons name="play-skip-back" size={24} color={COLORS.gold} /></TouchableOpacity>
+          <TouchableOpacity onPress={() => seekAudio(-15000)}><Ionicons name="play-back" size={23} color={COLORS.gold} /><Text style={styles.smallMuted}>۱۵</Text></TouchableOpacity>
+          <TouchableOpacity onPress={toggleAudioPlayback} style={{ width: 46, height: 46, borderRadius: 13, backgroundColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Ionicons name={audioStatus.isPlaying ? 'pause' : 'play'} size={25} color={COLORS.background} /></TouchableOpacity>
+          <TouchableOpacity onPress={() => seekAudio(15000)}><Ionicons name="play-forward" size={23} color={COLORS.gold} /><Text style={styles.smallMuted}>۱۵</Text></TouchableOpacity>
+          <TouchableOpacity onPress={() => playNextAudio(false)}><Ionicons name="play-skip-forward" size={24} color={COLORS.gold} /></TouchableOpacity>
+        </View>
+        <View style={{ flexDirection: 'row-reverse', justifyContent: 'center', gap: 7, marginTop: 7 }}>
+          {[0.75, 1, 1.25, 1.5, 2].map(rate => <TouchableOpacity key={rate} onPress={() => changeAudioRate(rate)} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, borderWidth: 1, borderColor: audioStatus.rate === rate ? COLORS.gold : COLORS.border, backgroundColor: audioStatus.rate === rate ? COLORS.card : 'transparent' }}><Text style={{ color: COLORS.gold, fontSize: 11 }}>{rate}×</Text></TouchableOpacity>)}
+        </View>
+      </View>
+    );
+  }
+
   // ==================================================
   // 32 - د وخت ښودلو
   // ==================================================
@@ -10039,11 +10076,11 @@ async function deleteGlobalItem(id) {
       { text: 'هو، غوښتنه ولېږه', onPress: async () => {
         setBulkMoveBusy(true);
         try {
-          const result = await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent, targetScholar: bulkMoveTargetScholar });
+          const result = await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent });
           if (result?.queued) Alert.alert('غوښتنه ثبت شوه', `${ids.length} درسونه د ستر اډمین د منظورۍ په تمه دي. تر منظورۍ مخکې نه انتقالېږي.`);
           else if (result?.success) Alert.alert('انتقال بشپړ شو', `${Number(result.moved || ids.length)} درسونه انتقال شول.`);
           setBulkMoveLessonIds([]);
-          setBulkMoveTargetSection(''); setBulkMoveTargetScholar(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
+          setBulkMoveTargetSection(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
         } catch (error) { Alert.alert('انتقال ناکام شو', error?.message || 'سرور غوښتنه ونه منله.'); }
         finally { setBulkMoveBusy(false); }
       }}
@@ -10069,15 +10106,15 @@ async function deleteGlobalItem(id) {
         setBulkMoveBusy(true);
         try {
           const payload = bulkActionMode === 'move'
-            ? await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent, targetScholar: bulkMoveTargetScholar })
+            ? await adminRequest('movePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent })
             : bulkActionMode === 'reuse'
-              ? await adminRequest('reusePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent, targetScholar: bulkMoveTargetScholar })
+              ? await adminRequest('reusePublishedLessons', { lessonIds: ids, targetSection: bulkMoveTargetSection, targetFolder: bulkMoveTargetFolder, targetFolderParent: bulkMoveTargetFolderParent })
               : bulkActionMode === 'copy'
                 ? await adminRequest('copyPublishedLessons', { lessonIds: ids })
                 : await adminRequest('softDeletePublishedLessons', { lessonIds: ids });
           if (payload?.queued) Alert.alert('غوښتنه ثبت شوه', `${ids.length} درسونه د ستر اډمین د منظورۍ په تمه دي.`);
           else Alert.alert('بریالی شو', `${Number(payload?.moved ?? payload?.reused ?? payload?.copied ?? payload?.deleted ?? ids.length)} درسونه ${actionLabel} شول.`);
-          setBulkMoveLessonIds([]); setBulkMoveTargetSection(''); setBulkMoveTargetScholar(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
+          setBulkMoveLessonIds([]); setBulkMoveTargetSection(''); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); setShowBulkActionModal(false);
           // د ډله‌ییز بدلونونو وروسته محلي کتابتون یوازې د لاسي Refresh پر مهال تازه کېږي.
         } catch (error) { Alert.alert(`${actionLabel} ناکام شو`, error?.message || 'سرور غوښتنه ونه منله.'); }
         finally { setBulkMoveBusy(false); }
@@ -11449,10 +11486,6 @@ async function deleteGlobalItem(id) {
                     {visibleFolderItems.filter(row => bulkMoveLessonIds.includes(String(row.id))).map(row => <Text key={`bulk-selected-${row.id}`} style={{ color: COLORS.white, textAlign: 'right', paddingVertical: 4 }}>• {row.title || 'بې نومه درس'}</Text>)}
                   </ScrollView>
                   {['move', 'reuse'].includes(bulkActionMode) ? <>
-                    <Text style={[styles.smallMuted, { marginTop: 8, marginBottom: 5 }]}>موخه – عالم / شیخ</Text>
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row-reverse', gap: 6, paddingVertical: 3 }}>
-                      {[...new Set([...(scholarNames || []), ...globalItems.map(row => row?.scholar).filter(Boolean)])].filter(Boolean).sort((a,b)=>String(a).localeCompare(String(b))).map(name => <TouchableOpacity key={`bulk-scholar-${name}`} onPress={() => setBulkMoveTargetScholar(name)} style={{ padding: 8, borderRadius: 8, backgroundColor: bulkMoveTargetScholar === name ? COLORS.gold : COLORS.card, borderWidth: 1, borderColor: COLORS.border }}><Text style={{ color: bulkMoveTargetScholar === name ? COLORS.background : COLORS.white, fontSize: 11 }}>{name}</Text></TouchableOpacity>)}
-                    </ScrollView>
                     <Text style={[styles.smallMuted, { marginTop: 8, marginBottom: 5 }]}>موخه – علمي برخه</Text>
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: 'row-reverse', gap: 6, paddingVertical: 3 }}>
                       {SECTIONS.map(section => <TouchableOpacity key={`bulk-sec-modal-${section}`} onPress={() => { setBulkMoveTargetSection(section); setBulkMoveTargetFolder(''); setBulkMoveTargetFolderParent(''); }} style={{ padding: 8, borderRadius: 8, backgroundColor: bulkMoveTargetSection === section ? COLORS.gold : COLORS.card, borderWidth: 1, borderColor: COLORS.border }}><Text style={{ color: bulkMoveTargetSection === section ? COLORS.background : COLORS.white, fontSize: 11 }}>{localizeAcademicName(section, settings.language)}</Text></TouchableOpacity>)}
@@ -11886,10 +11919,8 @@ async function deleteGlobalItem(id) {
             />
 
             <View style={styles.detailCard}>
-              <View style={{ alignSelf: 'stretch', borderWidth: 1.5, borderColor: '#B99A4A', backgroundColor: '#173B2D', borderRadius: 15, paddingVertical: 15, paddingHorizontal: 12, marginBottom: 12, shadowColor: '#000', shadowOpacity: 0.18, shadowRadius: 5, elevation: 3 }}>
-                <Text style={[styles.detailTitle, { textAlign: 'center', color: '#E8D18A', fontWeight: '900' }]}>
-                  {selectedItem?.title}
-                </Text>
+              <View style={{ borderWidth: 1.6, borderColor: lessonUiColors.title, borderRadius: 16, paddingVertical: 13, paddingHorizontal: 12, marginBottom: 12, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={[styles.detailTitle, { textAlign: 'center', color: lessonUiColors.title, marginBottom: 0 }]}>{selectedItem?.title}</Text>
               </View>
 
               <Text style={styles.detailText}>
@@ -11909,10 +11940,10 @@ async function deleteGlobalItem(id) {
             {/* د فایل لرونکي درس لپاره عمومي آیکنونه د فایل له نوم سره یوځای راځي؛ تش/تکراري جلا قطار نه جوړېږي. */}
             {!(selectedItem?.audioTracks?.length || selectedItem?.audio || selectedItem?.pdf || selectedItem?.video) ? (
               <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, paddingVertical: 7, marginBottom: 8, borderBottomWidth: 1, borderColor: COLORS.border }}>
-                <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.link, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                 <TouchableOpacity onPress={() => shareText(selectedItem?.title, selectedItem?.text || selectedItem?.description)} accessibilityLabel="درس شریکول" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={21} color={COLORS.gold} /></TouchableOpacity>
-                <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.favorite, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={21} color={COLORS.gold} /></TouchableOpacity>
+                <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.info, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
               </View>
             ) : null}
 
@@ -11995,16 +12026,16 @@ async function deleteGlobalItem(id) {
                     <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{index + 1}. {track.name || `غږیز فایل ${index + 1}`}</Text>
                     <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(track.size)}{track.durationSeconds ? ` · ${formatDuration(track.durationSeconds * 1000)}` : ''}</Text>
                     <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 6, marginTop: 5 }}>
-                      <TouchableOpacity onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={23} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => startAudio({ ...selectedItem, id: `${selectedItem.id}::${track.id || index}`, title: `${selectedItem.title} – ${track.name || `کلیپ ${index + 1}`}`, audio: track.uri })} accessibilityLabel="غږ واورئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.play, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="play-circle-outline" size={23} color={COLORS.gold} /></TouchableOpacity>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                        <TouchableOpacity onPress={() => downloadLessonAudioOffline({ ...selectedItem, audioTracks: [], audio: track.uri, title: track.name || selectedItem.title })} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => downloadLessonAudioOffline({ ...selectedItem, audioTracks: [], audio: track.uri, title: track.name || selectedItem.title })} accessibilityLabel="غږ ډاونلوډ کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.download, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="download-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                         {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(track.uri || '') && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
                       </View>
-                      <TouchableOpacity onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                      <TouchableOpacity onPress={() => shareFile(track.uri, track.mimeType || 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.share, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="share-social-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                       {index === 0 && <>
-                        <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
-                        <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={20} color={COLORS.gold} /></TouchableOpacity>
-                        <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.link, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="link-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.favorite, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={20} color={COLORS.gold} /></TouchableOpacity>
+                        <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.info, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="information-circle-outline" size={20} color={COLORS.gold} /></TouchableOpacity>
                       </>}
                       {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'audio', fileId: track.id || String(index), value: track.name || '' })} accessibilityLabel="نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
                       {hasPermission('deleteContent') && selectedItem.id && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => Alert.alert('کلیپ حذف', `«${track.name || 'غږیز کلیپ'}» حذف شي؟`, [{ text: 'نه', style: 'cancel' }, { text: 'هو، حذف', style: 'destructive', onPress: () => removeSavedAudioTrack(selectedItem, track.id) }])} accessibilityLabel="حذف" style={{ padding: 7 }}><Ionicons name="trash-outline" size={19} color={COLORS.red} /></TouchableOpacity> : null}
@@ -12027,15 +12058,15 @@ async function deleteGlobalItem(id) {
                 <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.audioDisplayName || selectedItem.audioName || selectedItem.title || 'غږیز فایل'}</Text>
                 <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.audioSize)}{selectedItem.audioDurationSeconds ? ` · ${formatDuration(selectedItem.audioDurationSeconds * 1000)}` : ''}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
-                  <TouchableOpacity onPress={() => startAudio(selectedItem, selectedItem.audioStartSeconds != null ? Number(selectedItem.audioStartSeconds) * 1000 : undefined)} accessibilityLabel="غږ واورئ" style={{ padding: 7 }}><Ionicons name="play-circle-outline" size={24} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => startAudio(selectedItem, selectedItem.audioStartSeconds != null ? Number(selectedItem.audioStartSeconds) * 1000 : undefined)} accessibilityLabel="غږ واورئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.play, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="play-circle-outline" size={24} color={COLORS.gold} /></TouchableOpacity>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                    <TouchableOpacity onPress={() => downloadLessonAudioOffline(selectedItem)} accessibilityLabel="غږ ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => downloadLessonAudioOffline(selectedItem)} accessibilityLabel="غږ ډاونلوډ کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.download, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                     {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(selectedItem.audio || selectedItem.audioUrl || (selectedItem.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(selectedItem.audioMediaId)}` : '')) && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
                   </View>
-                  <TouchableOpacity onPress={() => shareFile(selectedItem.audio, 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                  <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.audio, 'audio/*')} accessibilityLabel="غږ شریک کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.share, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.favorite, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.link, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.info, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                 </View>
               </View>
             ) : null}
@@ -12045,18 +12076,18 @@ async function deleteGlobalItem(id) {
                 <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل'}</Text>
                 <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{formatFileSize(selectedItem.pdfSize)}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around', gap: 8, marginTop: 5 }}>
-                  <TouchableOpacity onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} accessibilityLabel="PDF پرانیزئ" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="eye-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => openPdf(selectedItem, selectedItem.pdfPage || 1)} accessibilityLabel="PDF پرانیزئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.play, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="eye-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
-                    <TouchableOpacity onPress={() => downloadLessonPdfOffline(selectedItem)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => downloadLessonPdfOffline(selectedItem)} accessibilityLabel="PDF ډاونلوډ کړئ" style={{ padding: 7 }}><Ionicons name="download-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                     {offlineDownloadProgress?.mediaKey === getOfflineMediaKey(selectedItem.remotePdfUri || selectedItem.pdf || selectedItem.pdfUrl || '') && <Text style={{ color: COLORS.goldLight, fontSize: 9, fontWeight: '900' }}>{offlineDownloadProgress.percent ?? '…'}%</Text>}
                   </View>
-                  <TouchableOpacity onPress={() => shareFile(selectedItem.pdf, 'application/pdf')} accessibilityLabel="PDF شریک کړئ" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.pdf, 'application/pdf')} accessibilityLabel="PDF شریک کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.share, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                   {!selectedItem?.audio && !selectedItem?.audioTracks?.length && <>
-                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کړئ" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.favorite, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.link, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.info, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                   </>}
-                  {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'pdf', fileId: 'pdf', value: selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل' })} accessibilityLabel="د PDF نوم بدلول" style={{ width: 42, height: 42, borderRadius: 12, backgroundColor: '#234A38', borderWidth: 1, borderColor: '#B99A4A', alignItems: 'center', justifyContent: 'center', marginHorizontal: 2, shadowColor: '#000', shadowOpacity: 0.16, shadowRadius: 3, elevation: 2 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
+                  {hasPermission('editContent') && globalItems.some(row => row.id === selectedItem.id) ? <TouchableOpacity onPress={() => setFileNameEdit({ type: 'pdf', fileId: 'pdf', value: selectedItem.pdfDisplayName || selectedItem.pdfOriginalName || 'PDF فایل' })} accessibilityLabel="د PDF نوم بدلول" style={{ padding: 7 }}><Ionicons name="create-outline" size={20} color={COLORS.gold} /></TouchableOpacity> : null}
                 </View>
                 {hasPermission('editContent') && fileNameEdit?.type === 'pdf' ? (
                   <View style={{ marginTop: 8 }}>
@@ -12073,11 +12104,11 @@ async function deleteGlobalItem(id) {
               <View style={{ paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
                 <Text style={[styles.lessonTitle, { color: COLORS.white, textAlign: 'right' }]}>{selectedItem.videoDisplayName || 'ویډیويي فایل'}</Text>
                 <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-around' }}>
-                  <TouchableOpacity onPress={() => shareFile(selectedItem.video, 'video/*')} accessibilityLabel="ویډیو شریکول" style={{ padding: 7 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => shareFile(selectedItem.video, 'video/*')} accessibilityLabel="ویډیو شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.share, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="share-social-outline" size={22} color={COLORS.gold} /></TouchableOpacity>
                   {!selectedItem?.audio && !selectedItem?.audioTracks?.length && !selectedItem?.pdf && <>
-                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{ padding: 7 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{ padding: 7 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
-                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{ padding: 7 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => toggleFavorite(selectedItem)} accessibilityLabel="خوښې ته اضافه کول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.favorite, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name={isFavorite(selectedItem?.id) ? 'heart' : 'heart-outline'} size={22} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => shareLessonLink(selectedItem)} accessibilityLabel="د درس لینک شریکول" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.link, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="link-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => Alert.alert('د درس معلومات', `${selectedItem?.title || 'درس'}\n${selectedItem?.scholar || ''}\n${selectedItem?.section || ''}\n${selectedItem?.folder || ''}`)} accessibilityLabel="د درس معلومات" style={{width: 48, height: 48, borderRadius: 12, borderWidth: 1.4, borderColor: lessonUiColors.info, backgroundColor: '#103A2A', alignItems: 'center', justifyContent: 'center', padding: 5, marginHorizontal: 2 }}><Ionicons name="information-circle-outline" size={21} color={COLORS.gold} /></TouchableOpacity>
                   </>}
                 </View>
               </View>
@@ -13205,6 +13236,20 @@ async function deleteGlobalItem(id) {
                 <Text style={[styles.smallMuted, { marginTop: 6 }]}>{({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر' })[cloudflareRole] || 'مجاز مدیر'} — {cloudflareStatus || 'حساب فعال دی.'}</Text>
 
                 <Text style={[styles.fileSelected, { marginTop: 8 }]}>اوسنی رول: {({ superadmin: 'ستر اډمین', admin: 'عمومي اډمین', sectionAdmin: 'د برخې اډمین', uploader: 'د موادو اپلوډر', user: 'عادي کارن' })[cloudflareRole] || 'لا نه دی ټاکل شوی'}</Text>
+                {cloudflareRole === 'superadmin' ? <View style={{ marginTop: 12, padding: 12, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 14, backgroundColor: COLORS.card }}>
+                  <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د درس د آیکنونو او سرلیک رنګونه</Text>
+                  <Text style={styles.smallMuted}>دا رنګونه ټولو کاروونکو ته خپرېږي؛ د هرې کړنې رنګ جلا ټاکلای شئ.</Text>
+                  {[['title','د درس نوم چوکاټ'],['play','آډیو / پرانیستل'],['favorite','خوښې'],['link','لینک'],['share','شریکول'],['download','ډاونلوډ'],['info','معلومات']].map(([key,label]) => <View key={key} style={{ marginTop: 10, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: COLORS.border }}>
+                    <Text style={{ color: COLORS.white, textAlign: 'right', marginBottom: 7, fontWeight: '700' }}>{label}</Text>
+                    <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 9 }}>
+                      {LESSON_UI_COLOR_CHOICES.map(color => <TouchableOpacity key={`${key}-${color}`} onPress={() => updateLessonUiColor(key,color)} style={{ width: 31, height: 31, borderRadius: 9, backgroundColor: color, borderWidth: lessonUiColors[key] === color ? 3 : 1, borderColor: lessonUiColors[key] === color ? COLORS.white : COLORS.border }} />)}
+                    </View>
+                  </View>)}
+                  <View style={{ flexDirection: 'row-reverse', alignItems: 'center', marginTop: 10, gap: 8 }}>
+                    <View style={{ flex: 1, height: 42, borderRadius: 11, borderWidth: 2, borderColor: lessonUiColors.title, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: lessonUiColors.title, fontWeight: '900' }}>د درس نوم – مخکتنه</Text></View>
+                    <GoldButton title="اصلي رنګونه" secondary onPress={resetLessonUiColors} />
+                  </View>
+                </View> : null}
                 {(cloudflareRole === 'superadmin' || cloudflareRoleData?.active !== false && cloudflareRoleData?.approvalAuthority === true) ? <View style={{ marginTop: 12, padding: 10, borderWidth: 1, borderColor: COLORS.gold, borderRadius: 10 }}>
                   <Text style={[styles.cardHeading,{color:settings.headingColor}]}>د اډمینانو د بدلونونو د منظورۍ مرکز</Text>
                   <Text style={styles.smallMuted}>د اډمینانو د خپرولو، حذف، ترتیب او ټاکلو محتوايي بدلونونو غوښتنې دلته راځي. تر منظورۍ مخکې بدلونونه عامو کاروونکو ته نه ښکاري.</Text>
@@ -13934,20 +13979,65 @@ async function deleteGlobalItem(id) {
           />
         )}
 
-        {/* د زده کړې مسیر: علمي برخه → فولډر/کتاب → مسلسل درسونه */}
+        {/* د زده کړې مسیر: علمي برخې او مشایخ، مسلسل درسونه او Inline آډیو */}
         {screen === 'learningPath' && (
           <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="always" keyboardDismissMode="none">
-            <PageHeader title="د زده کړې مسیر" subtitle="لومړی علمي برخه، بیا کتاب یا فولډر، وروسته درسونه په ترتیب سره" onBack={goBack} />
+            <PageHeader title="د زده کړې مسیر" subtitle="د علمي برخو یا مشایخو له لارې درسونه په ترتیب زده کړئ" onBack={goBack} />
             <GoldButton title="🎓 رسمي زده کړې، ازموینه او سند" onPress={() => setScreen('formalLearning')} />
-            {!learningPathSection ? (
-              SECTIONS.map((section, index) => {
-                const count = globalItems.filter(item => canonicalSection(item.section) === canonicalSection(section)).length;
-                return <TouchableOpacity key={section} style={styles.listCard} onPress={() => { setLearningPathSection(section); setLearningPathFolder(''); }}>
-                  <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
-                  <View style={styles.flexText}><Text style={styles.listCardTitle}>{section}</Text><Text style={styles.smallMuted}>{count} درسونه · د کتابونو او فولډرونو کتلو لپاره پرانیزئ</Text></View>
-                  <Text style={styles.lessonArrow}>‹</Text>
-                </TouchableOpacity>;
-              })
+            {!learningPathSection && !learningPathScholar ? (
+              <>
+                <View style={{ flexDirection: 'row-reverse', gap: 10, marginBottom: 12 }}>
+                  <TouchableOpacity onPress={() => setLearningPathView('sections')} style={{ flex: 1, minHeight: 74, borderRadius: 14, borderWidth: 1.5, borderColor: learningPathView === 'sections' ? COLORS.gold : COLORS.border, backgroundColor: COLORS.card, alignItems: 'center', justifyContent: 'center', padding: 10 }}>
+                    <Ionicons name="school-outline" size={25} color={COLORS.gold} />
+                    <Text style={styles.listCardTitle}>علمي برخې</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity onPress={() => setLearningPathView('scholars')} style={{ flex: 1, minHeight: 74, borderRadius: 14, borderWidth: 1.5, borderColor: learningPathView === 'scholars' ? COLORS.gold : COLORS.border, backgroundColor: COLORS.card, alignItems: 'center', justifyContent: 'center', padding: 10 }}>
+                    <Ionicons name="people-outline" size={25} color={COLORS.gold} />
+                    <Text style={styles.listCardTitle}>مشایخ</Text>
+                  </TouchableOpacity>
+                </View>
+                {learningPathView === 'sections' ? SECTIONS.map((section, index) => {
+                  const count = globalItems.filter(item => canonicalSection(item.section) === canonicalSection(section)).length;
+                  return <TouchableOpacity key={section} style={styles.listCard} onPress={() => { setLearningPathSection(section); setLearningPathFolder(''); }}>
+                    <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
+                    <View style={styles.flexText}><Text style={styles.listCardTitle}>{section}</Text><Text style={styles.smallMuted}>{count} درسونه · کتابونه او فولډرونه</Text></View>
+                    <Text style={styles.lessonArrow}>‹</Text>
+                  </TouchableOpacity>;
+                }) : [...new Set([...(Array.isArray(scholarNames) ? scholarNames : []), ...globalItems.map(item => String(item.scholar || '').trim()).filter(Boolean)])].sort((a,b) => a.localeCompare(b, 'ar')).map((scholar, index) => {
+                  const count = globalItems.filter(item => String(item.scholar || '').trim() === scholar).length;
+                  return <TouchableOpacity key={scholar} style={styles.listCard} onPress={() => setLearningPathScholar(scholar)}>
+                    <Text style={styles.scholarNumber}>{String(index + 1).padStart(2, '0')}</Text>
+                    <View style={styles.flexText}><Text style={styles.listCardTitle}>{scholar}</Text><Text style={styles.smallMuted}>{count} درسونه</Text></View>
+                    <Text style={styles.lessonArrow}>‹</Text>
+                  </TouchableOpacity>;
+                })}
+              </>
+            ) : learningPathScholar ? (
+              <>
+                <GoldButton title="‹ د مشایخو لېست" secondary onPress={() => setLearningPathScholar('')} />
+                <Text style={styles.cardHeading}>{learningPathScholar} · ټول درسونه</Text>
+                {globalItems.filter(item => String(item.scholar || '').trim() === learningPathScholar)
+                  .sort((a,b) => Number(a.sortOrder ?? a.folderSortOrder ?? 999999) - Number(b.sortOrder ?? b.folderSortOrder ?? 999999) || String(a.title||'').localeCompare(String(b.title||''),'ar'))
+                  .map((item,index) => {
+                    const history = audioHistory.find(row => String(row.id) === String(item.id));
+                    const isCurrent = String(audioItemRef.current?.id || '').split('::')[0] === String(item.id);
+                    const position = isCurrent ? audioStatus.positionMillis : (history?.lastPositionMillis || 0);
+                    const duration = isCurrent ? audioStatus.durationMillis : (history?.durationMillis || 0);
+                    const percent = duration > 0 ? Math.min(100, position / duration * 100) : 0;
+                    const hasAudio = !!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length);
+                    return <View key={item.id} style={{marginBottom:2}}><View style={[styles.lessonCard,{flexDirection:'row',alignItems:'center',gap:5}] }>
+                      <TouchableOpacity onPress={() => toggleLearningComplete(item.id)} style={{padding:7}}><Ionicons name={learningProgress.includes(item.id) ? 'checkmark-circle' : 'ellipse-outline'} size={23} color={COLORS.gold}/></TouchableOpacity>
+                      <TouchableOpacity style={[styles.flexText,{flex:1}]} onPress={() => openLearningItem(item)}>
+                        <Text style={styles.lessonTitle}>{index+1}. {item.title}</Text>
+                        <Text style={styles.smallMuted}>{item.section || 'علمي برخه'} {item.bookTitle ? ` · ${item.bookTitle}` : ''} {hasAudio ? '· آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
+                        {position > 0 ? <View style={{height:3,backgroundColor:COLORS.border,borderRadius:4,marginTop:6,overflow:'hidden'}}><View style={{height:3,width:`${percent || 2}%`,backgroundColor:COLORS.gold}} /></View> : null}
+                        {position > 0 ? <Text style={styles.smallMuted}>وروستی اورېدلی ځای: {formatDuration(position)}</Text> : null}
+                      </TouchableOpacity>
+                      {hasAudio ? <TouchableOpacity onPress={() => { const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId); const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : ''); if (uri) { if (String(audioItemRef.current?.id || '').split('::')[0] === String(item.id) && audioSoundRef.current) toggleAudioPlayback(); else startAudio({...item,audio:uri}, undefined, true, getScholarLearningAudioQueue(learningPathScholar)); } }} style={{padding:8}}><Ionicons name={isCurrent && audioStatus.isPlaying ? 'pause-circle' : 'play-circle'} size={27} color={COLORS.gold}/></TouchableOpacity> : null}
+                    </View>{renderLearningInlinePlayer(item)}</View>;
+                  })}
+                {globalItems.filter(item => String(item.scholar || '').trim() === learningPathScholar).length === 0 && <Text style={styles.emptyText}>د دې عالم درسونه ونه موندل شول.</Text>}
+              </>
             ) : !learningPathFolder ? (
               <>
                 <GoldButton title="‹ ټولې علمي برخې" secondary onPress={() => setLearningPathSection('')} />
@@ -13970,15 +14060,26 @@ async function deleteGlobalItem(id) {
                 {globalItems
                   .filter(item => canonicalSection(item.section) === canonicalSection(learningPathSection) && (learningPathFolder === '__ALL__' || item.folder === learningPathFolder || item.folderParent === learningPathFolder))
                   .sort((a,b) => Number(a.sortOrder ?? a.item?.sortOrder ?? 999999) - Number(b.sortOrder ?? b.item?.sortOrder ?? 999999) || String(a.title||'').localeCompare(String(b.title||''),'ar'))
-                  .map((item,index) => (
-                    <View key={item.id} style={[styles.lessonCard,{flexDirection:'row',alignItems:'center'}]}>
-                      <TouchableOpacity onPress={() => toggleLearningComplete(item.id)} style={{padding:8}}><Ionicons name={learningProgress.includes(item.id) ? 'checkmark-circle' : 'ellipse-outline'} size={24} color={COLORS.gold}/></TouchableOpacity>
-                      <TouchableOpacity style={styles.flexText} onPress={() => openLearningItem(item)}>
+                  .map((item,index) => {
+                    const history = audioHistory.find(row => String(row.id) === String(item.id));
+                    const isCurrent = String(audioItemRef.current?.id || '').split('::')[0] === String(item.id);
+                    const position = isCurrent ? audioStatus.positionMillis : (history?.lastPositionMillis || 0);
+                    const duration = isCurrent ? audioStatus.durationMillis : (history?.durationMillis || 0);
+                    const percent = duration > 0 ? Math.min(100, position / duration * 100) : 0;
+                    const hasAudio = !!(item.audio || item.audioUrl || item.audioMediaId || item.audioTracks?.length);
+                    const track = item.audioTracks?.find(row => row?.uri || row?.downloadUrl || row?.mediaId);
+                    const uri = track?.uri || track?.downloadUrl || (track?.mediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(track.mediaId)}` : '') || item.audio || item.audioUrl || (item.audioMediaId ? `${MEDIA_WORKER_URL}/media/${encodeURIComponent(item.audioMediaId)}` : '');
+                    return <View key={item.id} style={{marginBottom:2}}><View style={[styles.lessonCard,{flexDirection:'row',alignItems:'center',gap:5}]}>
+                      <TouchableOpacity onPress={() => toggleLearningComplete(item.id)} style={{padding:7}}><Ionicons name={learningProgress.includes(item.id) ? 'checkmark-circle' : 'ellipse-outline'} size={23} color={COLORS.gold}/></TouchableOpacity>
+                      <TouchableOpacity style={[styles.flexText,{flex:1}]} onPress={() => openLearningItem(item)}>
                         <Text style={styles.lessonTitle}>{index+1}. {item.title}</Text>
-                        <Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'} {item.bookTitle ? ` · ${item.bookTitle}` : ''} {item.audio ? '· آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
-                      </TouchableOpacity><Text style={styles.lessonArrow}>‹</Text>
-                    </View>
-                  ))}
+                        <Text style={styles.smallMuted}>{item.scholar || 'عالم نه دی ټاکل شوی'} {item.bookTitle ? ` · ${item.bookTitle}` : ''} {hasAudio ? '· آډیو' : ''} {item.pdf ? '· PDF' : ''}</Text>
+                        {position > 0 ? <View style={{height:3,backgroundColor:COLORS.border,borderRadius:4,marginTop:6,overflow:'hidden'}}><View style={{height:3,width:`${percent || 2}%`,backgroundColor:COLORS.gold}} /></View> : null}
+                        {position > 0 ? <Text style={styles.smallMuted}>وروستی اورېدلی ځای: {formatDuration(position)}</Text> : null}
+                      </TouchableOpacity>
+                      {hasAudio ? <TouchableOpacity onPress={() => { if (!uri) return; if (String(audioItemRef.current?.id || '').split('::')[0] === String(item.id) && audioSoundRef.current) toggleAudioPlayback(); else startAudio({...item,audio:uri}, undefined, true); }} style={{padding:8}}><Ionicons name={isCurrent && audioStatus.isPlaying ? 'pause-circle' : 'play-circle'} size={27} color={COLORS.gold}/></TouchableOpacity> : null}
+                    </View>{renderLearningInlinePlayer(item)}</View>;
+                  })}
                 {globalItems.filter(item => canonicalSection(item.section) === canonicalSection(learningPathSection) && (learningPathFolder === '__ALL__' || item.folder === learningPathFolder || item.folderParent === learningPathFolder)).length === 0 && <Text style={styles.emptyText}>په دې فولډر کې درسونه نشته.</Text>}
               </>
             )}
@@ -14002,17 +14103,9 @@ async function deleteGlobalItem(id) {
               textColor={settings.textColor}
               label="د علمي برخې، فولډر یا درس نوم ولټوئ"
               value={allLessonsSearch}
-              onChangeText={value => { setAllLessonsSearch(value); setServerLessonSearchResults([]); setAllLessonsFolderVisibleLimit(30); }}
+              onChangeText={value => { setAllLessonsSearch(value); setAllLessonsFolderVisibleLimit(30); }}
               placeholder="د درس یا فولډر نوم ولیکئ..."
             />
-            {allLessonsSearch.trim().length >= 2 && !allLessonsCatalogItems.some(item => item && !item.isGeneralMaterial && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && `${item.title || ''} ${item.scholar || ''} ${item.section || ''} ${item.folder || ''} ${item.folderParent || ''} ${item.bookTitle || ''}`.toLocaleLowerCase().includes(allLessonsSearch.trim().toLocaleLowerCase())) ? <GoldButton title={serverLessonSearchBusy ? 'په سرور کې لټون روان دی...' : `په سرور کې د «${allLessonsSearch.trim()}» بشپړ نوم ولټوه`} secondary disabled={serverLessonSearchBusy} onPress={searchPublicLessonsOnServer} /> : null}
-            {serverLessonSearchResults.length > 0 ? <View style={styles.formCard}>
-              <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د سرور پایلې ({serverLessonSearchResults.length})</Text>
-              {serverLessonSearchResults.map((item,index)=><TouchableOpacity key={`server-lesson-${item.id || index}`} onPress={()=>openItem(item)} style={[styles.lessonCard,{flexDirection:'row-reverse',alignItems:'center'}]}>
-                <Ionicons name="cloud-download-outline" size={20} color={COLORS.gold}/>
-                <View style={styles.flexText}><Text style={styles.lessonTitle}>{item.title || 'بې نومه درس'}</Text><Text style={styles.smallMuted}>{item.scholar || ''} · {item.section || ''} · {item.folder || ''}</Text></View>
-              </TouchableOpacity>)}
-            </View> : null}
             <View style={{ flexDirection: 'row-reverse', gap: 8, marginVertical: 8 }}>
               <View style={{ flex: 1 }}><GoldButton title="♫ آف‌لاین کتابتون" secondary onPress={loadOfflineLibrary} /></View>
               <View style={{ flex: 1 }}><GoldButton title="ټولې کټګورۍ" secondary onPress={() => { setAllLessonsSelectedScholar(''); setAllLessonsSelectedSection(''); setAllLessonsSelectedFolder(''); setAllLessonsSelectedChild(''); }} /></View>
