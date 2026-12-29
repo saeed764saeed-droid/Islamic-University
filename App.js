@@ -14058,7 +14058,7 @@ async function deleteGlobalItem(id) {
         )}
 
         {screen === 'scholarQA' && (
-          <ScholarQA user={cloudflareUser} role={cloudflareRole} language={settings.language} palette={{ background: COLORS.background, background2: COLORS.background2, card: COLORS.card, card2: COLORS.card2, gold: COLORS.gold, goldLight: COLORS.goldLight, white: COLORS.white, muted: COLORS.muted, border: COLORS.border, green: COLORS.green, red: COLORS.red }} canManageAudioRoute={hasPermission('editSettings')} onBack={goBack} />
+          <ScholarQA user={cloudflareUser} role={cloudflareRole} libraryItems={globalItems} onPlayLesson={(item, startSeconds, endSeconds) => { const audioUri = item.audio || item.audioUrl || item.audioTracks?.[0]?.uri; if (!audioUri) { openItem(item); return; } startAudio({ ...item, audio: audioUri, audioStartSeconds: Number(startSeconds) || 0, audioEndSeconds: endSeconds == null ? null : Number(endSeconds) }, (Number(startSeconds) || 0) * 1000); }} language={settings.language} palette={{ background: COLORS.background, background2: COLORS.background2, card: COLORS.card, card2: COLORS.card2, gold: COLORS.gold, goldLight: COLORS.goldLight, white: COLORS.white, muted: COLORS.muted, border: COLORS.border, green: COLORS.green, red: COLORS.red }} canManageAudioRoute={hasPermission('editSettings')} onBack={goBack} />
         )}
 
         {screen === 'formalLearning' && (
