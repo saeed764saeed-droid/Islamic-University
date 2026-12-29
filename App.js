@@ -937,6 +937,7 @@ export default function App() {
   const [previousScreen, setPreviousScreen] = useState('home');
   const navigationStackRef = useRef([]);
   const currentScreenRef = useRef('home');
+  const itemDetailsReturnScreenRef = useRef('home');
   const skipNavigationCaptureRef = useRef(false);
   const [bookmarkEditor, setBookmarkEditor] = useState({ type: '', id: '', title: '', note: '' });
   const [designFolderKey, setDesignFolderKey] = useState('');
@@ -989,6 +990,8 @@ export default function App() {
   const [newRolePermissions, setNewRolePermissions] = useState({});
   const [cloudflareBusy, setCloudflareBusy] = useState(false);
   const [cloudflareStatus, setCloudflareStatus] = useState('');
+  const [cloudflareUsage, setCloudflareUsage] = useState(null);
+  const [cloudflareUsageLoading, setCloudflareUsageLoading] = useState(false);
   const [cloudflareLoginExpanded, setCloudflareLoginExpanded] = useState(false);
   const [bulkDownloadBusy, setBulkDownloadBusy] = useState(false);
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
@@ -1082,6 +1085,21 @@ export default function App() {
   const [books, setBooks] = useState({});
   const [notes, setNotes] = useState([]);
   const [globalItems, setGlobalItems] = useState([]);
+
+  // د ټاکل شوي عالم مواد یوازې یو ځل د globalItems له ټول لېست څخه جلا کوو.
+  // پخوانی UI د هر فولډر/فرعي فولډر لپاره بیا بیا ټول لېست فلټر کاوه.
+  const selectedScholarSectionItems = useMemo(() => {
+    const grouped = new Map();
+    const scholarKey = getFolderNameValue(selectedScholar);
+    if (!scholarKey) return grouped;
+    (globalItems || []).forEach(item => {
+      if (!item || getFolderNameValue(item.scholar) !== scholarKey) return;
+      const key = canonicalSection(item.section);
+      if (!grouped.has(key)) grouped.set(key, []);
+      grouped.get(key).push(item);
+    });
+    return grouped;
+  }, [globalItems, selectedScholar]);
   const [deletedLessons, setDeletedLessons] = useState([]);
   const [deletedLessonsBusy, setDeletedLessonsBusy] = useState(false);
   const [offlineLibraryRows, setOfflineLibraryRows] = useState([]);
@@ -1561,6 +1579,19 @@ export default function App() {
       throw new Error(`${serverMessage || `د سرور غوښتنه ناکامه شوه`} (${response.status})`);
     }
     return result;
+  }
+
+  async function loadCloudflareUsage() {
+    if (cloudflareRole !== 'superadmin' || !auth.currentUser) return;
+    setCloudflareUsageLoading(true);
+    try {
+      const result = await workerAdminCall('getCloudflareUsage');
+      setCloudflareUsage(result || null);
+    } catch (error) {
+      Alert.alert('د Cloudflare مصرف', error?.message || 'د مصرف معلومات ترلاسه نه شول.');
+    } finally {
+      setCloudflareUsageLoading(false);
+    }
   }
 
   async function loadPendingLessons() {
@@ -3210,6 +3241,7 @@ export default function App() {
       return;
     }
     if (currentScreenRef.current !== screen) {
+      if (screen === 'itemDetails') itemDetailsReturnScreenRef.current = currentScreenRef.current;
       navigationStackRef.current.push(currentScreenRef.current);
       currentScreenRef.current = screen;
     }
@@ -3235,6 +3267,7 @@ export default function App() {
     }
     const parents = {
       scholars: 'home',
+      scholarQA: 'home',
       scholar: 'scholars',
       oldCategory: 'scholar',
       oldBook: 'oldCategory',
@@ -3282,7 +3315,9 @@ export default function App() {
 
     const fallback = screen === 'audioPlayer' || screen === 'pdfReader'
       ? (mediaReturnScreen || 'oldBook')
-      : (parents[screen] || 'home');
+      : (screen === 'itemDetails'
+        ? (itemDetailsReturnScreenRef.current || parents[screen] || 'home')
+        : (parents[screen] || 'home'));
     skipNavigationCaptureRef.current = true;
     currentScreenRef.current = fallback;
     setScreen(fallback);
@@ -4302,6 +4337,8 @@ export default function App() {
       });
       tree[section] = [...rootMap.values()];
     });
+    // که taxonomy بدل شوی نه وي، د هر ځل کتابتون پرانیستلو پر مهال یې په حافظه/Storage کې مه لیکئ.
+    if (JSON.stringify(existingTree) === JSON.stringify(tree)) return;
     const updated = { ...scholarTaxonomy, [name]: tree };
     setScholarTaxonomy(updated);
     saveData(STORAGE.scholarTaxonomy, updated);
@@ -10738,10 +10775,10 @@ async function deleteGlobalItem(id) {
             {SECTIONS.map(section => {
               const sectionKey = `${selectedScholar}::${section}`;
               const isSectionOpen = !!openScholarSections[sectionKey];
-              const count = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section)).length;
+              const scholarItems = selectedScholarSectionItems.get(canonicalSection(section)) || [];
+              const count = scholarItems.length;
               // د علمي برخې او د عالم د فولډر لپاره یو ګډ مرکزي ترتیب وکاروه.
               const orderedSection = canonicalSection(section);
-              const scholarItems = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section));
               const folders = getOrderedSectionFolders(orderedSection).filter(folder => isSuperAdmin || !emptyFolderVisibility.hideEmptyScholarRootForStaff || scholarItems.some(item => getFolderNameValue(item.folder) === getFolderNameValue(folder.name) || getFolderNameValue(item.folderParent) === getFolderNameValue(folder.name) || getOrderedSubFolders(orderedSection, folder.name).map(getFolderNameValue).includes(getFolderNameValue(item.folder))));
               return <View key={section} style={{ marginBottom: 8 }}>
                 <TouchableOpacity style={styles.listCard} onPress={() => setOpenScholarSections(old => ({ ...old, [sectionKey]: !old[sectionKey] }))}>
@@ -10751,9 +10788,9 @@ async function deleteGlobalItem(id) {
                   const folderKey = `${sectionKey}::${folder.name}`;
                   const isFolderOpen = !!openScholarFolders[folderKey];
                   const rootFolderName = getFolderNameValue(folder.name);
-                  const subCount = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === rootFolderName && !getFolderNameValue(item.folderParent)).length;
+                  const subCount = scholarItems.filter(item => getFolderNameValue(item.folder) === rootFolderName && !getFolderNameValue(item.folderParent)).length;
                   const scholarChildNames = getOrderedSubFolders(section, rootFolderName).map(getFolderNameValue);
-                  const childCount = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && (getFolderNameValue(item.folderParent) === rootFolderName || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder))))).length;
+                  const childCount = scholarItems.filter(item => getFolderNameValue(item.folderParent) === rootFolderName || (!getFolderNameValue(item.folderParent) && scholarChildNames.includes(getFolderNameValue(item.folder)))).length;
                   return <View key={folderKey}>
                     <View style={{ marginRight: 14, marginTop: 7, paddingVertical: 7, paddingHorizontal: 12, minHeight: 54, borderRadius: 12, borderWidth: 1.2, borderColor: homeDesign.folderBorderColor || COLORS.border, backgroundColor: homeDesign.subFolderBackground || '#203F30' }}>
                       <TouchableOpacity onPress={() => setOpenScholarFolders(old => ({ ...old, [folderKey]: !old[folderKey] }))} style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 5 }}>
@@ -10774,8 +10811,8 @@ async function deleteGlobalItem(id) {
                         <TouchableOpacity onPress={() => moveAdminFolder(orderedSection, folderIndex, 1)}><Text style={{ color: COLORS.gold, fontWeight: '800' }}>↓ اصلي فولډر وروسته</Text></TouchableOpacity>
                       </View> : null}
                       <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(folder.name); setSelectedFolderParent(''); setSelectedScholarSubFolder(''); setSelectedHomeGroup({ key: `scholar-${section}`, title: folder.name, sections: [section] }); setScreen('scholarSection'); }} style={{ marginRight: 30, marginTop: 5, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, backgroundColor: '#1B3629', borderWidth: 1, borderColor: COLORS.border, flexDirection: 'row-reverse', alignItems: 'center' }}><Text style={{ color: COLORS.white, flex: 1, textAlign: 'right', fontSize: 15, fontWeight: '700' }}>{t("د همدې فولډر درسونه")}</Text><Text style={styles.smallMuted}>{subCount}</Text></TouchableOpacity>
-                      {getOrderedSubFolders(orderedSection, folder.name).filter(child => isSuperAdmin || !emptyFolderVisibility.hideEmptyScholarChildForStaff || globalItems.some(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName))).map((child, childIndex) => {
-                        const childRows = globalItems.filter(item => getFolderNameValue(item.scholar) === getFolderNameValue(selectedScholar) && canonicalSection(item.section) === canonicalSection(section) && getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName));
+                      {getOrderedSubFolders(orderedSection, folder.name).filter(child => isSuperAdmin || !emptyFolderVisibility.hideEmptyScholarChildForStaff || scholarItems.some(item => getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName))).map((child, childIndex) => {
+                        const childRows = scholarItems.filter(item => getFolderNameValue(item.folder) === getFolderNameValue(child) && (!getFolderNameValue(item.folderParent) || getFolderNameValue(item.folderParent) === rootFolderName));
                         return <View key={`${folderKey}::${child}`} style={{ marginRight: 43, marginTop: 5 }}>
                           <TouchableOpacity onPress={() => { setSelectedSection(section); setSelectedFolder(child); setSelectedFolderParent(folder.name); setSelectedScholarSubFolder(child); setSelectedHomeGroup({ key: `scholar-${section}-${child}`, title: child, sections: [section] }); setScreen('scholarSection'); }} style={{ paddingVertical: 11, paddingHorizontal: 12, minHeight: 48, borderRadius: 10, borderWidth: 1, borderColor: COLORS.border, backgroundColor: '#192F24', flexDirection: 'row-reverse', alignItems: 'center' }}><Ionicons name="folder-outline" size={20} color={COLORS.goldLight} /><View style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(childIndex + 1).padStart(2, '0')}</Text></View><Text style={{ color: '#F5EEDB', flex: 1, textAlign: 'right', marginRight: 8, fontSize: 16, fontWeight: '700' }}>↳ {localizeAcademicName(child, settings.language)}</Text><View style={{ backgroundColor: '#304B38', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 14 }}><Text style={{ color: '#FFF0B4', fontSize: 12, fontWeight: '800' }}>{childRows.length}</Text></View></TouchableOpacity>
                           {cloudflareRole === 'superadmin' && hasPermission('reorderFolders') ? <View style={{ flexDirection: 'row-reverse', justifyContent: 'flex-start', gap: 14, paddingVertical: 5, paddingHorizontal: 8 }}>
@@ -10801,9 +10838,8 @@ async function deleteGlobalItem(id) {
               const selectedChildParents = selectedFolderName && selectedParentName
                 ? getSectionFolders(section).filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedFolderName)).map(row => getFolderNameValue(row.name))
                 : [];
-              const rows = globalItems.map((item, originalIndex) => ({ item, originalIndex }))
+              const rows = (selectedScholarSectionItems.get(canonicalSection(section)) || []).map((item, originalIndex) => ({ item, originalIndex }))
                 .filter(({ item }) => {
-                  if (getFolderNameValue(item.scholar) !== getFolderNameValue(selectedScholar) || canonicalSection(item.section) !== canonicalSection(section)) return false;
                   if (selectedFolderName && getFolderNameValue(item.folder) !== selectedFolderName) return false;
                   if (!selectedParentName) return true;
                   const itemParentName = getFolderNameValue(item.folderParent);
@@ -13364,6 +13400,28 @@ async function deleteGlobalItem(id) {
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬆ عمومي کتابتون آنلاین ته پورته کول'} secondary onPress={uploadLibraryToCloudflare} />
                   <GoldButton title={cloudflareBusy ? 'مهرباني وکړئ انتظار...' : '⬇ له آنلاین کتابتون څخه بیا راوستل'} secondary onPress={restoreLibraryFromCloudflare} />
                   {cloudflareRole === 'superadmin' ? <>
+                  <View style={[styles.formCard, { marginTop: 14, borderColor: COLORS.gold }]}>
+                    <View style={{ flexDirection: 'row-reverse', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                      <Text style={[styles.cardHeading, { color: settings.headingColor }]}>د Cloudflare د Free پکېج ورځنی مصرف</Text>
+                      <GoldButton title={cloudflareUsageLoading ? '...' : 'مصرف تازه کړه'} secondary onPress={loadCloudflareUsage} disabled={cloudflareUsageLoading} />
+                    </View>
+                    {!cloudflareUsage ? <Text style={styles.smallMuted}>د مصرف د لیدلو لپاره «مصرف تازه کړه» ووهئ. د لومړي ځل لپاره باید د Worker په Secrets کې CF_ACCOUNT_ID او CF_ANALYTICS_TOKEN برابر شي.</Text> : <>
+                      <Text style={styles.smallMuted}>UTC نېټه: {cloudflareUsage.dateUtc} · د Cloudflare Analytics ارقام اټکلي/له لږ ځنډ سره کېدای شي.</Text>
+                      {[
+                        ['Workers غوښتنې (ورځ)', cloudflareUsage.workersRequests],
+                        ['D1 لوستل شوي Rows (ورځ)', cloudflareUsage.d1RowsRead],
+                        ['D1 لیکل شوي Rows (ورځ)', cloudflareUsage.d1RowsWritten],
+                        ['D1 ذخیره (ټول حساب)', cloudflareUsage.d1Storage]
+                      ].map(([label, metric]) => metric ? <View key={label} style={{ marginTop: 10, gap: 4 }}>
+                        <Text style={[styles.smallMuted, { textAlign: 'right' }]}>{label}</Text>
+                        <Text style={[styles.bodyText, { color: settings.textColor, textAlign: 'right' }]}>{Number(metric.used || 0).toLocaleString()} مصرف · {Number(metric.remaining || 0).toLocaleString()} پاتې · {Number(metric.percent || 0).toFixed(2)}%</Text>
+                        <View style={{ height: 7, backgroundColor: COLORS.card2, borderRadius: 8, overflow: 'hidden' }}>
+                          <View style={{ height: 7, width: `${Math.max(0, Math.min(100, Number(metric.percent || 0)))}%`, backgroundColor: Number(metric.percent || 0) >= 80 ? COLORS.red : COLORS.gold, borderRadius: 8 }} />
+                        </View>
+                      </View> : null)}
+                      <Text style={styles.smallMuted}>ورځني حدونه UTC نیمه شپه بیا صفر کېږي؛ د D1 ذخیره د حساب ټولیز حد دی، ورځنی حد نه دی. د R2 مصرف په دې کارت کې لا نه ښودل کېږي.</Text>
+                    </>}
+                  </View>
                   <Text style={[styles.cardHeading, { color: settings.headingColor, marginTop: 14 }]}>د رولونو مرکزي صلاحیتونه</Text>
                   <Text style={styles.smallMuted}>دا تنظیمات د هر رول ټولو اوسنیو او راتلونکو کاروونکو ته تطبیقېږي. د ستر اډمین صلاحیتونه نه محدودېږي.</Text>
                   <View style={{ flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 7, marginTop: 8 }}>
