@@ -1030,6 +1030,8 @@ export default function App() {
   const [bulkDownloadStatus, setBulkDownloadStatus] = useState('');
   const [offlineDownloadProgress, setOfflineDownloadProgress] = useState(null);
   const offlineDownloadTasksRef = useRef(new Map());
+  // د هممهاله درسونو اپلوډونو شمېر د رینډرونو ترمنځ ثابت ساتي.
+  const activeLessonUploadsRef = useRef(0);
   const [learningPathSection, setLearningPathSection] = useState('');
   const [learningPathFolder, setLearningPathFolder] = useState('');
   const [learningPathView, setLearningPathView] = useState('sections');
@@ -2164,7 +2166,7 @@ export default function App() {
     const section = item.section || selectedSection;
     const folder = item.folder || selectedFolder;
     if (!uploaderCanUseFolder(section, folder) && !canEditContentInFolder(section, folder)) throw new Error('ستاسو حساب دې برخې/فولډر ته د درس د سپارلو یا اصلاح اجازه نه لري.');
-    activeLessonUploads += 1;
+    activeLessonUploadsRef.current += 1;
     setCloudflareBusy(true);
     const audioTracks = [];
     const attachments = [];
@@ -2281,8 +2283,8 @@ export default function App() {
       try { await deleteDoc(doc(db, 'pendingLessons', pendingId)); } catch (cleanupError) {}
       throw error;
     } finally {
-      activeLessonUploads = Math.max(0, activeLessonUploads - 1);
-      setCloudflareBusy(activeLessonUploads > 0);
+      activeLessonUploadsRef.current = Math.max(0, activeLessonUploadsRef.current - 1);
+      setCloudflareBusy(activeLessonUploadsRef.current > 0);
     }
   }
 
