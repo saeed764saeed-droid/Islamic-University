@@ -61,3 +61,12 @@
 - نوی/بدل شوی ریکارډ لومړی `pendingLessons` ته ځي؛ د منظورۍ وروسته `publishedLessons` ته خپرېږي. اصلي فایلونه په R2 کې وي او metadata په D1 کې.
 
 یادونه: د کتاب عمومي سرچینې او د پخواني باب/حدیث جلا فایلونه لا هم د محلي `sittaData` د مهاجرت جلا کار ته اړتیا لري. د معاصر عالم فولډر ته دوهمه حواله هم تر اوسه نه ده ټاکل شوې. د R2 binary upload لپاره انټرنېټ اړین دی؛ د D1 د لیکنو offline queue د فایلونو د binary upload بدیل نه دی.
+
+
+## د EAS پرته د GitHub له لارې APK جوړول
+1. د GitHub Repository په `Actions` برخه کې `Build Mirath Islam APK without EAS` انتخاب کړئ.
+2. `Run workflow` ووهئ او `arm64`، `arm32` یا `both` وټاکئ.
+3. د Build تر بشپړېدو وروسته د `Artifacts` له برخې APK واخلئ.
+4. دې APK جوړولو ته `EXPO_TOKEN` او Expo EAS Build ته اړتیا نشته؛ GitHub Actions د Expo Prebuild او Android Gradle کاروي.
+
+یادونه: دا Workflow د ازموینې/مستقیم نصب لپاره debug-signed APK جوړوي. د Google Play لپاره باید جلا release signing key او AAB workflow تنظیم شي. د Build بریالیتوب د GitHub Actions په واقعي اجرا کې تاییدېږي.
