@@ -1,10 +1,10 @@
-name: Build Mirath Islam APK (GitHub Actions)
+name: Build Mirath Islam Android
 
 on:
   workflow_dispatch:
     inputs:
       build_target:
-        description: Android CPU architecture
+        description: "د Android نسخې ډول وټاکئ"
         required: true
         type: choice
         default: arm64
@@ -12,6 +12,7 @@ on:
           - arm64
           - arm32
           - both
+          - play
 
 permissions:
   contents: read
@@ -23,112 +24,152 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: 22
           cache: npm
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 12266719
-          accept-android-sdk-licenses: true
-          packages: platform-tools platforms;android-36 build-tools;36.0.0
-
-      - name: Install JavaScript dependencies
+      - name: Install dependencies
         run: npm ci
 
-      - name: Select architecture
+      - name: Install EAS CLI
+        run: npm install --global eas-cli
+
+      - name: Select EAS build profile
         id: target
         shell: bash
         run: |
           case "${{ inputs.build_target }}" in
             arm64)
-              echo "android_abi=arm64" >> "$GITHUB_OUTPUT"
+              echo "profile=preview-arm64" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
               echo "artifact_name=mirath-islam-arm64-apk" >> "$GITHUB_OUTPUT"
               ;;
             arm32)
-              echo "android_abi=arm32" >> "$GITHUB_OUTPUT"
+              echo "profile=preview-arm32" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
               echo "artifact_name=mirath-islam-arm32-apk" >> "$GITHUB_OUTPUT"
               ;;
             both)
-              echo "android_abi=both" >> "$GITHUB_OUTPUT"
+              echo "profile=preview-both" >> "$GITHUB_OUTPUT"
+              echo "extension=apk" >> "$GITHUB_OUTPUT"
               echo "artifact_name=mirath-islam-universal-arm-apk" >> "$GITHUB_OUTPUT"
               ;;
-            *) echo "Unsupported architecture"; exit 1 ;;
+            play)
+              echo "profile=production" >> "$GITHUB_OUTPUT"
+              echo "extension=aab" >> "$GITHUB_OUTPUT"
+              echo "artifact_name=mirath-islam-google-play-aab" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "Unsupported build target"
+              exit 1
+              ;;
           esac
 
-      - name: Generate native Android project
+      - name: Verify Expo account and project
         env:
-          ANDROID_ABI: ${{ steps.target.outputs.android_abi }}
-          EAS_BUILD_PROFILE: preview-${{ steps.target.outputs.android_abi }}
-        run: npx expo prebuild --platform android --clean --no-install
-
-      - name: Verify generated ABI configuration
-        env:
-          ANDROID_ABI: ${{ steps.target.outputs.android_abi }}
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          python - <<'PY'
-          import os, re, sys
-          target = os.environ['ANDROID_ABI']
-          expected = {
-              'arm64': ['arm64-v8a'],
-              'arm32': ['armeabi-v7a'],
-              'both': ['armeabi-v7a', 'arm64-v8a'],
-          }[target]
-          path = 'android/app/build.gradle'
-          source = open(path, encoding='utf-8').read()
-          match = re.search(r'abiFilters\s+([^\n]+)', source)
-          if not match:
-              print('ERROR: abiFilters not found in generated Gradle file')
-              sys.exit(1)
-          actual = re.findall(r'"([^"]+)"', match.group(1))
-          print('Expected ABI:', expected)
-          print('Generated ABI:', actual)
-          if actual != expected:
-              print('ERROR: generated ABI configuration does not match selection')
-              sys.exit(1)
-          PY
+          eas whoami
+          eas project:info
 
-      - name: Build debug APK with Gradle
-        working-directory: android
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
-
-      - name: Verify APK
+      - name: Check selected architecture configuration
         env:
-          ANDROID_ABI: ${{ steps.target.outputs.android_abi }}
+          ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
+        run: |
+          echo "Selected target: $ANDROID_ABI"
+          echo "Selected EAS profile: $EAS_BUILD_PROFILE"
+          npx expo config --json > expo-config.json
+          node -e "const c=require('./expo-config.json'); console.log('Expo slug:',c.slug); console.log('Expo projectId:',c.extra?.eas?.projectId)"
+
+      - name: Generate and verify native Android ABI filters
+        env:
+          ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/debug/app-debug.apk"
-          test -s "$APK"
+          npx expo prebuild --platform android --clean --no-install
+          echo "----- generated gradle.properties -----"
+          grep -E '^(reactNativeArchitectures|android.enableMinifyInReleaseBuilds|android.enableShrinkResourcesInReleaseBuilds)=' android/gradle.properties
+          echo "----- generated app/build.gradle ABI filter -----"
+          grep -n -A3 -B2 'abiFilters' android/app/build.gradle
           python - <<'PY'
-          import os, zipfile, sys
-          apk = 'android/app/build/outputs/apk/debug/app-debug.apk'
-          with zipfile.ZipFile(apk) as z:
-              abis = sorted({n.split('/')[1] for n in z.namelist() if n.startswith('lib/') and n.endswith('.so')})
+          import os, re, sys
+          target = os.environ["ANDROID_ABI"]
           expected = {
-              'arm64': ['arm64-v8a'],
-              'arm32': ['armeabi-v7a'],
-              'both': ['arm64-v8a', 'armeabi-v7a'],
-          }[os.environ['ANDROID_ABI']]
-          print('APK ABIs:', abis)
-          print('Expected:', expected)
-          if abis != expected:
-              print('ERROR: APK architecture mismatch')
+              "arm64": ["arm64-v8a"],
+              "arm32": ["armeabi-v7a"],
+              "both": ["armeabi-v7a", "arm64-v8a"],
+          }[target]
+          text = open("android/app/build.gradle", encoding="utf-8").read()
+          match = re.search(r"abiFilters\s+([^\n]+)", text)
+          if not match:
+              print("ERROR: abiFilters missing from generated app/build.gradle")
+              sys.exit(1)
+          actual = re.findall(r'"([^"]+)"', match.group(1))
+          print("Generated ABI filters:", actual)
+          print("Expected ABI filters:", expected)
+          if actual != expected:
+              print("ERROR: generated Gradle ABI filters do not match selected target")
               sys.exit(1)
           PY
 
-      - name: Upload APK artifact
+      - name: Build Android
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          ANDROID_ABI: ${{ inputs.build_target == 'play' && 'both' || inputs.build_target }}
+          EAS_BUILD_PROFILE: ${{ steps.target.outputs.profile }}
+        run: |
+          echo "Selected target: $ANDROID_ABI"
+          echo "Selected EAS profile: $EAS_BUILD_PROFILE"
+          eas build --platform android --profile "${{ steps.target.outputs.profile }}" --non-interactive --wait
+
+      - name: Download completed build
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          PROFILE="${{ steps.target.outputs.profile }}"
+          EXT="${{ steps.target.outputs.extension }}"
+          eas build:list --platform android --build-profile "$PROFILE" --status finished --limit 1 --json > latest-build.json
+          BUILD_URL=$(node -e "const fs=require('fs');const raw=JSON.parse(fs.readFileSync('latest-build.json','utf8'));const list=Array.isArray(raw)?raw:(raw.builds||raw.data||[]);const b=list.find(x=>x&&x.artifacts&&x.artifacts.buildUrl);if(!b){process.stderr.write(JSON.stringify(raw,null,2));process.exit(2)}process.stdout.write(b.artifacts.buildUrl)")
+          test -n "$BUILD_URL"
+          mkdir -p artifacts
+          curl --fail --location --retry 3 "$BUILD_URL" --output "artifacts/mirath-islam.$EXT"
+          test -s "artifacts/mirath-islam.$EXT"
+
+      - name: Verify APK architecture
+        if: ${{ inputs.build_target != 'play' }}
+        run: |
+          python - <<'PY'
+          import zipfile, os, sys
+          apk = "artifacts/mirath-islam.apk"
+          with zipfile.ZipFile(apk) as z:
+              abis = sorted({
+                  name.split("/")[1]
+                  for name in z.namelist()
+                  if name.startswith("lib/") and name.endswith(".so")
+              })
+          target = os.environ.get("ANDROID_ABI", "")
+          expected = {
+              "arm64": ["arm64-v8a"],
+              "arm32": ["armeabi-v7a"],
+              "both": ["arm64-v8a", "armeabi-v7a"],
+          }.get(target)
+          print("APK native ABIs:", abis)
+          print("Expected ABIs:", expected)
+          if expected is None or abis != expected:
+              print("ERROR: APK contains unexpected CPU architectures.")
+              sys.exit(1)
+          PY
+        env:
+          ANDROID_ABI: ${{ inputs.build_target }}
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.target.outputs.artifact_name }}
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: artifacts/mirath-islam.${{ steps.target.outputs.extension }}
           if-no-files-found: error
           retention-days: 14
