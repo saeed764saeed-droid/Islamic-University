@@ -55,25 +55,31 @@ import {
 // Cloudflare R2 Worker: د رسنیو فایلونه له دې لارې اپلوډ او پاکېږي.
 const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
-// د ټولو برخو اپلوډونه په دوامدار کتار کې ساتل کېږي؛ په یو وخت کې تر دوو درسونو
-// اپلوډېږي، څو د یوې برخې کار د بلې برخې د اپلوډ مخه ونه نیسي.
-const MAX_CONCURRENT_LESSON_UPLOADS = 2;
-let activeLessonUploadJobs = 0;
-const lessonUploadWaiters = [];
-let activeLessonUploads = 0;
-function runLessonUploadWithLimit(task) {
-  return new Promise((resolve, reject) => {
-    const start = async () => {
-      activeLessonUploadJobs += 1;
-      try { resolve(await task()); } catch (error) { reject(error); }
+// د پنځو بېلابېلو علمي برخو لپاره مستقل اپلوډ کتارونه؛ په هر کتار کې یو فایل په وار پورته کېږي.
+const MAX_CONCURRENT_UPLOAD_SECTIONS = 5;
+const activeUploadSections = new Set();
+const pendingSectionUploadTasks = [];
+const resumedUploadQueueUsers = new Set();
+function pumpSectionUploadQueues() {
+  while (activeUploadSections.size < MAX_CONCURRENT_UPLOAD_SECTIONS) {
+    const index = pendingSectionUploadTasks.findIndex(job => !activeUploadSections.has(job.sectionKey));
+    if (index < 0) return;
+    const job = pendingSectionUploadTasks.splice(index, 1)[0];
+    activeUploadSections.add(job.sectionKey);
+    (async () => {
+      try { job.resolve(await job.task()); }
+      catch (error) { job.reject(error); }
       finally {
-        activeLessonUploadJobs = Math.max(0, activeLessonUploadJobs - 1);
-        const next = lessonUploadWaiters.shift();
-        if (next) next();
+        activeUploadSections.delete(job.sectionKey);
+        pumpSectionUploadQueues();
       }
-    };
-    if (activeLessonUploadJobs < MAX_CONCURRENT_LESSON_UPLOADS) start();
-    else lessonUploadWaiters.push(start);
+    })();
+  }
+}
+function runLessonUploadInSection(sectionKey, task) {
+  return new Promise((resolve, reject) => {
+    pendingSectionUploadTasks.push({ sectionKey: String(sectionKey || 'default'), task, resolve, reject });
+    pumpSectionUploadQueues();
   });
 }
 function isRetryableLessonUploadError(error) {
@@ -2086,12 +2092,10 @@ export default function App() {
     }
   }
 
-  const resumedUploadQueueUsers = new Set();
-
   async function uploadLessonMedia(item, existingQueueId = '', isResume = false) {
-    // هر درس مستقل job لري. په یو وخت کې دوه jobونه روانېږي؛ نور jobونه
-    // په کتار کې پاتې کېږي او د بلې علمي برخې اپلوډ نه لغوه کوي.
-    const queueId = existingQueueId || `${String(item?.id || 'lesson')}_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
+    // هر درس د خپلې علمي برخې په مستقل کتار کې دی؛ پنځه برخې په موازي ډول کار کوي.
+    const sectionKey = String(item?.section || selectedSection || 'default').trim() || 'default';
+    const queueId = existingQueueId || `${sectionKey}_${String(item?.id || 'lesson')}_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
     let uploadItem = item;
     let localDir = '';
     if (!isResume) {
@@ -2116,7 +2120,7 @@ export default function App() {
       });
       await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-150)));
     } catch (e) {}
-    return runLessonUploadWithLimit(async () => {
+    return runLessonUploadInSection(sectionKey, async () => {
       try {
         const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
         const queue = raw ? JSON.parse(raw) : [];
@@ -2131,7 +2135,8 @@ export default function App() {
           try {
             const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
             const queue = raw ? JSON.parse(raw) : [];
-            await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));\n            if (localDir) await FileSystem.deleteAsync(localDir, { idempotent: true }).catch(() => {});
+            await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));
+            if (localDir) await FileSystem.deleteAsync(localDir, { idempotent: true }).catch(() => {});
           } catch (e) {}
           return result;
         } catch (error) {
