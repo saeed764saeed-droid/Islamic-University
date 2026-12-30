@@ -2070,7 +2070,7 @@ export default function App() {
     let fileIndex = 0;
     const localKeys = new Set(['uri', 'audio', 'coverUri', 'pdf', 'pdfCoverUri']);
     const copyValue = async (value, key) => {
-      if (typeof value !== 'string' || !localKeys.has(key) || !/^(file|content):\\/\\//i.test(value)) return value;
+      if (typeof value !== 'string' || !localKeys.has(key) || !/^(file|content):\/\//i.test(value)) return value;
       fileIndex += 1;
       const ext = value.split('?')[0].match(/\\.[a-z0-9]{1,8}$/i)?.[0] || '.bin';
       const destination = `${baseDir}${fileIndex}${ext}`;
