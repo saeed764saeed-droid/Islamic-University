@@ -1,9 +1,8 @@
- 
 {
   "expo": {
     "name": "ألجامعة الإسلامية",
-    "slug": "islami-knowledge",
-    "owner": "nasnas45s-team",
+    "slug": "jalwa",
+    "owner": "jalwaajwas-team",
     "version": "1.0.4",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -23,7 +22,7 @@
     },
     "extra": {
       "eas": {
-        "projectId": "53f07699-36ba-42c1-82d5-fc060f68a0ef"
+        "projectId": "66f1742a-21fc-4a74-89dc-924a3a28a0f1"
       }
     },
     "description": "ألجامعة الإسلامية",

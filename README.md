@@ -61,3 +61,11 @@
 - نوی/بدل شوی ریکارډ لومړی `pendingLessons` ته ځي؛ د منظورۍ وروسته `publishedLessons` ته خپرېږي. اصلي فایلونه په R2 کې وي او metadata په D1 کې.
 
 یادونه: د کتاب عمومي سرچینې او د پخواني باب/حدیث جلا فایلونه لا هم د محلي `sittaData` د مهاجرت جلا کار ته اړتیا لري. د معاصر عالم فولډر ته دوهمه حواله هم تر اوسه نه ده ټاکل شوې. د R2 binary upload لپاره انټرنېټ اړین دی؛ د D1 د لیکنو offline queue د فایلونو د binary upload بدیل نه دی.
+
+
+## د نوي Expo اکاونټ تړاو
+- Expo owner: `jalwaajwas-team`
+- Expo slug: `jalwa`
+- EAS project ID: `66f1742a-21fc-4a74-89dc-924a3a28a0f1`
+
+د GitHub Actions له لارې د EAS Build لپاره د Repository په Settings → Secrets and variables → Actions کې `EXPO_TOKEN` د همدې نوي Expo اکاونټ د Access Token په توګه ثبت کړئ. د Token ارزښت په GitHub Secret کې ولیکئ؛ په کوډ یا عام پیغام کې یې مه خپروئ.
