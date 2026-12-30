@@ -131,3 +131,14 @@ END;
 CREATE TRIGGER IF NOT EXISTS trg_documents_change_delete AFTER DELETE ON documents BEGIN
   INSERT INTO library_changes(path,collection_name,doc_id,operation,data) VALUES(OLD.path,OLD.collection_name,OLD.doc_id,'delete',OLD.data);
 END;
+
+
+-- Indexed ownership/permission lookup for scholar QA media; avoids scanning all questions.
+CREATE TABLE IF NOT EXISTS qa_media_links (
+  media_id TEXT NOT NULL,
+  question_id TEXT NOT NULL,
+  media_role TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(media_id, question_id, media_role)
+);
+CREATE INDEX IF NOT EXISTS idx_qa_media_links_media ON qa_media_links(media_id, question_id);
