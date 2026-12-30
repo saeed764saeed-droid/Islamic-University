@@ -1,9 +1,10 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Alert, ScrollView, Share, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import * as FileSystem from 'expo-file-system/legacy';
 import { unzip } from 'react-native-zip-archive';
-import { collection, getDocs, query, where, doc, setDoc, deleteDoc, onSnapshot, getFunctions, httpsCallable, auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from './cloudflareClient';
+import { collection, getDocs, query, where, doc, setDoc, deleteDoc, getFunctions, httpsCallable, auth, db, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from './cloudflareClient';
 
 const GOLD = '#E4C879';
 const BG = '#17231B';
@@ -48,26 +49,55 @@ export default function FormalLearning({ user, role, localPublishedLessons = [],
   const call = name => httpsCallable(functions, name);
 
   // د کورس د درسونو ټاکنه د اپ له محلي کتابتون څخه کېږي؛ د هر ځل پرانیستلو پر مهال ټول publishedLessons له D1 نه لوستل نه کېږي.
+  const courseCacheKey = 'mirath_formal_courses_cache_v1';
+  const courseRefreshKey = `mirath_formal_courses_refresh_v1:${String(user?.uid||'guest')}`;
+  const audioRouteCacheKey = 'mirath_premium_audio_route_cache_v1';
+  const enrollmentCacheKey = `mirath_course_enrollments_cache_v1:${String(user?.uid||'guest')}`;
   useEffect(() => {
+    let active = true;
     setPublishedLessons((Array.isArray(localPublishedLessons) ? localPublishedLessons : [])
       .filter(item => item && !item.isPrivate && !item.isPremium && !item.premiumOnly && !item.premiumCourseId && item.cloudReviewStatus === 'approved'));
-  }, [localPublishedLessons]);
-
-  useEffect(() => {
-    let unsub = () => {};
     (async () => {
       try {
-        const courseSnap = await getDocs(query(collection(db, 'formalCourses'), where('published', '==', true)));
-        setCourses(courseSnap.docs.map(d => ({ id: d.id, ...d.data() })));
-        try { const audioCfg = await call('getScholarQASettings')({}); setPremiumAudioOutputRoute(['default','earpiece','speaker','bluetooth'].includes(audioCfg.data?.premiumAudioOutputRoute) ? audioCfg.data.premiumAudioOutputRoute : (audioCfg.data?.audioOutputRoute || 'default')); } catch (_) {}
-      } catch (e) { setMessage(`د کورسونو لوستل ناکام شول: ${e.message || e}`); }
-      finally { setLoading(false); }
+        const raw = await AsyncStorage.getItem(courseCacheKey);
+        const cached = raw ? JSON.parse(raw) : [];
+        if (active && Array.isArray(cached)) setCourses(cached.filter(course => course && course.isPremium !== true && course.isPrivate !== true));
+        const savedRoute = await AsyncStorage.getItem(audioRouteCacheKey);
+        if (active && ['default','earpiece','speaker','bluetooth'].includes(savedRoute)) setPremiumAudioOutputRoute(savedRoute);
+      } catch (_) {}
+      if (active) setLoading(false);
     })();
-    if (user) unsub = onSnapshot(query(collection(db, 'courseEnrollments'), where('uid', '==', user.uid)), snap => {
-      const next = {}; snap.docs.forEach(d => { const v = d.data(); next[v.courseId] = { id: d.id, ...v }; }); setEnrollments(next);
-    }, e => setMessage(`د زده کړې پرمختګ ونه لوستل شو: ${e.message || e}`));
-    return () => unsub();
-  }, [user?.uid]);
+    return () => { active = false; };
+  }, [localPublishedLessons]);
+
+  // د زده‌کوونکي پرمختګ هم د سکرین پرانیستلو پر مهال یوازې له محلي Cache څخه لوستل کېږي.
+  // سروري Sync د لاسي تازه کولو یا د همدې سکرین د اړین بدلون پر مهال ترسره کېږي.
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const raw = await AsyncStorage.getItem(enrollmentCacheKey);
+        const cached = raw ? JSON.parse(raw) : {};
+        if (active && cached && typeof cached === 'object' && !Array.isArray(cached)) setEnrollments(cached);
+      } catch (_) {}
+    })();
+    return () => { active = false; };
+  }, [enrollmentCacheKey]);
+
+  async function persistEnrollment(courseId, patch) {
+    const updated = { ...enrollments, [courseId]: { ...(enrollments[courseId] || {}), uid: user?.uid, courseId, completedLessonIds: [], ...patch } };
+    setEnrollments(updated);
+    await AsyncStorage.setItem(enrollmentCacheKey, JSON.stringify(updated)).catch(() => {});
+  }
+
+  async function refreshEnrollments() {
+    if (!user?.uid) return;
+    const snap = await getDocs(query(collection(db, 'courseEnrollments'), where('uid', '==', user.uid)));
+    const next = {};
+    snap.docs.forEach(d => { const value = d.data(); next[value.courseId] = { id: d.id, ...value }; });
+    setEnrollments(next);
+    await AsyncStorage.setItem(enrollmentCacheKey, JSON.stringify(next)).catch(() => {});
+  }
 
   async function registerStudent() {
     if (!studentEmail.trim() || studentPassword.length < 8) { setMessage('معتبر ایمیل او لږ تر لږه ۸ توري پاسورډ ولیکئ.'); return; }
@@ -92,18 +122,48 @@ export default function FormalLearning({ user, role, localPublishedLessons = [],
 
   async function refreshCourses() {
     const snap = await getDocs(query(collection(db, 'formalCourses'), where('published', '==', true)));
-    setCourses(snap.docs.map(d => ({ id: d.id, ...d.data() })));
+    const next = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    setCourses(next);
+    // Private/premium course metadata must not survive in a shared device cache.
+    const publicOnly = next.filter(course => course && course.isPremium !== true && course.isPrivate !== true);
+    await AsyncStorage.setItem(courseCacheKey, JSON.stringify(publicOnly)).catch(() => {});
+    return next;
+  }
+  async function manualRefreshCourses() {
+    const last = Number(await AsyncStorage.getItem(courseRefreshKey).catch(() => 0)) || 0;
+    const remaining = 24 * 60 * 60 * 1000 - (Date.now() - last);
+    if (last && remaining > 0) {
+      setMessage(`د کورسونو تازه کول په ۲۴ ساعتونو کې یو ځل اجازه لري؛ شاوخوا ${Math.ceil(remaining / 3600000)} ساعته وروسته بیا هڅه وکړئ.`);
+      return;
+    }
+    setLoading(true);
+    try {
+      await refreshCourses();
+      await refreshEnrollments();
+      try {
+        const settings = await call('getScholarQASettings')({});
+        const route = settings.data?.premiumAudioOutputRoute || settings.data?.audioOutputRoute || 'default';
+        if (['default','earpiece','speaker','bluetooth'].includes(route)) {
+          setPremiumAudioOutputRoute(route);
+          await AsyncStorage.setItem(audioRouteCacheKey, route).catch(() => {});
+        }
+      } catch (_) {}
+      await AsyncStorage.setItem(courseRefreshKey, String(Date.now()));
+      setMessage('د کورسونو محلي معلومات تازه شول.');
+    } catch (e) {
+      setMessage(`د کورسونو تازه کول ناکام شول: ${e.message || e}`);
+    } finally { setLoading(false); }
   }
   async function enroll(course) {
     if (!user) { Alert.alert('رسمي زده کړه', 'د رسمي کورس لپاره لومړی د ایمیل او پاسورډ له لارې حساب جوړ او ننوتل وکړئ.', [{ text: 'تنظیمات', onPress: onSettings }, { text: 'بېرته' }]); return; }
     setBusy(true); setMessage('');
-    try { await call('enrollFormalCourse')({ courseId: course.id }); setMessage('په رسمي کورس کې ثبت شوئ.'); }
+    try { await call('enrollFormalCourse')({ courseId: course.id }); await persistEnrollment(course.id, { ...(enrollments[course.id] || {}), uid: user.uid, courseId: course.id, completedLessonIds: enrollments[course.id]?.completedLessonIds || [], updatedAt: new Date().toISOString() }); setMessage('په رسمي کورس کې ثبت شوئ.'); }
     catch (e) { setMessage(e.message || 'ثبت ناکام شو.'); }
     finally { setBusy(false); }
   }
   async function completeLesson(course, lessonId) {
     setBusy(true); setMessage('');
-    try { await call('completeFormalLesson')({ courseId: course.id, lessonId }); setMessage('د درس بشپړېدل ثبت شول.'); }
+    try { await call('completeFormalLesson')({ courseId: course.id, lessonId }); const prior = enrollments[course.id] || {}; const completedLessonIds = [...new Set([...(prior.completedLessonIds || []), lessonId])]; await persistEnrollment(course.id, { ...prior, uid: user?.uid, courseId: course.id, completedLessonIds, updatedAt: new Date().toISOString() }); setMessage('د درس بشپړېدل ثبت شول.'); }
     catch (e) { setMessage(e.message || 'د درس ثبت ناکام شو.'); }
     finally { setBusy(false); }
   }
@@ -114,7 +174,7 @@ export default function FormalLearning({ user, role, localPublishedLessons = [],
     setBusy(true); setMessage('');
     try {
       const result = await call('submitFormalExam')({ courseId: course.id, answers: questions.map((_, i) => answers[i]) });
-      if (result.data?.passed) setCertificate(result.data.certificate);
+      if (result.data?.passed) { setCertificate(result.data.certificate); await persistEnrollment(course.id, { ...(enrollments[course.id] || {}), uid: user?.uid, courseId: course.id, certificateId: result.data.certificate?.id, updatedAt: new Date().toISOString() }); }
       setMessage(`ستاسې نمرې: ${result.data.score}% — ${result.data.passed ? 'ازموینه مو بریالۍ کړه.' : 'دا ځل بریالي نه شوئ؛ بیا هڅه کولای شئ.'}`);
     } catch (e) { setMessage(e.message || 'ازموینه ثبت نه شوه.'); }
     finally { setBusy(false); }
@@ -122,7 +182,7 @@ export default function FormalLearning({ user, role, localPublishedLessons = [],
   async function saveAudioOutputRoute(value) {
     if (!canManageAudioRoute) { setMessage('د غږ مسیر د بدلولو اجازه نه لرئ.'); return; }
     setBusy(true); setMessage('');
-    try { const result = await call('setScholarQASettings')({ premiumAudioOutputRoute: value }); if (result.data?.queued) { setMessage('د غږ مسیر بدلون د ستر اډمین د منظورۍ لپاره واستول شو؛ تر منظورۍ مخکې پخوانی مسیر فعال پاتې کېږي.'); } else { setPremiumAudioOutputRoute(value); setMessage('د خصوصي او قیمتي کورسونو د غږ مسیر خوندي شو؛ د زده‌کوونکو په پلی‌بک کې به د همدې تنظیم له مخې تطبیق شي.'); } }
+    try { const result = await call('setScholarQASettings')({ premiumAudioOutputRoute: value }); if (result.data?.queued) { setMessage('د غږ مسیر بدلون د ستر اډمین د منظورۍ لپاره واستول شو؛ تر منظورۍ مخکې پخوانی مسیر فعال پاتې کېږي.'); } else { setPremiumAudioOutputRoute(value); await AsyncStorage.setItem(audioRouteCacheKey,value).catch(()=>{}); setMessage('د خصوصي او قیمتي کورسونو د غږ مسیر خوندي شو؛ د زده‌کوونکو په پلی‌بک کې به د همدې تنظیم له مخې تطبیق شي.'); } }
     catch (error) { setMessage(error.message || 'د غږ مسیر خوندي نه شو.'); }
     finally { setBusy(false); }
   }
@@ -304,7 +364,7 @@ export default function FormalLearning({ user, role, localPublishedLessons = [],
         <Action title="د کورسونو لېست ته ستنېدل" onPress={() => {setSelected(null); setAnswers({}); setCertificate(null);}}/>
         {certificate && <View style={s.certificate}><Text style={s.certTitle}>د زده کړې د بشپړېدو سند</Text><Text style={s.text}>دا تصدیق کېږي چې {certificate.studentName || user?.email} د «{certificate.courseTitle}» کورس ټول درسونه بشپړ کړي او وروستۍ ازموینه یې بریالۍ کړې ده.</Text><Text style={s.certId}>د سند شمېره: {certificate.certificateId}</Text><Action title="سند شریک کړئ" onPress={() => Share.share({message:`د زده کړې سند\nزده‌کوونکی: ${certificate.studentName || user?.email}\nکورس: ${certificate.courseTitle}\nنمرې: ${certificate.score}%\nد سند شمېره: ${certificate.certificateId}\nد تصدیق کوډ: ${certificate.verificationCode}`})}/></View>}
       </> : <>
-        <Text style={s.section}>خپر شوي رسمي کورسونه</Text>
+        <View style={{flexDirection:"row-reverse",alignItems:"center",justifyContent:"space-between"}}><Text style={s.section}>خپر شوي رسمي کورسونه</Text><Action small title="لاسي تازه کول · ورځ کې ۱ ځل" onPress={manualRefreshCourses} disabled={loading||busy}/></View>
         {courses.map(course => <TouchableOpacity key={course.id} style={s.card} onPress={() => {setSelected(course);setAnswers({});setCertificate(null);}}><Text style={s.title}>{course.title}</Text><Text style={s.text}>{course.description || 'د کورس تفصیل نشته.'}</Text><Text style={s.muted}>{(course.lessonIds || []).length} درسونه · د بریا حد {course.passPercent || 70}% {enrollments[course.id] ? '· ثبت شوی' : ''}</Text></TouchableOpacity>)}
         {courses.length === 0 && <Text style={s.muted}>اوس مهال رسمي کورس نه دی خپور شوی.</Text>}
         {isAdmin && <View style={s.card}><Text style={s.title}>د اډمین/مجاز عالم لپاره: نوی رسمي کورس</Text><TextInput style={s.input} placeholder="د کورس نوم" placeholderTextColor={MUTED} value={title} onChangeText={setTitle}/><TextInput style={[s.input,{minHeight:70}]} multiline placeholder="د کورس لنډ معلومات" placeholderTextColor={MUTED} value={description} onChangeText={setDescription}/><TextInput style={s.input} keyboardType="number-pad" placeholder="د بریا سلنه (لکه 70)" placeholderTextColor={MUTED} value={passPercent} onChangeText={setPassPercent}/>{isSuperAdmin && <TouchableOpacity style={s.lesson} onPress={() => setIsPremium(v => !v)}><Text style={s.text}>{isPremium ? '☑ خصوصي/قیمتي کورس (یوازې د ټاکل شوي Gmail لپاره)' : '□ عام کورس'}</Text></TouchableOpacity>}<Text style={s.text}>له تایید شویو درسونو څخه د علمي برخې او فولډر له مخې انتخاب کړئ:</Text>

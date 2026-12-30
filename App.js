@@ -25,7 +25,7 @@ import {
 } from 'react-native';
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync, getPublishedLibraryRevision, getPublishedLessonDelta, registerPushToken, unregisterPushToken } from './cloudflareClient';
+import { auth, db, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, confirmEmailVerification, resendEmailVerificationCode, signOut, collection, doc, getDoc, getDocs, onSnapshot, query, where, orderBy, documentId, startAfter, limit, setDoc, setDocOnline, deleteDoc, serverTimestamp, startPremiumPlayback, getMediaAuthHeaders, adminRequest, getScholarAudioOutputRoute, getOfflineSyncStatus, retryOfflineSync, getPublishedLibraryRevision, getPublishedLessonDelta, searchPublishedLessons, registerPushToken, unregisterPushToken } from './cloudflareClient';
 import FormalLearning from './FormalLearning';
 import { localizeAcademicName, translateAppText } from './i18n';
 import ScholarQA from './ScholarQA';
@@ -1348,6 +1348,10 @@ export default function App() {
   const [quranMode, setQuranMode] = useState(false);
 
   const [searchText, setSearchText] = useState('');
+  const [executedSearchText, setExecutedSearchText] = useState('');
+  const [committedSearchResults, setCommittedSearchResults] = useState([]);
+  const [remoteSearchResults, setRemoteSearchResults] = useState([]);
+  const [onlineSearchBusy, setOnlineSearchBusy] = useState(false);
   const [allLessonsSearch, setAllLessonsSearch] = useState('');
   const [internetAddresses, setInternetAddresses] = useState({});
   const [internetAddressesDraft, setInternetAddressesDraft] = useState({});
@@ -1950,12 +1954,21 @@ export default function App() {
           throw multipartError;
         }
       } else {
-        uploadResponse = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, {
-          method: 'PUT',
-          headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(size) },
-          body: blob
-        });
-        uploadResult = await uploadResponse.json().catch(() => ({}));
+        let lastUploadError = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            uploadResponse = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, {
+              method: 'PUT',
+              headers: { Authorization: `Bearer ${token}`, 'Content-Type': mimeType, 'X-File-Size': String(size) },
+              body: blob
+            });
+            uploadResult = await uploadResponse.json().catch(() => ({}));
+            if (uploadResponse.ok || uploadResponse.status < 500) break;
+            lastUploadError = new Error(uploadResult.error || `HTTP ${uploadResponse.status}`);
+          } catch (networkError) { lastUploadError = networkError; }
+          if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1200));
+        }
+        if (!uploadResponse && lastUploadError) throw lastUploadError;
       }
       if (!uploadResponse.ok || uploadResult.success !== true) {
         const detail = uploadResult.detail ? ` — ${uploadResult.detail}` : '';
@@ -1964,13 +1977,9 @@ export default function App() {
       try { blob.close?.(); } catch (error) {}
       return { ...file, storagePath, mediaId, reviewStatus: 'pending', storageProvider: 'cloudflare-r2' };
     } catch (error) {
-      if (metadataCreated && !resumableMultipart) {
-        try {
-          const token = await auth.currentUser.getIdToken();
-          await fetch(`${MEDIA_WORKER_URL}/media/${encodeURIComponent(mediaId)}`, { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } });
-        } catch (cleanupError) {}
-        try { await deleteDoc(mediaRef); } catch (cleanupError) {}
-      }
+      // د ناکام اپلوډ D1 metadata مه حذفوئ: mediaId ثابت دی، نو د هماغه فایل
+      // بیا هڅه کول د موجود upload record څخه دوام کوي، نه نوی تکراري ریکارډ.
+      // د multipart برخې هم د mirath_multipart_resume_v1 کلید له لارې ساتل کېږي.
       try { blob?.close?.(); } catch (closeError) {}
       console.error('R2 media upload error:', error);
       throw new Error(`د ${file.name || mediaType} فایل پورته نه شو. پړاو: ${uploadStage}. ${error.message || 'ناپېژندل شوې ستونزه'}`);
@@ -7865,8 +7874,8 @@ async function deleteGlobalItem(id) {
   // 30 - د لټون سیستم
   // ==================================================
 
-  function getSearchResults() {
-    const query = searchText.trim().toLocaleLowerCase();
+  function getSearchResults(searchValue = executedSearchText) {
+    const query = String(searchValue || '').trim().toLocaleLowerCase();
     if (!query) return [];
     const matches = [];
     const has = value => String(value || '').toLocaleLowerCase().includes(query);
@@ -7948,6 +7957,19 @@ async function deleteGlobalItem(id) {
     setSittaCollection(item._sittaBook.id === 'mishkat' ? 'mishkat' : 'kutubTisah');
     if (item._sittaBab) setSelectedSittaBab(item._sittaBab);
     setScreen(item._sittaLevel === 'book' || item._sittaLevel === 'kitab' ? (item._sittaLevel === 'book' ? 'sittaKitabs' : 'sittaBabs') : 'sittaBabDetails');
+  }
+
+  async function runOnlineLibrarySearch() {
+    const phrase = executedSearchText.trim();
+    if (phrase.length < 3) { Alert.alert('پلټنه', 'د انټرنېټي پلټنې لپاره بشپړه جمله یا لږ تر لږه درې توري ولیکئ.'); return; }
+    try {
+      setOnlineSearchBusy(true);
+      const result = await searchPublishedLessons(phrase, 30);
+      const rows = Array.isArray(result?.items) ? result.items : [];
+      setRemoteSearchResults(rows.map(row => ({ ...(row.item || {}), id: row.id || row.item?.id, title: row.item?.displayTitle || row.item?.title || 'درس', _resultType: 'lesson', _resultLabel: 'د انټرنېټ عام درس' })));
+      if (!rows.length) Alert.alert('پلټنه', 'په سرور کې هم د دې بشپړې جملې پایله ونه موندل شوه.');
+    } catch (error) { Alert.alert('د انټرنېټ پلټنه', error?.message || 'انټرنېټي پلټنه ناکامه شوه.'); }
+    finally { setOnlineSearchBusy(false); }
   }
 
   async function saveSearchInlineEdit(item) {
@@ -14473,8 +14495,12 @@ async function deleteGlobalItem(id) {
               onChangeText={setSearchText}
               placeholder={t("دلته ولیکئ...")}
             />
+            <View style={{ flexDirection: 'row-reverse', gap: 8, marginBottom: 10 }}>
+              <GoldButton title="پلټنه" onPress={() => { const value = searchText.trim(); setExecutedSearchText(value); setCommittedSearchResults(getSearchResults(value)); setRemoteSearchResults([]); }} />
+              <GoldButton title="پاکول" secondary onPress={() => { setSearchText(''); setExecutedSearchText(''); setCommittedSearchResults([]); setRemoteSearchResults([]); }} />
+            </View>
 
-            {getSearchResults().map((item, index) => {
+            {[...committedSearchResults, ...remoteSearchResults].map((item, index) => {
               const editKey = `${item._resultType}-${item.id || item.title}-${index}`;
               const canInlineEdit = item._resultType === 'note' || (hasPermission('editContent') && ['lesson', 'dhikr', 'book', 'sitta', 'sittaFile'].includes(item._resultType) && !(item._resultType === 'sitta' && item._sittaLevel === 'kitab'));
               const canDeleteResult = item._resultType === 'note' || (hasPermission('deleteContent') && item._resultType !== 'scholar' && !(item._resultType === 'sitta' && item._sittaLevel === 'kitab'));
@@ -14504,7 +14530,10 @@ async function deleteGlobalItem(id) {
               );
             })}
 
-            {searchText.trim() && getSearchResults().length === 0 && (
+            {executedSearchText.trim() && committedSearchResults.length === 0 && remoteSearchResults.length === 0 && (
+              <GoldButton title={onlineSearchBusy ? 'انټرنېټي پلټنه روانه ده...' : 'د بشپړې جملې انټرنېټي پلټنه'} secondary disabled={onlineSearchBusy} onPress={runOnlineLibrarySearch} />
+            )}
+            {executedSearchText.trim() && committedSearchResults.length === 0 && remoteSearchResults.length === 0 && (
               <Text style={styles.emptyText}>
                 {t("د لټون پایله ونه موندل شوه.")}</Text>
             )}

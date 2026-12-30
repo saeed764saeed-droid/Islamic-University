@@ -205,3 +205,6 @@ export async function getPublishedLibraryRevision(){ await loadSession(); return
 export async function getPublishedLessonDelta(after=0,limit=300){ await loadSession(); return api(`/v1/sync/published-delta?after=${encodeURIComponent(after)}&limit=${encodeURIComponent(limit)}`); }
 export async function registerPushToken(tokenValue,platform='unknown'){ await loadSession(); return api('/v1/push/register',{method:'POST',body:JSON.stringify({token:tokenValue,platform})}); }
 export async function unregisterPushToken(tokenValue){ await loadSession(); return api('/v1/push/unregister',{method:'POST',body:JSON.stringify({token:tokenValue})}); }
+
+// Explicit, user-triggered full-phrase search; never called while typing.
+export async function searchPublishedLessons(search, take=30){await loadSession();const q=String(search||'').trim();if(q.length<3)return {items:[]};return api(`/v1/search/published?q=${encodeURIComponent(q)}&limit=${Math.max(1,Math.min(30,Number(take)||30))}`);}

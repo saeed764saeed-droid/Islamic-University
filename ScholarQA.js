@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ActivityIndicator, Alert, AppState, Linking, Share, ScrollView, StyleSheet, Text as NativeText, TextInput, TouchableOpacity, View, NativeModules, Platform, PermissionsAndroid } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { Ionicons } from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
+import * as Crypto from 'expo-crypto';
 import { localizeAcademicName, translateAppText } from './i18n';
 import { createAudioPlayer, useAudioRecorder, RecordingPresets, AudioModule, setAudioModeAsync } from 'expo-audio';
 import { API_BASE_URL, getMediaAuthHeaders, getFunctions, httpsCallable, ensureScholarGuestSession, adminRequest } from './cloudflareClient';
@@ -82,63 +84,101 @@ export default function ScholarQA({ user, role, libraryItems = [], onPlayLesson,
     QA_SETTINGS_CACHE=cfg.data;QA_SETTINGS_CACHE_AT=Date.now();applySettings(cfg.data);
    }).catch(()=>{settingsLoadedRef.current=false;});
   }
+  if(!expertsLoadedRef.current){
+   expertsLoadedRef.current=true;
+   call('listScholarQAExperts')({}).then(async r=>{
+    if(!mountedRef.current||!r?.data)return;
+    const next=Array.isArray(r.data.items)?r.data.items:[];
+    setExperts(next);
+    const old=QA_SCREEN_CACHE.get(cacheKey)||{};
+    const updated={...old,experts:next};
+    QA_SCREEN_CACHE.set(cacheKey,updated);
+    await AsyncStorage.setItem(cacheKey,JSON.stringify(updated)).catch(()=>{});
+   }).catch(()=>{expertsLoadedRef.current=false;});
+  }
   if(isAdmin&&!adminDataLoadedRef.current){
    adminDataLoadedRef.current=true;
    Promise.all([call('listScholarQAProfiles')({}).catch(()=>null),call('listScholarQAGuests')({}).catch(()=>null)])
-    .then(([p,g])=>{
+    .then(async([p,g])=>{
      if(!mountedRef.current)return;
      const profilesNext=p?.data?.items||[],guestsNext=g?.data?.items||[];
      if(p?.data)setProfiles(profilesNext);if(g?.data)setGuestProfiles(guestsNext);
      const old=QA_SCREEN_CACHE.get(cacheKey)||{};
-     QA_SCREEN_CACHE.set(cacheKey,{...old,profiles:profilesNext,guestProfiles:guestsNext});
+     const updated={...old,profiles:profilesNext,guestProfiles:guestsNext};
+     QA_SCREEN_CACHE.set(cacheKey,updated);
+     await AsyncStorage.setItem(cacheKey,JSON.stringify(updated)).catch(()=>{});
     }).catch(()=>{adminDataLoadedRef.current=false;});
   }
  },[isAdmin]);
- const load=useCallback(async({search='',append=false,offset=0,cacheFirst=false}={})=>{
+ const cacheKeyForUser=`mirath_qa_screen_v2:${String(user?.uid||user?.id||'guest')}:${String(role||'guest')}`;
+ const dailyRefreshKey=`mirath_qa_manual_refresh_v1:${String(user?.uid||user?.id||'guest')}`;
+ const load=useCallback(async({manual=false,search='',append=false,offset=0}={})=>{
   const requestId=++loadSequenceRef.current;
-  const cacheKey=`${String(user?.uid||user?.id||'guest')}:${String(role||'guest')}`;
-  const cached=QA_SCREEN_CACHE.get(cacheKey);
-  if(cacheFirst&&!search&&!append&&cached&&Date.now()-cached.savedAt<QA_SCREEN_CACHE_TTL_MS){
-   setItems(cached.items);setPageOffset(cached.pageOffset);setHasMore(cached.hasMore);
-   setExperts(cached.experts||[]);setProfiles(cached.profiles||[]);setGuestProfiles(cached.guestProfiles||[]);
-   if(Array.isArray(cached.profiles)&&Array.isArray(cached.guestProfiles))adminDataLoadedRef.current=true;
-   if(Array.isArray(cached.experts))expertsLoadedRef.current=true;
-   loadAuxiliaryData(cacheKey);
-   setRemoteSearch('');setLoading(false);setLoadingMore(false);return;
-  }
-  if(append)setLoadingMore(true);else if(itemsRef.current.length===0)setLoading(true);
+  if(append)setLoadingMore(true);else setLoading(true);
   try{
    if(!guestSessionReadyRef.current){await ensureScholarGuestSession();guestSessionReadyRef.current=true;}
-   // لومړی یوازې د پوښتنو اصلي لېست اخلو؛ اضافي اډمین/تنظیماتي غوښتنې د لومړي سکرین مخه نه نیسي.
-   const r=await call('listScholarQA')({search:String(search||''),status:'all',limit:qaPageSize,offset});
+   const r=await call('listScholarQA')({search:String(search||'').trim(),status:'all',limit:qaPageSize,offset:Math.max(0,Number(offset)||0),manualRefresh:manual===true});
    if(!mountedRef.current||requestId!==loadSequenceRef.current)return;
    const next=Array.isArray(r?.data?.items)?r.data.items:[];
-   setItems(old=>append?[...old,...next.filter(x=>!old.some(y=>String(y.id)===String(x.id)))]:next);
-   setPageOffset(Number(r?.data?.nextOffset)||offset+next.length);setHasMore(r?.data?.hasMore===true);setRemoteSearch(String(search||''));
-   if(!append&&!search){
-    QA_SCREEN_CACHE.set(cacheKey,{savedAt:Date.now(),items:next,pageOffset:Number(r?.data?.nextOffset)||offset+next.length,hasMore:r?.data?.hasMore===true,
-     });
-   }
+   const merged=append?[...itemsRef.current,...next.filter(x=>!itemsRef.current.some(old=>old.id===x.id))]:next;
+   const savedAt=Date.now(),nextOffset=Number(r?.data?.nextOffset)||Number(offset)+next.length,more=r?.data?.hasMore===true;
+   setItems(merged);itemsRef.current=merged;setPageOffset(nextOffset);setHasMore(more);setRemoteSearch(String(search||'').trim());
+   const cached={savedAt,items:merged,pageOffset:nextOffset,hasMore:more};
+   QA_SCREEN_CACHE.set(cacheKeyForUser,cached);
+   await AsyncStorage.setItem(cacheKeyForUser,JSON.stringify(cached)).catch(()=>{});
+   if(manual===true)await AsyncStorage.setItem(dailyRefreshKey,String(savedAt)).catch(()=>{});
    setMessageLocalized('');
-   loadAuxiliaryData(cacheKey);
-  }catch(e){if(mountedRef.current&&requestId===loadSequenceRef.current)setMessageLocalized(e.message||'د پوښتنو راوړل ناکام شول.');}
+   if(!append)loadAuxiliaryData(cacheKeyForUser);
+  }catch(e){if(manual===true&&/۲۴ ساعت|24 ساعت/.test(String(e?.message||'')))await AsyncStorage.setItem(dailyRefreshKey,String(Date.now())).catch(()=>{});if(mountedRef.current&&requestId===loadSequenceRef.current)setMessageLocalized(e.message||'د پوښتنو راوړل ناکام شول.');}
   finally{if(mountedRef.current&&requestId===loadSequenceRef.current){setLoading(false);setLoadingMore(false);}}
- },[role,language,user?.uid,user?.id,loadAuxiliaryData]);
- const searchQuestions=async()=>{const query=qaSearch.trim();if(!query){setRemoteSearch('');await load();return;}const localMatches=items.filter(x=>[x.text,x.answer?.text,x.section,x.id].some(v=>String(v||'').toLocaleLowerCase().includes(query.toLocaleLowerCase())));if(localMatches.length){setRemoteSearch('');setMessageLocalized(`په همدې موبایل کې ${localMatches.length} پایلې وموندل شوې.`);return;}await load({search:query});};
- const loadMore=()=>load({search:remoteSearch,append:true,offset:pageOffset});
- useEffect(()=>{load({cacheFirst:true});},[load]);
- const openQuestionForm=()=>{
-  setShowQuestionForm(v=>!v);
-  if(!expertsLoadedRef.current){
-   expertsLoadedRef.current=true;
-   call('listScholarQAExperts')({}).then(r=>{if(mountedRef.current&&r?.data){const next=Array.isArray(r.data.items)?r.data.items:[];setExperts(next);const cacheKey=`${String(user?.uid||user?.id||'guest')}:${String(role||'guest')}`;const old=QA_SCREEN_CACHE.get(cacheKey)||{};QA_SCREEN_CACHE.set(cacheKey,{...old,experts:next});}})
-    .catch(()=>{expertsLoadedRef.current=false;});
+ },[role,language,user?.uid,user?.id,loadAuxiliaryData,cacheKeyForUser,dailyRefreshKey]);
+ const manualRefresh=useCallback(async()=>{
+  const last=Number(await AsyncStorage.getItem(dailyRefreshKey).catch(()=>0))||0;
+  const remaining=24*60*60*1000-(Date.now()-last);
+  if(last&&remaining>0){
+   const hours=Math.ceil(remaining/(60*60*1000));
+   setMessageLocalized(`د پوښتنو او ځوابونو لاسي تازه کول په ۲۴ ساعتونو کې یو ځل اجازه لري؛ شاوخوا ${hours} ساعته وروسته بیا هڅه وکړئ.`);
+   return;
   }
+  await load({manual:true});
+ },[dailyRefreshKey,load]);
+ const searchQuestions=async()=>{
+  const query=qaSearch.trim();
+  const normalized=query.toLocaleLowerCase();
+  const localMatches=normalized?itemsRef.current.filter(x=>[x.text,x.answer?.text,x.section,x.id].some(v=>String(v||'').toLocaleLowerCase().includes(normalized))):itemsRef.current;
+  setRemoteSearch('');
+  if(!query){setMessageLocalized('محلي پوښتنې ښکاره شوې.');return;}
+  if(localMatches.length){setMessageLocalized(`په محلي معلوماتو کې ${localMatches.length} پایلې وموندل شوې.`);return;}
+  if(query.length<3){setMessageLocalized('د سرور پلټنې لپاره لږ تر لږه درې توري ولیکئ.');return;}
+  await load({search:query});
  };
+ const loadMore=()=>{if(!hasMore||loadingMore)return;load({search:remoteSearch,append:true,offset:pageOffset});};
+ useEffect(()=>{
+  let active=true;
+  setLoading(true);
+  AsyncStorage.getItem(cacheKeyForUser).then(raw=>{
+   if(!active)return;
+   let cached=null;try{cached=raw?JSON.parse(raw):null;}catch(_){}
+   if(cached&&Array.isArray(cached.items)){
+    setItems(cached.items);itemsRef.current=cached.items;setPageOffset(Number(cached.pageOffset)||cached.items.length);setHasMore(cached.hasMore===true);
+    QA_SCREEN_CACHE.set(cacheKeyForUser,cached);
+    setExperts(Array.isArray(cached.experts)?cached.experts:[]);setProfiles(Array.isArray(cached.profiles)?cached.profiles:[]);setGuestProfiles(Array.isArray(cached.guestProfiles)?cached.guestProfiles:[]);
+    if(Array.isArray(cached.experts))expertsLoadedRef.current=true;
+    if(Array.isArray(cached.profiles)&&Array.isArray(cached.guestProfiles))adminDataLoadedRef.current=true;
+   }else{
+    const memory=QA_SCREEN_CACHE.get(cacheKeyForUser);
+    if(memory&&Array.isArray(memory.items)){setItems(memory.items);itemsRef.current=memory.items;setPageOffset(Number(memory.pageOffset)||memory.items.length);setHasMore(false);}
+    setMessageLocalized('محلي معلومات ښکاره دي؛ د نوي معلوماتو لپاره د لاسي تازه کولو تڼۍ وکاروئ.');
+   }
+   setLoading(false);
+  }).catch(()=>{if(active)setLoading(false);});
+  return()=>{active=false;};
+ },[cacheKeyForUser]);
+ const openQuestionForm=()=>{setShowQuestionForm(v=>!v);};
  const pickVoice=async()=>{try{if(!allowedFileTypes.includes('audio'))throw new Error('د غږیزو فایلونو لېږل د اډمین له خوا بند دي.');const r=await DocumentPicker.getDocumentAsync({type:'audio/*',copyToCacheDirectory:true,multiple:false});if(!r.canceled&&r.assets?.[0]){const f=r.assets[0];if(Number(f.size||0)>maxUploadKB*1024)throw new Error(`غږیز فایل باید تر ${maxUploadKB} KB کم وي.`);setVoiceFile(f);setMessageLocalized('غږیزه پوښتنه انتخاب شوه.');}}catch(e){setMessageLocalized(e.message||'غږیز فایل انتخاب نه شو.');}};
  const toggleRecording=async()=>{try{if(!allowedFileTypes.includes('audio'))throw new Error('د غږ ثبتول د اډمین له خوا بند دي.');if(!recording){const permission=await AudioModule.requestRecordingPermissionsAsync();if(!permission.granted)throw new Error('د غږ ثبتولو لپاره مایکروفون ته اجازه ورکړئ.');await setAudioModeAsync({allowsRecording:true,playsInSilentMode:true});await recorder.prepareToRecordAsync();recorder.record();setRecordingSeconds(0);setRecording(true);setMessageLocalized('غږ ثبتېږي؛ د پای ته رسولو لپاره بیا تڼۍ کېکاږئ.');}else{await recorder.stop();await setAudioModeAsync({allowsRecording:false,playsInSilentMode:true});setRecording(false);if(recorder.uri){setVoiceFile({uri:recorder.uri,name:`question-${Date.now()}.m4a`,mimeType:'audio/mp4'});setMessageLocalized('غږ ثبت شو او د لېږلو لپاره چمتو دی.');}}}catch(e){setRecording(false);setMessageLocalized(e.message||'غږ ثبت نه شو.');}};
  const pickAttachments=async()=>{try{if(role==='guest'&&!allowGuestAttachments)throw new Error('د مېلمه حساب لپاره د عکس او سند پورته کول د ستر اډمین له خوا بند دي.');const types=[];if(allowedFileTypes.includes('image'))types.push('image/*');if(allowedFileTypes.includes('document'))types.push('application/pdf','text/*');if(!types.length)throw new Error('د فایلونو لېږل د اډمین له خوا بند دي.');const r=await DocumentPicker.getDocumentAsync({type:types,copyToCacheDirectory:true,multiple:true});if(!r.canceled){const chosen=r.assets||[];if(attachments.length+chosen.length>10)throw new Error('په یوه پوښتنه کې تر ۱۰ فایلونو زیات مه لېږئ.');for(const f of chosen){if(Number(f.size||0)>maxUploadKB*1024)throw new Error(`${f.name||'فایل'} له ${maxUploadKB} KB څخه لوی دی.`);}setAttachments(old=>[...old,...chosen]);setMessageLocalized('ضمیمې انتخاب شوې.');}}catch(e){setMessageLocalized(e.message||'فایل انتخاب نه شو.');}};
- const uploadQAFile=async(file,kind='audio')=>{const mediaId=`qa_${Date.now()}_${Math.random().toString(36).slice(2,9)}`;const blob=await (await fetch(file.uri)).blob();const headers=await getMediaAuthHeaders();const response=await fetch(`${API_BASE_URL}/v1/qa-media/${encodeURIComponent(mediaId)}`,{method:'PUT',headers:{...headers,'Content-Type':file.mimeType||'application/octet-stream','X-File-Size':String(blob.size||file.size||0)},body:blob});const result=await response.json().catch(()=>({}));if(!response.ok||!result.success)throw new Error(result.error||'فایل پورته نه شو.');return {mediaId,name:file.name||kind,mimeType:file.mimeType||'application/octet-stream',size:result.size};};
+ const uploadQAFile=async(file,kind='audio')=>{const identity=`${file.uri||''}|${file.name||kind}|${Number(file.size||0)}|${file.mimeType||''}`;const digest=await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256,identity);const mediaId=file._qaMediaId||`qa_${digest.slice(0,32)}`;file._qaMediaId=mediaId;const blob=await (await fetch(file.uri)).blob();const headers=await getMediaAuthHeaders();let response=null,result={};let lastError=null;for(let attempt=1;attempt<=3;attempt++){try{response=await fetch(`${API_BASE_URL}/v1/qa-media/${encodeURIComponent(mediaId)}`,{method:'PUT',headers:{...headers,'Content-Type':file.mimeType||'application/octet-stream','X-File-Size':String(blob.size||file.size||0)},body:blob});result=await response.json().catch(()=>({}));if(response.ok||response.status<500)break;lastError=new Error(result.error||`HTTP ${response.status}`);}catch(error){lastError=error;}if(attempt<3)await new Promise(resolve=>setTimeout(resolve,attempt*1200));}if(!response||!response.ok||!result.success)throw new Error(result.error||lastError?.message||'فایل پورته نه شو. د بیا هڅې لپاره همدا فایل انتخاب شوی وساتئ.');return {mediaId,name:file.name||kind,mimeType:file.mimeType||'application/octet-stream',size:result.size};};
  const toggleAnswerRecording=async()=>{try{if(!allowedFileTypes.includes('audio'))throw new Error('د غږیزو فایلونو لېږل د اډمین له خوا بند دي.');if(!answerRecording){const permission=await AudioModule.requestRecordingPermissionsAsync();if(!permission.granted)throw new Error('د مایکروفون اجازه اړینه ده.');await setAudioModeAsync({allowsRecording:true,playsInSilentMode:true});await answerRecorder.prepareToRecordAsync();answerRecorder.record();setAnswerRecordingSeconds(0);setAnswerRecording(true);setMessageLocalized('د ځواب غږ ثبتېږي؛ د بندولو لپاره بیا تڼۍ کېکاږئ.');}else{await answerRecorder.stop();await setAudioModeAsync({allowsRecording:false,playsInSilentMode:true});setAnswerRecording(false);if(answerRecorder.uri){setAnswerVoiceFile({uri:answerRecorder.uri,name:`answer-${Date.now()}.m4a`,mimeType:'audio/mp4'});setMessageLocalized('د ځواب غږ ثبت شو او د لېږلو لپاره چمتو دی.');}}}catch(e){setAnswerRecording(false);setMessageLocalized(e.message||'د ځواب غږ ثبت نه شو.');}};
  const pickAnswerVoice=async()=>{try{if(!allowedFileTypes.includes('audio'))throw new Error('د غږیزو فایلونو لېږل بند دي.');const r=await DocumentPicker.getDocumentAsync({type:'audio/*',copyToCacheDirectory:true,multiple:false});if(!r.canceled&&r.assets?.[0]){const f=r.assets[0];if(Number(f.size||0)>maxUploadKB*1024)throw new Error(`غږ باید تر ${maxUploadKB} KB کم وي.`);setAnswerVoiceFile(f);}}catch(e){setMessageLocalized(e.message||'غږیز فایل انتخاب نه شو.');}};
  const pickAnswerAttachments=async()=>{try{const types=[];if(allowedFileTypes.includes('image'))types.push('image/*');if(allowedFileTypes.includes('document'))types.push('application/pdf','text/*');if(!types.length)throw new Error('د فایلونو لېږل بند دي.');const r=await DocumentPicker.getDocumentAsync({type:types,copyToCacheDirectory:true,multiple:true});if(!r.canceled){const chosen=r.assets||[];if(answerAttachments.length+chosen.length>10)throw new Error('په ځواب کې تر ۱۰ ضمیمو زیاتې مه ورزیاتوئ.');for(const f of chosen)if(Number(f.size||0)>maxUploadKB*1024)throw new Error(`${f.name||'فایل'} له ${maxUploadKB} KB څخه لوی دی.`);setAnswerAttachments(old=>[...old,...chosen]);}}catch(e){setMessageLocalized(e.message||'ضمیمې انتخاب نه شوې.');}};
@@ -223,13 +263,13 @@ export default function ScholarQA({ user, role, libraryItems = [], onPlayLesson,
   {isSuper&&<View style={s.card}><QAText style={s.title}>د عالم حساب، پېژند او صلاحیتونه</QAText><QAInput language={language} value={scholarName} onChangeText={setScholarName} placeholder="د عالم نوم" placeholderTextColor={C.muted} style={s.input}/><QAInput language={language} value={scholarEmail} onChangeText={setScholarEmail} autoCapitalize="none" keyboardType="email-address" placeholder="د عالم د ننوتلو پېژند (لکه alim01)" placeholderTextColor={C.muted} style={s.input}/><QAInput language={language} value={scholarPassword} onChangeText={setScholarPassword} secureTextEntry placeholder="د عالم لومړنی پاسورډ (لږ تر لږه ۱۰ توري)" placeholderTextColor={C.muted} style={s.input}/><QAText style={s.muted}>د عالم علمي برخې (څو انتخابولای شئ)</QAText><ScrollView horizontal>{SECTIONS.map(x=><TouchableOpacity key={x} onPress={()=>setScholarSections(old=>old.includes(x)?old.filter(v=>v!==x):[...old,x].slice(0,12))} style={[s.chip,scholarSections.includes(x)&&s.chipOn]}><QAText style={s.text}>{scholarSections.includes(x)?'✓ ':''}{localizeAcademicName(x, language)}</QAText></TouchableOpacity>)}</ScrollView><QAText style={s.muted}>تخصصونه (هر یو په جلا کرښه ولیکئ)</QAText><QAInput language={language} value={scholarSpecialties.join('، ')} onChangeText={v=>setScholarSpecialties(v.split(/[،,]+/).map(x=>x.trim()).filter(Boolean).slice(0,20))} placeholder="تفسیر، اصول تفسیر، حدیث..." placeholderTextColor={C.muted} style={s.input}/><View style={s.row}><TouchableOpacity onPress={()=>setScholarCanAnswer(v=>!v)} style={s.chip}><QAText style={s.text}>{scholarCanAnswer?'☑ د ځواب اجازه':'□ د ځواب اجازه'}</QAText></TouchableOpacity><TouchableOpacity onPress={()=>setScholarCanPublish(v=>!v)} style={s.chip}><QAText style={s.text}>{scholarCanPublish?'☑ د عام نشر پرېکړه':'□ د عام نشر پرېکړه'}</QAText></TouchableOpacity></View><TouchableOpacity disabled={busy} onPress={assignScholar} style={s.button}><QAText style={s.buttonText}>د عالم حساب او ځانګړی ID جوړ کړه</QAText></TouchableOpacity></View>}
   {isSuper&&<View style={s.card}><QAText style={s.title}>د پوښتنو او ځوابونو د علماوو مدیریت</QAText><QAText style={s.muted}>د عالم د حذف پر ځای یې حساب غیرفعال کړئ؛ پخوانۍ پوښتنې، ځوابونه او تاریخچه نه حذف کېږي. وروسته یې بېرته فعالولای شئ.</QAText>{profiles.length===0?<QAText style={s.muted}>تر اوسه عالم نه دی ثبت شوی.</QAText>:profiles.map(p=><View key={p.uid} style={s.row}><View style={{flex:1}}><QAText style={s.text}>{p.displayName||p.username||p.email||p.uid}</QAText><QAText style={s.muted}>{p.section} · {p.active?'فعال':'غیرفعال'}</QAText></View><TouchableOpacity disabled={busy} onPress={()=>setScholarStatus(p,!p.active)} style={s.smallButton}><QAText style={s.buttonText}>{p.active?'غیرفعال کړه':'بېرته فعال کړه'}</QAText></TouchableOpacity></View>)}</View>}
   {isSuper&&profiles.length>0&&<View style={s.card}><QAText style={s.title}>د عالم همکار ټاکل</QAText><QAText style={s.muted}>همکار د ټاکل شوي عالم د انتظار پوښتنو د ځواب لیکلو مرسته کولای شي؛ د عام نشر وروستۍ پرېکړه له عالم سره پاتې کېږي.</QAText><ScrollView horizontal>{profiles.filter(p=>p.active).map(p=><TouchableOpacity key={p.uid} onPress={()=>setHelperScholarUid(p.uid)} style={[s.chip,helperScholarUid===p.uid&&s.chipOn]}><QAText style={s.text}>{p.displayName}</QAText></TouchableOpacity>)}</ScrollView><QAInput language={language} value={helperEmail} onChangeText={setHelperEmail} autoCapitalize="none" keyboardType="email-address" placeholder="د همکار تایید شوی Gmail" placeholderTextColor={C.muted} style={s.input}/><TouchableOpacity onPress={assignHelper} style={s.button}><QAText style={s.buttonText}>همکار وټاکئ</QAText></TouchableOpacity></View>}
-  {isAdmin&&<View style={s.card}><View style={s.row}><QAText style={s.title}>د مېلمه حسابونو څارنه</QAText><TouchableOpacity onPress={load}><QAText style={s.gold}>تازه کول</QAText></TouchableOpacity></View><QAText style={s.muted}>که د مېلمه پوښتنه ناسمه وي، هغه ودرولای شئ. تر څو اډمین یې بېرته فعال نه کړي، سرور به د هغه نوې پوښتنې نه مني.</QAText>{guestProfiles.length===0?<QAText style={s.muted}>تر اوسه د مېلمه پوښتنې نشته.</QAText>:guestProfiles.map(g=><View key={g.uid} style={s.item}><QAText style={s.label}>مېلمه · {g.questionCount} پوښتنې · {g.held?'درول شوی':'فعال'}</QAText>{!!g.lastQuestionText&&<QAText style={s.text}>{g.lastQuestionText}</QAText>}{!!g.reason&&<QAText style={s.muted}>دلیل: {g.reason}</QAText>}<TouchableOpacity disabled={busy} onPress={()=>moderateGuest(g,!g.held)} style={s.smallButton}><QAText style={s.buttonText}>{g.held?'مېلمه بېرته فعال کړه':'مېلمه تر بیاکتنې ودروله'}</QAText></TouchableOpacity></View>)}</View>}
+  {isAdmin&&<View style={s.card}><View style={s.row}><QAText style={s.title}>د مېلمه حسابونو څارنه</QAText><TouchableOpacity onPress={manualRefresh}><QAText style={s.gold}>تازه کول</QAText></TouchableOpacity></View><QAText style={s.muted}>که د مېلمه پوښتنه ناسمه وي، هغه ودرولای شئ. تر څو اډمین یې بېرته فعال نه کړي، سرور به د هغه نوې پوښتنې نه مني.</QAText>{guestProfiles.length===0?<QAText style={s.muted}>تر اوسه د مېلمه پوښتنې نشته.</QAText>:guestProfiles.map(g=><View key={g.uid} style={s.item}><QAText style={s.label}>مېلمه · {g.questionCount} پوښتنې · {g.held?'درول شوی':'فعال'}</QAText>{!!g.lastQuestionText&&<QAText style={s.text}>{g.lastQuestionText}</QAText>}{!!g.reason&&<QAText style={s.muted}>دلیل: {g.reason}</QAText>}<TouchableOpacity disabled={busy} onPress={()=>moderateGuest(g,!g.held)} style={s.smallButton}><QAText style={s.buttonText}>{g.held?'مېلمه بېرته فعال کړه':'مېلمه تر بیاکتنې ودروله'}</QAText></TouchableOpacity></View>)}</View>}
   <View style={s.listPanel}>
    <View style={s.topBar}>
     <View style={s.topTitle}><Ionicons name="chatbubbles" size={22} color={C.gold}/><QAText style={s.heading}>پوښتنې او ځوابونه</QAText></View>
     <TouchableOpacity onPress={openQuestionForm} style={s.addButton}><Ionicons name="add" size={19} color="#17231B"/><QAText style={s.addButtonText}>نوې پوښتنه</QAText></TouchableOpacity>
    </View>
-   <View style={s.searchWrap}><Ionicons name="search" size={19} color={C.muted}/><QAInput language={language} value={qaSearch} onChangeText={v=>{setQaSearch(v);setRemoteSearch('');}} onSubmitEditing={searchQuestions} returnKeyType="search" placeholder="لومړی په موبایل کې ولټوئ..." placeholderTextColor={C.muted} style={s.searchInput}/><TouchableOpacity onPress={searchQuestions}><QAText style={s.gold}>پلټنه</QAText></TouchableOpacity><TouchableOpacity onPress={()=>{setQaSearch('');setRemoteSearch('');load();}}><Ionicons name="refresh" size={19} color={C.gold}/></TouchableOpacity></View>
+   <View style={s.searchWrap}><Ionicons name="search" size={19} color={C.muted}/><QAInput language={language} value={qaSearch} onChangeText={v=>{setQaSearch(v);setRemoteSearch('');}} onSubmitEditing={searchQuestions} returnKeyType="search" placeholder="لومړی په موبایل کې ولټوئ..." placeholderTextColor={C.muted} style={s.searchInput}/><TouchableOpacity onPress={searchQuestions}><QAText style={s.gold}>پلټنه</QAText></TouchableOpacity><TouchableOpacity onPress={()=>{setQaSearch('');setRemoteSearch('');manualRefresh();}} style={{flexDirection:'row-reverse',alignItems:'center',gap:4,paddingHorizontal:5}}><Ionicons name="refresh" size={19} color={C.gold}/><QAText style={s.gold}>لاسي تازه کول</QAText></TouchableOpacity></View>
    <View style={s.categoryRow}>
     {[['all','grid','ټولې',qaCounts.all],...(isAdmin?[['pending_review','hourglass','تایید',qaCounts.pending_review]]:[]),['waiting','star','نوې',qaCounts.waiting],['answered','checkmark-circle','ځواب شوې',qaCounts.answered],['unanswered','time','بې ځوابه',qaCounts.unanswered]].map(([v,ic,label,count])=><TouchableOpacity key={v} onPress={()=>setQaStatus(v)} style={[s.category,qaStatus===v&&s.categoryActive]}><Ionicons name={ic} size={17} color={qaStatus===v?'#17231B':C.gold}/><QAText style={[s.categoryText,qaStatus===v&&s.categoryTextActive]}>{label}</QAText><QAText style={[s.categoryCount,qaStatus===v&&s.categoryTextActive]}>{count}</QAText></TouchableOpacity>)}
    </View>
