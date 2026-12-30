@@ -61,3 +61,12 @@
 - نوی/بدل شوی ریکارډ لومړی `pendingLessons` ته ځي؛ د منظورۍ وروسته `publishedLessons` ته خپرېږي. اصلي فایلونه په R2 کې وي او metadata په D1 کې.
 
 یادونه: د کتاب عمومي سرچینې او د پخواني باب/حدیث جلا فایلونه لا هم د محلي `sittaData` د مهاجرت جلا کار ته اړتیا لري. د معاصر عالم فولډر ته دوهمه حواله هم تر اوسه نه ده ټاکل شوې. د R2 binary upload لپاره انټرنېټ اړین دی؛ د D1 د لیکنو offline queue د فایلونو د binary upload بدیل نه دی.
+
+
+## GitHub APK build (without EAS)
+
+The GitHub Actions workflow builds a **release APK** using Gradle
+(`:app:assembleRelease`). This ensures the React Native JavaScript bundle is
+embedded in the APK, so the installed app does not depend on a Metro server.
+The workflow checks that `assets/index.android.bundle` is present and that
+the packaged native libraries match the selected ABI before uploading the APK.
