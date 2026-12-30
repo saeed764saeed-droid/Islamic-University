@@ -55,8 +55,35 @@ import {
 // Cloudflare R2 Worker: د رسنیو فایلونه له دې لارې اپلوډ او پاکېږي.
 const MEDIA_WORKER_URL = 'https://islamic-university-storage.saeed764saeed.workers.dev';
 
-// د ټولو برخو د درسونو اپلوډونه په یوه مرکزي نوبتي لړۍ کې ساتل کېږي.
-let lessonUploadQueueChain = Promise.resolve();
+// د ټولو برخو اپلوډونه په دوامدار کتار کې ساتل کېږي؛ په یو وخت کې تر دوو درسونو
+// اپلوډېږي، څو د یوې برخې کار د بلې برخې د اپلوډ مخه ونه نیسي.
+const MAX_CONCURRENT_LESSON_UPLOADS = 2;
+let activeLessonUploadJobs = 0;
+const lessonUploadWaiters = [];
+let activeLessonUploads = 0;
+function runLessonUploadWithLimit(task) {
+  return new Promise((resolve, reject) => {
+    const start = async () => {
+      activeLessonUploadJobs += 1;
+      try { resolve(await task()); } catch (error) { reject(error); }
+      finally {
+        activeLessonUploadJobs = Math.max(0, activeLessonUploadJobs - 1);
+        const next = lessonUploadWaiters.shift();
+        if (next) next();
+      }
+    };
+    if (activeLessonUploadJobs < MAX_CONCURRENT_LESSON_UPLOADS) start();
+    else lessonUploadWaiters.push(start);
+  });
+}
+function isRetryableLessonUploadError(error) {
+  const message = String(error?.message || error || '').toLowerCase();
+  return /network|fetch|timeout|timed out|connection|offline|socket|http 408|http 425|http 429|http 5\d\d|504|502|503|انټرنېټ|شبک|اړیکه|وخت/.test(message);
+}
+async function waitForUploadRetry(attempt) {
+  const delay = Math.min(30000, 1500 * Math.pow(2, Math.max(0, attempt - 1)));
+  await new Promise(resolve => setTimeout(resolve, delay));
+}
 
 // د عمومي فونټ انتخاب په ټول اپلیکیشن کې پر متنونو او د لیکلو په ساحو تطبیقېږي.
 const AppFontContext = React.createContext('System');
@@ -1542,6 +1569,31 @@ export default function App() {
   const isGlobalAdmin = ['superadmin', 'admin'].includes(cloudflareRole);
   const isReviewer = hasPermission('review');
 
+  // د اپ له بیا پرانیستلو وروسته د همدې حساب پاتې/ناکام اپلوډونه بېرته کتار ته داخلوي.
+  useEffect(() => {
+    const uid = cloudflareUser?.uid;
+    if (!uid || !['superadmin', 'admin', 'sectionAdmin', 'uploader'].includes(cloudflareRole)) return;
+    if (resumedUploadQueueUsers.has(uid)) return;
+    resumedUploadQueueUsers.add(uid);
+    let cancelled = false;
+    (async () => {
+      try {
+        const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
+        const queue = raw ? JSON.parse(raw) : [];
+        const pending = queue.filter(job => job?.uid === uid && job?.item && ['queued', 'uploading', 'retry_wait', 'failed'].includes(job.status));
+        for (const job of pending) {
+          if (cancelled) break;
+          uploadLessonMedia(job.item, job.id, true).catch(error => {
+            console.warn('Queued lesson upload resume failed:', job.id, error?.message || error);
+          });
+        }
+      } catch (error) {
+        console.warn('Could not restore pending lesson uploads:', error?.message || error);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [cloudflareUser?.uid, cloudflareRole]);
+
   useEffect(() => {
     if (screen === 'sharedLibrary' && !hasPermission('manageLibrary')) {
       setScreen('home');
@@ -1929,13 +1981,24 @@ export default function App() {
             if (savedPart?.etag) { parts.push({ partNumber, etag: savedPart.etag }); continue; }
             const offset = (partNumber - 1) * chunkSize;
             const chunk = blob.slice(offset, Math.min(offset + chunkSize, size));
-            const partResponse = await fetch(`${multipartBase}/part/${encodeURIComponent(initResult.uploadId)}/${partNumber}`, {
-              method: 'PUT',
-              headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
-              body: chunk
-            });
-            const partResult = await partResponse.json().catch(() => ({}));
-            if (!partResponse.ok || !partResult.etag) throw new Error(partResult.error || `د فایل ${partNumber} برخه پورته نه شوه.`);
+            let partResponse = null;
+            let partResult = {};
+            let partError = null;
+            for (let partAttempt = 1; partAttempt <= 5; partAttempt++) {
+              try {
+                partResponse = await fetch(`${multipartBase}/part/${encodeURIComponent(initResult.uploadId)}/${partNumber}`, {
+                  method: 'PUT',
+                  headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+                  body: chunk
+                });
+                partResult = await partResponse.json().catch(() => ({}));
+                if (partResponse.ok && partResult.etag) { partError = null; break; }
+                partError = new Error(partResult.error || `د فایل ${partNumber} برخه پورته نه شوه (HTTP ${partResponse.status}).`);
+                if (partResponse.status < 500 && partResponse.status !== 408 && partResponse.status !== 429) break;
+              } catch (error) { partError = error; }
+              if (partAttempt < 5) await waitForUploadRetry(partAttempt);
+            }
+            if (partError || !partResponse?.ok || !partResult.etag) throw partError || new Error(`د فایل ${partNumber} برخه پورته نه شوه.`);
             const completedPart = { partNumber, etag: partResult.etag };
             parts.push(completedPart);
             partsByNumber.set(partNumber, completedPart);
@@ -1955,7 +2018,7 @@ export default function App() {
         }
       } else {
         let lastUploadError = null;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= 5; attempt++) {
           try {
             uploadResponse = await fetch(`${MEDIA_WORKER_URL}/upload/${encodeURIComponent(mediaId)}`, {
               method: 'PUT',
@@ -1966,7 +2029,7 @@ export default function App() {
             if (uploadResponse.ok || uploadResponse.status < 500) break;
             lastUploadError = new Error(uploadResult.error || `HTTP ${uploadResponse.status}`);
           } catch (networkError) { lastUploadError = networkError; }
-          if (attempt < 3) await new Promise(resolve => setTimeout(resolve, attempt * 1200));
+          if (attempt < 5) await waitForUploadRetry(attempt);
         }
         if (!uploadResponse && lastUploadError) throw lastUploadError;
       }
@@ -1995,42 +2058,100 @@ export default function App() {
     return sectionKeys.includes(section) || folderKeys.includes(`${section}::${folder}`);
   }
 
-  async function uploadLessonMedia(item) {
-    // د هر درس ټول اړوند فایلونه یو واحد job دی؛ jobونه په ترتیب اجرا کېږي.
-    // دا د اپ دننه ټکر ختموي، خو د Android د پروسې له وژل کېدو وروسته د دوام بدیل نه دی.
-    const queueId = `${String(item?.id || 'lesson')}_${Date.now()}`;
+  async function persistUploadItemFiles(item, queueId) {
+    const baseDir = `${FileSystem.documentDirectory}mirath-upload-queue/${queueId}/`;
+    await FileSystem.makeDirectoryAsync(baseDir, { intermediates: true });
+    let fileIndex = 0;
+    const localKeys = new Set(['uri', 'audio', 'coverUri', 'pdf', 'pdfCoverUri']);
+    const copyValue = async (value, key) => {
+      if (typeof value !== 'string' || !localKeys.has(key) || !/^(file|content):\\/\\//i.test(value)) return value;
+      fileIndex += 1;
+      const ext = value.split('?')[0].match(/\\.[a-z0-9]{1,8}$/i)?.[0] || '.bin';
+      const destination = `${baseDir}${fileIndex}${ext}`;
+      await FileSystem.copyAsync({ from: value, to: destination });
+      return destination;
+    };
+    const walk = async (value, key = '') => {
+      if (Array.isArray(value)) return Promise.all(value.map(entry => walk(entry, key)));
+      if (!value || typeof value !== 'object') return copyValue(value, key);
+      const output = {};
+      for (const [childKey, childValue] of Object.entries(value)) output[childKey] = await walk(childValue, childKey);
+      return output;
+    };
+    try {
+      return { item: await walk(item), localDir: baseDir };
+    } catch (error) {
+      await FileSystem.deleteAsync(baseDir, { idempotent: true }).catch(() => {});
+      throw new Error(`د اپلوډ د دوام لپاره محلي فایل خوندي نه شو: ${error?.message || error}`);
+    }
+  }
+
+  const resumedUploadQueueUsers = new Set();
+
+  async function uploadLessonMedia(item, existingQueueId = '', isResume = false) {
+    // هر درس مستقل job لري. په یو وخت کې دوه jobونه روانېږي؛ نور jobونه
+    // په کتار کې پاتې کېږي او د بلې علمي برخې اپلوډ نه لغوه کوي.
+    const queueId = existingQueueId || `${String(item?.id || 'lesson')}_${Date.now()}_${Math.random().toString(36).slice(2,7)}`;
+    let uploadItem = item;
+    let localDir = '';
+    if (!isResume) {
+      const persisted = await persistUploadItemFiles(item, queueId);
+      uploadItem = persisted.item;
+      localDir = persisted.localDir;
+    } else {
+      try {
+        const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
+        const prior = (raw ? JSON.parse(raw) : []).find(job => job.id === queueId);
+        localDir = prior?.localDir || '';
+      } catch (e) {}
+    }
     try {
       const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
       const queue = raw ? JSON.parse(raw) : [];
-      queue.push({ id: queueId, itemId: String(item?.id || ''), section: item?.section || selectedSection, folder: item?.folder || selectedFolder, status: 'queued', createdAt: Date.now() });
-      await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-100)));
+      if (!isResume) queue.push({
+        id: queueId, itemId: String(uploadItem?.id || ''),
+        section: uploadItem?.section || selectedSection, folder: uploadItem?.folder || selectedFolder,
+        uid: auth.currentUser?.uid || '', item: uploadItem, localDir,
+        status: 'queued', attempts: 0, createdAt: Date.now()
+      });
+      await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.slice(-150)));
     } catch (e) {}
-    const run = async () => {
+    return runLessonUploadWithLimit(async () => {
       try {
         const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
         const queue = raw ? JSON.parse(raw) : [];
-        await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'uploading' } : job)));
+        await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job =>
+          job.id === queueId ? { ...job, status: 'uploading', startedAt: Date.now() } : job
+        )));
       } catch (e) {}
-      try {
-        const result = await uploadLessonMediaNow(item);
+      let lastError = null;
+      for (let attempt = 1; attempt <= 8; attempt++) {
         try {
-          const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
-          const queue = raw ? JSON.parse(raw) : [];
-          await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));
-        } catch (e) {}
-        return result;
-      } catch (error) {
-        try {
-          const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
-          const queue = raw ? JSON.parse(raw) : [];
-          await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job => job.id === queueId ? { ...job, status: 'failed', error: String(error?.message || error) } : job)));
-        } catch (e) {}
-        throw error;
+          const result = await uploadLessonMediaNow(uploadItem);
+          try {
+            const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
+            const queue = raw ? JSON.parse(raw) : [];
+            await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.filter(job => job.id !== queueId)));\n            if (localDir) await FileSystem.deleteAsync(localDir, { idempotent: true }).catch(() => {});
+          } catch (e) {}
+          return result;
+        } catch (error) {
+          lastError = error;
+          try {
+            const raw = await getLocalStorageRaw('mirath_lesson_upload_queue_v1');
+            const queue = raw ? JSON.parse(raw) : [];
+            await setLocalStorageRaw('mirath_lesson_upload_queue_v1', JSON.stringify(queue.map(job =>
+              job.id === queueId ? {
+                ...job, status: attempt < 8 && isRetryableLessonUploadError(error) ? 'retry_wait' : 'failed',
+                attempts: attempt, error: String(error?.message || error), updatedAt: Date.now()
+              } : job
+            )));
+          } catch (e) {}
+          if (attempt >= 8 || !isRetryableLessonUploadError(error)) break;
+          await waitForUploadRetry(attempt);
+        }
       }
-    };
-    const task = lessonUploadQueueChain.then(run, run);
-    lessonUploadQueueChain = task.catch(() => null);
-    return task;
+      throw lastError || new Error('د فایل اپلوډ ناکام شو.');
+    });
   }
 
   async function uploadLessonMediaNow(item) {
@@ -2038,6 +2159,7 @@ export default function App() {
     const section = item.section || selectedSection;
     const folder = item.folder || selectedFolder;
     if (!uploaderCanUseFolder(section, folder) && !canEditContentInFolder(section, folder)) throw new Error('ستاسو حساب دې برخې/فولډر ته د درس د سپارلو یا اصلاح اجازه نه لري.');
+    activeLessonUploads += 1;
     setCloudflareBusy(true);
     const audioTracks = [];
     const attachments = [];
@@ -2154,7 +2276,8 @@ export default function App() {
       try { await deleteDoc(doc(db, 'pendingLessons', pendingId)); } catch (cleanupError) {}
       throw error;
     } finally {
-      setCloudflareBusy(false);
+      activeLessonUploads = Math.max(0, activeLessonUploads - 1);
+      setCloudflareBusy(activeLessonUploads > 0);
     }
   }
 
