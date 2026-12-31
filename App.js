@@ -8726,11 +8726,13 @@ async function deleteGlobalItem(id) {
     if (!requireCloudflarePermission('manageFolders')) return;
     const name = String(newSubFolderName || '').trim().replace(/\s+/gu, ' ');
     if (!name) { Alert.alert('خبرتیا', 'د نوي فولډر نوم ولیکئ.'); return; }
-    // په فرعي فولډرونو پاڼه کې selectedFolderParent د اصلي فولډر ثابت ID/نوم دی؛
-    // که کاروونکی د یوه ماشوم دننه وي، نوی فولډر باید د هماغه ټاکل شوي فولډر لاندې جوړ شي.
+    // په څوپوړیز جوړښت کې د اوسني سکرین د والد بشپړ نږدې مسیر وساته:
+    // sectionSubFolders: selectedFolder = د والد والد، selectedFolderParent = اوسنی والد.
+    // sectionFolder: selectedFolder = اوسنی فولډر، selectedFolderParent = د هغه والد.
     const inNestedFolderScreen = screen === 'sectionFolder' && !!selectedFolderParent;
+    const inSubFolderScreen = screen === 'sectionSubFolders';
     const parentName = getFolderNameValue(inNestedFolderScreen ? selectedFolder : (selectedFolderParent || selectedFolder));
-    const parentParentName = getFolderNameValue(inNestedFolderScreen ? selectedFolderParent : '');
+    const parentParentName = getFolderNameValue(inNestedFolderScreen ? selectedFolderParent : (inSubFolderScreen ? selectedFolder : ''));
     if (!parentName) { Alert.alert('خبرتیا', 'لومړی فولډر وټاکئ.'); return; }
 
     const latestAdmin = folderAdminRef.current || folderAdmin;
@@ -9409,8 +9411,11 @@ async function deleteGlobalItem(id) {
     }[folderName] || []) : [];
     if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
       const sectionKey = canonicalSection(selectedSection);
+      // شمېر باید یوازې د همدې والد مستقیم مواد وشمېري.
+      // د خالي والد زاړه مواد هر ورته نوم لرونکي فولډر ته مه ورزیاتوئ؛
+      // دا کار په بېلابېلو والدونو کې د موادو شمېر تکراروي.
       const direct = folderItemCountIndex.get(`${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`) || 0;
-      const unassigned = parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${canonicalFolderName(folderName)}`) || 0) : 0;
+      const unassigned = !parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${canonicalFolderName(folderName)}`) || 0) : 0;
       return direct + unassigned;
     }
     const configuredNames = selectedSectionFolderNames;
@@ -9422,8 +9427,7 @@ async function deleteGlobalItem(id) {
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const directRootMatch = !childNames.length && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName) || canonicalFolderName(itemParent) === canonicalFolderName(folderName));
       const rootWithChildrenMatch = childNames.length > 0 && (
-        (sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(folderName))) ||
-        (childNames.includes(itemFolder) && (!itemParent || itemParent === folderName))
+        sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(folderName))
       );
       const childMatch = !childNames.length && !!parentName && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName));
       const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
@@ -9777,7 +9781,10 @@ async function deleteGlobalItem(id) {
             : (parentParent ? (nestedChildren || []) : (nestedChildren || (getSectionFolders(section).find(row => getFolderNameValue(row.name) === parentName)?.children || []))).map(getFolderNameValue).filter(Boolean);
     // زاړه ثبتونه کله ناکله د folderAdmin په children کې نه وي؛ له درسونو څخه یې هم راوباسو
     // څو د قرآن د لفظي ژباړې ۳۰ پخواني فولډرونه او نور میراثي فولډرونه ورک نه شي.
-    const inferred = [...(folderHierarchyIndex.get(`${canonicalSection(section)}\u0000${parentName}`) || new Set())]
+    // د ژورو پوړونو لپاره یوازې د همدې مشخص والد په nestedFolderChildren کې ثبت شوي ماشومان وښیه.
+    // د item.folderParent زاړه فیلډ یوازې د والد نوم لري؛ که ورته نوم په بل ځای کې هم وي،
+    // inferred ماشومان به په ناسمې ونې کې تکرار او د فولډر نقل به جوړ کړي.
+    const inferred = parentParent ? [] : [...(folderHierarchyIndex.get(`${canonicalSection(section)}\u0000${parentName}`) || new Set())]
       .filter(name => name && name !== parentName);
     const base = [...new Set([...configured, ...inferred])];
     const key = parentParent ? `${canonicalSection(section)}::${getFolderNameValue(parentParent)}::${parentName}` : `${canonicalSection(section)}::${parentName}`;
@@ -10289,11 +10296,15 @@ async function deleteGlobalItem(id) {
   const visibleFolderItems = useMemo(() => getFolderItems(), [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, selectedAcademicType]);
   const visibleSubFolders = useMemo(
     () => {
-      if (!selectedFolderParent) return [];
-      const rows = getOrderedSubFolders(selectedSection, selectedFolderParent);
+      // په sectionFolder کې د اوسني فولډر ماشومان وښیه؛ په sectionSubFolders کې د ټاکل شوي والد ماشومان.
+      // پخوانی کوډ په هر ژور پوړ کې د لومړي والد ماشومان بیا ښودل، نو درېیم پوړ ته تګ ګډوډېده.
+      const hierarchyParent = screen === 'sectionFolder' ? selectedFolder : selectedFolderParent;
+      const hierarchyGrandparent = screen === 'sectionFolder' ? selectedFolderParent : selectedFolder;
+      if (!hierarchyParent) return [];
+      const rows = getOrderedSubFolders(selectedSection, hierarchyParent, hierarchyGrandparent);
       return isSuperAdmin || !emptyFolderVisibility.hideEmptyChildForStaff ? rows : rows.filter(child => getFolderItemCount({ name: child }) > 0);
     },
-    [globalItems, folderAdmin, selectedSection, selectedFolderParent, cloudflareRole, emptyFolderVisibility.hideEmptyChildForStaff]
+    [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, screen, cloudflareRole, emptyFolderVisibility.hideEmptyChildForStaff]
   );
   const rootFolderDirectItems = useMemo(() => {
     const rootName = getFolderNameValue(selectedFolderParent);
@@ -11429,7 +11440,7 @@ async function deleteGlobalItem(id) {
                   <TouchableOpacity style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 3, minHeight: 30 }} onPress={() => {
                     setBulkMoveLessonIds([]);
                     if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
-                    else if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                    else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
                     else openFolder(folder.name);
                   }}>
                     <Text style={[styles.listCardTitle, { color: getAcademicFolderDesign(selectedSection, folder.name).folderTextColor, fontFamily:getAcademicFolderDesign(selectedSection, folder.name).fontFamily, fontSize:getAcademicFolderDesign(selectedSection, folder.name).titleSize, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
@@ -11438,7 +11449,7 @@ async function deleteGlobalItem(id) {
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
                     <TouchableOpacity onPress={() => {
                       if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
-                      else if (hasChildren) { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                      else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
                       else openFolder(folder.name);
                     }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                       <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
@@ -11450,7 +11461,7 @@ async function deleteGlobalItem(id) {
                     {hasPermission('manageFolders') || hasPermission('renameFolders') || hasPermission('deleteFolders') || hasPermission('reorderFolders') || hasPermission('manageLibrary') ? <View style={{ flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
                       {hasPermission('manageLibrary') && <TouchableOpacity onPress={() => { setSelectedFolder(folder.name); setSelectedFolderParent(''); setGeneralMaterialsScope('main'); setScreen('generalMaterials'); }}><Ionicons name="library-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
                       {hasPermission('reorderFolders') && <><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, -1)}><Ionicons name="arrow-up-outline" size={17} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => moveAdminFolder(selectedSection, index, 1)}><Ionicons name="arrow-down-outline" size={17} color={COLORS.gold} /></TouchableOpacity></>}
-                      {hasPermission('manageFolders') && <><TouchableOpacity onPress={() => { setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
+                      {hasPermission('manageFolders') && <><TouchableOpacity onPress={() => { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }}><Ionicons name="folder-open-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity onPress={() => copyManagedFolder('root', folder.name)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
                       {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`root:${folder.name}`); setEditingFolderName(folder.name); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
                       {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder('root', folder.name)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
                     </View> : null}
@@ -11513,6 +11524,7 @@ async function deleteGlobalItem(id) {
               <View style={[styles.listCard, { backgroundColor: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBackground || homeDesign.subFolderBackground || '#203F30', borderColor: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBorderColor || COLORS.gold, borderWidth: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderBorderWidth || 1.5, borderRadius: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderRadius || 13, paddingVertical: 8, paddingHorizontal: 11, flexDirection: 'column', alignItems: 'stretch', marginBottom: 7 }] }>
                 <TouchableOpacity onPress={() => {
                   if ((canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && selectedFolderParent === 'کتب الحدیث درسونه' && [...SIHAH_SITTA, MISHKAT_BOOK].some(row => row.name === child)) || QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
+                    setSelectedFolder(selectedFolderParent);
                     setSelectedFolderParent(child);
                     setSubfolderVisibleLimit(30);
                     setScreen('sectionSubFolders');
@@ -11525,7 +11537,7 @@ async function deleteGlobalItem(id) {
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
                   <TouchableOpacity onPress={() => {
                     if (QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
-                      setSelectedFolderParent(child); setSubfolderVisibleLimit(30); setScreen('sectionSubFolders');
+                      setSelectedFolder(selectedFolderParent); setSelectedFolderParent(child); setSubfolderVisibleLimit(30); setScreen('sectionSubFolders');
                     } else openFolder(child, selectedFolderParent);
                   }} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
@@ -11536,7 +11548,7 @@ async function deleteGlobalItem(id) {
                   {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity> : null}
                   {hasPermission('renameFolders') && <TouchableOpacity onPress={() => { setEditingFolderKey(`${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}`); setEditingFolderName(selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : child); }}><Ionicons name="create-outline" size={18} color={COLORS.gold} /></TouchableOpacity>}
                   {hasPermission('deleteFolders') && <TouchableOpacity onPress={() => deleteManagedFolder(selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child', child)}><Ionicons name="trash-outline" size={18} color={COLORS.red} /></TouchableOpacity>}
-                  <TouchableOpacity onPress={() => openFolder(child, selectedFolderParent)} style={{ paddingHorizontal: 3 }}><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>
+                  <TouchableOpacity onPress={() => openFolder(child, selectedFolder)} style={{ paddingHorizontal: 3 }}><Ionicons name="chevron-back" size={19} color={COLORS.gold} /></TouchableOpacity>
                 </View>
               </View>
               {hasPermission('renameFolders') && editingFolderKey === `${selectedFolderParent === 'اسماء او صفات' ? 'allah' : 'child'}:${child}` && (
