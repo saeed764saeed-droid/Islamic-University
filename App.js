@@ -8626,13 +8626,23 @@ async function deleteGlobalItem(id) {
       const parts = String(key).split('::');
       return parts.length > 1 && Array.isArray(children) ? [parts[parts.length - 1], ...children.map(getFolderNameValue).filter(Boolean)] : [];
     }));
+    // د حدیثو شپږ کتابونه د «کتب الحدیث درسونه» ځانګړي والد لاندې ساتل کېږي.
+    // د هغو داخلي درسونو folderParent اکثر د کتاب نوم وي؛ دا نوم باید د legacy
+    // lesson scan له امله د علمي برخې root ته پورته نه شي.
+    const hadithBookNames = canonical === canonicalSection('حدیث او علوم الحدیث')
+      ? new Set([...SIHAH_SITTA, MISHKAT_BOOK].map(row => getFolderNameValue(row?.name)).filter(Boolean))
+      : new Set();
+    for (const bookName of hadithBookNames) knownNestedParents.add(bookName);
     const mergedByName = new Map(merged.map(row => [row.name, row]));
     for (const item of legacyRows) {
       const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
       const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.generalParentFolder);
       if (!folderName) continue;
       if (parentName) {
-        if (!knownRoots.has(parentName) && !deleted.roots.has(parentName) && !knownNestedParents.has(parentName)) {
+        // که parentName له مخکې د کوم root ماشوم وي، یا د حدیثو ځانګړی کتاب وي،
+        // هغه د root په توګه مه جوړوه؛ دا د «بخاري/مسلم» د دوه ځایه ښکاره کېدو
+        // او د والد-نیکه د اړیکې د ګډېدو مخه نیسي.
+        if (!knownRoots.has(parentName) && !knownChildren.has(parentName) && !deleted.roots.has(parentName) && !knownNestedParents.has(parentName)) {
           const newParent = { name: parentName, children: [] };
           merged.push(newParent);
           mergedByName.set(parentName, newParent);
@@ -8643,7 +8653,8 @@ async function deleteGlobalItem(id) {
           parent.children = [...(parent.children || []), folderName];
           knownChildren.add(folderName);
         }
-      } else if (!knownRoots.has(folderName) && !deleted.roots.has(folderName)) {
+      } else if (!knownRoots.has(folderName) && !knownChildren.has(folderName) && !knownNestedParents.has(folderName) && !deleted.roots.has(folderName)) {
+        // د یو داخلي فولډر نوم چې په بل ځای کې د ماشوم په توګه ثبت وي، root ته مه پورته کوه.
         merged.push({ name: folderName, children: [] });
         knownRoots.add(folderName);
       }
