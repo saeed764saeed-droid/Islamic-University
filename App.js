@@ -8667,12 +8667,8 @@ async function deleteGlobalItem(id) {
         knownRoots.add(folderName);
       }
     }
-    // د کتب الحدیث فولډر مستقیم د حدیثي کتابونو منظم فهرست پرانیزي.
-    // پخواني nested فولډرونه او sittaData نه حذفېږي؛ یوازې په UI کې منځګړي پړاوونه پټ دي.
-    if (canonical === canonicalSection('حدیث او علوم الحدیث')) {
-      const hadithRoot = merged.find(row => row.name === 'کتب الحدیث');
-      if (hadithRoot) hadithRoot.children = [];
-    }
+    // د کتب الحدیث داخلي فولډرونه مه پټوئ؛ د نورو علمي برخو په څېر
+    // د ثبت شوي hierarchy او د فرعي فولډرونو د ښکاره کولو تنظیم ته درناوی کېږي.
     return merged.length ? merged : [{ name: 'نور پخواني مواد' }];
   }
 
