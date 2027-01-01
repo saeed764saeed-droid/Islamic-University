@@ -8622,17 +8622,25 @@ async function deleteGlobalItem(id) {
     const knownChildren = new Set(merged.flatMap(row => (row.children || []).map(getFolderNameValue)));
     // د څو پوړیزو فولډرونو والدین په root لېست کې مه پورته کوئ؛
     // که یو درس د درېیم/څلورم پوړ لاندې وي، والد یې باید په خپل پوړ کې پاتې شي.
-    const knownNestedParents = new Set(Object.entries(folderAdmin.nestedFolderChildren?.[canonical] || {}).flatMap(([key, children]) => {
-      const parts = String(key).split('::');
-      return parts.length > 1 && Array.isArray(children) ? [parts[parts.length - 1], ...children.map(getFolderNameValue).filter(Boolean)] : [];
-    }));
-    // د حدیثو شپږ کتابونه د «کتب الحدیث درسونه» ځانګړي والد لاندې ساتل کېږي.
-    // د هغو داخلي درسونو folderParent اکثر د کتاب نوم وي؛ دا نوم باید د legacy
-    // lesson scan له امله د علمي برخې root ته پورته نه شي.
-    const hadithBookNames = canonical === canonicalSection('حدیث او علوم الحدیث')
-      ? new Set([...SIHAH_SITTA, MISHKAT_BOOK].map(row => getFolderNameValue(row?.name)).filter(Boolean))
-      : new Set();
-    for (const bookName of hadithBookNames) knownNestedParents.add(bookName);
+    // د هرې ژورې کچې ټولې ثبت شوې لارې د همدې علمي برخې د داخلي فولډرونو
+    // پېژندنه ده. یوازې وروستی نوم مه اخله: په ۳م/۴م/۵م پوړ کې د والد نوم
+    // باید هېڅکله د علمي برخې root ته د نوي فولډر په توګه پورته نه شي.
+    const nestedRows = folderAdmin.nestedFolderChildren?.[canonical] || {};
+    const knownNestedParents = new Set();
+    for (const [pathKey, children] of Object.entries(nestedRows)) {
+      String(pathKey).split('::').map(getFolderNameValue).filter(Boolean).forEach(name => knownNestedParents.add(name));
+      if (Array.isArray(children)) children.map(getFolderNameValue).filter(Boolean).forEach(name => knownNestedParents.add(name));
+    }
+    // ځینې برخې مجازي/له مخکې تعریف شوي داخلي فولډرونه لري چې په root.children
+    // کې نه ساتل کېږي. دا نومونه هم د همدې برخې د داخلي پوړونو په توګه ثبت کړه.
+    if (canonical === canonicalSection('حدیث او علوم الحدیث')) {
+      [...SIHAH_SITTA, MISHKAT_BOOK].map(row => getFolderNameValue(row?.name)).filter(Boolean)
+        .forEach(name => knownNestedParents.add(name));
+    }
+    if (canonical === canonicalSection('قرآن کریم او علوم القرآن')) {
+      [...QURAN_SURAH_CATEGORIES, ...QURAN_JUZ_CATEGORIES].map(getFolderNameValue).filter(Boolean)
+        .forEach(name => knownNestedParents.add(name));
+    }
     const mergedByName = new Map(merged.map(row => [row.name, row]));
     for (const item of legacyRows) {
       const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
@@ -8642,7 +8650,7 @@ async function deleteGlobalItem(id) {
         // که parentName له مخکې د کوم root ماشوم وي، یا د حدیثو ځانګړی کتاب وي،
         // هغه د root په توګه مه جوړوه؛ دا د «بخاري/مسلم» د دوه ځایه ښکاره کېدو
         // او د والد-نیکه د اړیکې د ګډېدو مخه نیسي.
-        if (!knownRoots.has(parentName) && !knownChildren.has(parentName) && !deleted.roots.has(parentName) && !knownNestedParents.has(parentName)) {
+        if (!knownRoots.has(parentName) && !knownChildren.has(parentName) && !knownNestedParents.has(parentName) && !deleted.roots.has(parentName)) {
           const newParent = { name: parentName, children: [] };
           merged.push(newParent);
           mergedByName.set(parentName, newParent);
@@ -9408,45 +9416,61 @@ async function deleteGlobalItem(id) {
   }
 
   function getFolderItemCount(folder) {
-    const folderName = getFolderNameValue(folder?.name);
-    const parentName = getFolderNameValue(folder?.parentName) || (Array.isArray(folder?.children) ? '' : selectedFolderParent);
-    const childNames = Array.isArray(folder?.children) ? folder.children.map(getFolderNameValue).filter(Boolean) : [];
-    const legacyNames = folderName === 'نور پخواني مواد' ? LEGACY_COMMON_FOLDERS : [];
-    const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
-      'تلاوت او حفظ': ['تلاوت', 'حفظ'],
-      'تلاوت قرآن کریم': ['تلاوت', 'حفظ'],
-      'تجوید او قرائتونه': ['تجوید'],
-      'تفسیر': ['تفسیر'],
-      'لفظي ترجمه': ['ژباړه', 'ترجمه'],
-      'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
-    }[folderName] || []) : [];
-    if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
+    // د فولډر کارت باید د خپل مستقیمو موادو ترڅنګ د ټولو اولادونو مواد هم وشمېري.
+    // د visited مسیر د احتمالي دوراني/تکراري فولډر اړیکو له امله د لامتناهي recursion مخه نیسي.
+    const countFolderTree = (currentFolder, parentPath = '', visited = new Set()) => {
+      const folderName = getFolderNameValue(currentFolder?.name);
+      if (!folderName) return 0;
+      const parentName = getFolderNameValue(currentFolder?.parentName) || parentPath || (Array.isArray(currentFolder?.children) ? '' : selectedFolderParent);
       const sectionKey = canonicalSection(selectedSection);
-      // شمېر باید یوازې د همدې والد مستقیم مواد وشمېري.
-      // د خالي والد زاړه مواد هر ورته نوم لرونکي فولډر ته مه ورزیاتوئ؛
-      // دا کار په بېلابېلو والدونو کې د موادو شمېر تکراروي.
-      const direct = folderItemCountIndex.get(`${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`) || 0;
-      const unassigned = !parentName ? (folderItemCountIndex.get(`${sectionKey}\u0000\u0000${canonicalFolderName(folderName)}`) || 0) : 0;
-      return direct + unassigned;
-    }
-    const configuredNames = selectedSectionFolderNames;
-    const sectionRows = globalItemsBySection.get(canonicalSection(selectedSection)) || [];
-    return sectionRows.filter(item => {
-      if (!item || item.isGeneralMaterial) return false;
-      const itemFolder = getFolderNameValue(item.folder);
-      const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(folderName);
-      const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-      const directRootMatch = !childNames.length && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName) || canonicalFolderName(itemParent) === canonicalFolderName(folderName));
-      const rootWithChildrenMatch = childNames.length > 0 && (
-        sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(folderName))
-      );
-      const childMatch = !childNames.length && !!parentName && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName));
-      const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
-      const unassignedLegacyMatch = folderName === 'نور پخواني مواد' && (!itemFolder || (!configuredNames.has(itemFolder) && itemFolder !== folderName)) && (parentName ? itemParent === parentName : !itemParent);
-      return directRootMatch || rootWithChildrenMatch || childMatch || legacyMatch || unassignedLegacyMatch ||
-        (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
-        (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType));
-    }).length;
+      const pathKey = `${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`;
+      if (visited.has(pathKey)) return 0;
+      const nextVisited = new Set(visited);
+      nextVisited.add(pathKey);
+
+      const configuredChildren = Array.isArray(currentFolder?.children)
+        ? currentFolder.children.map(getFolderNameValue).filter(Boolean)
+        : getOrderedSubFolders(selectedSection, folderName, parentName);
+      const childNames = [...new Set(configuredChildren)];
+      const legacyNames = folderName === 'نور پخواني مواد' ? LEGACY_COMMON_FOLDERS : [];
+      const quranResourceTypes = selectedSection === 'قرآن کریم او علوم القرآن' ? ({
+        'تلاوت او حفظ': ['تلاوت', 'حفظ'],
+        'تلاوت قرآن کریم': ['تلاوت', 'حفظ'],
+        'تجوید او قرائتونه': ['تجوید'],
+        'تفسیر': ['تفسیر'],
+        'لفظي ترجمه': ['ژباړه', 'ترجمه'],
+        'ژباړه او ترجمه': ['ژباړه', 'ترجمه']
+      }[folderName] || []) : [];
+
+      let directCount = 0;
+      if (!childNames.length && !legacyNames.length && !quranResourceTypes.length) {
+        directCount = folderItemCountIndex.get(`${sectionKey}\u0000${canonicalFolderName(parentName)}\u0000${canonicalFolderName(folderName)}`) || 0;
+      } else {
+        const configuredNames = selectedSectionFolderNames;
+        const sectionRows = globalItemsBySection.get(sectionKey) || [];
+        directCount = sectionRows.filter(item => {
+          if (!item || item.isGeneralMaterial) return false;
+          const itemFolder = getFolderNameValue(item.folder);
+          const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(folderName);
+          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+          const directRootMatch = !childNames.length && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName) || canonicalFolderName(itemParent) === canonicalFolderName(folderName));
+          const rootWithChildrenMatch = childNames.length > 0 && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(folderName));
+          const childMatch = !childNames.length && !!parentName && sameFolder && (!itemParent || canonicalFolderName(itemParent) === canonicalFolderName(parentName));
+          const legacyMatch = legacyNames.includes(itemFolder) && (!parentName || !itemParent || itemParent === parentName);
+          const unassignedLegacyMatch = folderName === 'نور پخواني مواد' && (!itemFolder || (!configuredNames.has(itemFolder) && itemFolder !== folderName)) && (parentName ? itemParent === parentName : !itemParent);
+          return directRootMatch || rootWithChildrenMatch || childMatch || legacyMatch || unassignedLegacyMatch ||
+            (item.resourceType === 'quran' && quranResourceTypes.includes(item.resourceCategory)) ||
+            (item.academicQuran === true && quranResourceTypes.includes(item.academicType === 'ژباړه' ? 'ژباړه' : item.academicType));
+        }).length;
+      }
+
+      const descendantCount = childNames.reduce((sum, childName) => {
+        return sum + countFolderTree({ name: childName, parentName: folderName }, folderName, nextVisited);
+      }, 0);
+      return directCount + descendantCount;
+    };
+
+    return countFolderTree(folder);
   }
 
   async function saveFolderAdmin(next, permission = 'manageFolders', baseSnapshot = folderAdmin) {
@@ -10313,7 +10337,7 @@ async function deleteGlobalItem(id) {
       const hierarchyGrandparent = screen === 'sectionFolder' ? selectedFolderParent : selectedFolder;
       if (!hierarchyParent) return [];
       const rows = getOrderedSubFolders(selectedSection, hierarchyParent, hierarchyGrandparent);
-      return isSuperAdmin || !emptyFolderVisibility.hideEmptyChildForStaff ? rows : rows.filter(child => getFolderItemCount({ name: child }) > 0);
+      return isSuperAdmin || !emptyFolderVisibility.hideEmptyChildForStaff ? rows : rows.filter(child => getFolderItemCount({ name: child, parentName: hierarchyParent }) > 0);
     },
     [globalItems, folderAdmin, selectedSection, selectedFolder, selectedFolderParent, screen, cloudflareRole, emptyFolderVisibility.hideEmptyChildForStaff]
   );
@@ -11553,7 +11577,7 @@ async function deleteGlobalItem(id) {
                   }} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
                     <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolderParent, getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></TouchableOpacity>
-                    <View style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 14, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child })} {t("مواد")}</Text></View>
+                    <View style={{ paddingHorizontal: 7, paddingVertical: 3, borderRadius: 14, backgroundColor: '#31533F', borderWidth: 1, borderColor: '#6E8C6F' }}><Text style={{ color: '#FFF0B4', fontSize: 10, fontWeight: '800' }}>{getFolderItemCount({ name: child, parentName: selectedFolderParent })} {t("مواد")}</Text></View>
                   </TouchableOpacity>
                   {hasPermission('reorderFolders') && <><TouchableOpacity accessibilityLabel="فولډر پورته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, -1)}><Ionicons name="arrow-up-outline" size={18} color={COLORS.gold} /></TouchableOpacity><TouchableOpacity accessibilityLabel="فولډر ښکته" onPress={() => moveAdminFolder(selectedFolderParent === 'اسماء او صفات' ? 'allahNames' : `${selectedSection}::${selectedFolderParent}`, index, 1)}><Ionicons name="arrow-down-outline" size={18} color={COLORS.gold} /></TouchableOpacity></>}
                   {hasPermission('manageFolders') && selectedFolderParent !== 'اسماء او صفات' ? <TouchableOpacity onPress={() => copyManagedFolder('child', child)}><Ionicons name="copy-outline" size={18} color={COLORS.gold} /></TouchableOpacity> : null}
