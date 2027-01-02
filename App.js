@@ -8933,7 +8933,10 @@ async function deleteGlobalItem(id) {
         if (!item || canonicalSection(item.section) !== section) return false;
         if (getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name) !== pair.sourceFolder) return false;
         const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-        return itemParent === pair.sourceParent || (!itemParent && !!pair.sourceParent);
+        // د درس د کاپي کولو لپاره باید والد په دقیق ډول برابر وي.
+        // پخوانی شرط (!itemParent && !!pair.sourceParent) د والد-نه-لرونکو
+        // اصلي فولډر درسونه هم د هر فرعي فولډر له درسونو سره ګډول.
+        return itemParent === pair.sourceParent;
       });
       for (const item of matches) {
         if (!idMap[item.id]) idMap[item.id] = `copy-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
