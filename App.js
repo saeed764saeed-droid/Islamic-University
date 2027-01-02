@@ -8858,134 +8858,111 @@ async function deleteGlobalItem(id) {
   async function copyManagedFolder(level, name) {
     if (!requireCloudflarePermission('manageFolders')) return;
     const section = canonicalSection(selectedSection);
-    const rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
+    const rows = getSectionFolders(selectedSection).map(row => ({
+      ...row,
+      children: Array.isArray(row.children) ? [...row.children] : []
+    }));
     const nestedMap = { ...(folderAdmin.nestedFolderChildren || {}) };
     const sectionNested = { ...(nestedMap[section] || {}) };
-    const copiedItems = [];
-    const idMap = {};
-    let copiedFolderName = '';
-    let copiedRootName = '';
-    let sourceFolderName = name;
+    const sectionOrder = { ...(folderAdmin.sectionOrder || {}) };
+    let sourceFolderName = getFolderNameValue(name);
     let sourceParentName = '';
     let targetParentName = '';
+    let copiedRootName = '';
+    let sourceRootChildren = [];
 
     if (level === 'root') {
-      const sourceRoot = rows.find(row => row.name === name);
+      const sourceRoot = rows.find(row => getFolderNameValue(row.name) === sourceFolderName);
       if (!sourceRoot) return;
-      copiedRootName = makeCopyName(name, rows.map(row => row.name));
-      sourceFolderName = name;
-      sourceParentName = '';
-      targetParentName = '';
-      rows.push({ ...sourceRoot, id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: copiedRootName, children: [...(sourceRoot.children || [])] });
+      copiedRootName = makeCopyName(sourceFolderName, rows.map(row => getFolderNameValue(row.name)));
+      sourceRootChildren = [...(sourceRoot.children || [])].map(getFolderNameValue).filter(Boolean);
+      rows.push({
+        ...sourceRoot,
+        id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        name: copiedRootName,
+        children: [...sourceRootChildren]
+      });
     } else if (screen === 'sectionFolder' && selectedFolderParent) {
-      // په درېیم او نورو پوړونو کې د اوسني فولډر تر ټولو نږدې والد کاروو.
+      // د درېیم او ژورو پوړونو فرعي فولډر د خپل واقعي والد تر څنګ کاپي کېږي.
       sourceParentName = getFolderNameValue(selectedFolder);
       targetParentName = sourceParentName;
-      const parentParent = getFolderNameValue(selectedFolderParent);
-      const parentKey = `${parentParent}::${sourceParentName}`;
-      const siblings = (sectionNested[parentKey] || getOrderedSubFolders(selectedSection, sourceParentName, parentParent)).map(getFolderNameValue);
-      copiedFolderName = makeCopyName(name, siblings);
-      sectionNested[parentKey] = [...siblings, copiedFolderName];
+      const parentParentName = getFolderNameValue(selectedFolderParent);
+      const parentKey = `${parentParentName}::${sourceParentName}`;
+      const siblings = (sectionNested[parentKey] || getOrderedSubFolders(selectedSection, sourceParentName, parentParentName))
+        .map(getFolderNameValue).filter(Boolean);
+      copiedRootName = makeCopyName(sourceFolderName, siblings);
+      sectionNested[parentKey] = [...siblings, copiedRootName];
     } else {
+      // د لومړي فرعي پوړ کاپي د هماغه اصلي فولډر تر څنګ جوړېږي.
       sourceParentName = getFolderNameValue(selectedFolderParent || selectedFolder);
       targetParentName = sourceParentName;
-      const parent = rows.find(row => row.name === sourceParentName);
-      if (!parent) return;
-      copiedFolderName = makeCopyName(name, parent.children || []);
-      parent.children = [...(parent.children || []), copiedFolderName];
+      const parent = rows.find(row => getFolderNameValue(row.name) === sourceParentName);
+      if (!parent) {
+        Alert.alert('کاپي ونه شوه', 'د ټاکل شوي فولډر والد ونه موندل شو.');
+        return;
+      }
+      const siblings = (parent.children || []).map(getFolderNameValue).filter(Boolean);
+      copiedRootName = makeCopyName(sourceFolderName, siblings);
+      parent.children = [...siblings, copiedRootName];
     }
 
-    const targetRootName = level === 'root' ? copiedRootName : copiedFolderName;
-    const pairs = [];
-    const visited = new Set();
-    const collect = (sourceFolder, sourceParent, targetFolder, targetParent, depth = 0) => {
-      if (depth > 30) return;
-      const identity = `${sourceParent}\u0000${sourceFolder}`;
-      if (visited.has(identity)) return;
-      visited.add(identity);
-      pairs.push({ sourceFolder, sourceParent, targetFolder, targetParent });
+    // په اوسني name-based nestedFolderChildren جوړښت کې هره اړیکه یوازې د والد او ماشوم
+    // نومونه لري. د ژورو پوړونو د اصلي ونې سره د key د ټکر د مخنیوي لپاره د نقل په
+    // هره دویمه ژوره کچه د ماشوم نوم په خپل sibling-scope کې ځانګړی کوو.
+    // د لومړۍ کچې نومونه عین ساتل کېږي؛ د فولډرونو هېڅ درس/مواد نه کاپي کېږي.
+    const cloneDescendants = (sourceFolder, sourceParent, targetFolder, targetParent, depth, directChildren = null) => {
+      if (depth > 40) return;
       const sourceKey = `${sourceParent}::${sourceFolder}`;
-      const targetKey = `${targetParent}::${targetFolder}`;
-      const children = (sectionNested[sourceKey] || []).map(getFolderNameValue).filter(Boolean);
-      if (children.length) sectionNested[targetKey] = [...children];
-      for (const child of children) collect(child, sourceFolder, child, targetFolder, depth + 1);
+      const sourceChildren = (directChildren ?? sectionNested[sourceKey] ?? [])
+        .map(getFolderNameValue).filter(Boolean);
+      const sourceOrderKey = `${section}::${sourceParent}::${sourceFolder}`;
+      const targetOrderKey = `${section}::${targetParent}::${targetFolder}`;
+      if (!sourceChildren.length) {
+        delete sectionNested[`${targetParent}::${targetFolder}`];
+        return;
+      }
+      const targetChildren = [];
+      for (const childName of sourceChildren) {
+        // د ژورو map-key ګانو د collision د مخنیوي لپاره د هرې دویمې کچې نوم ځانګړی کېږي.
+        const childDepth = depth + 1;
+        const targetChildName = childDepth % 2 === 0
+          ? makeCopyName(childName, targetChildren)
+          : childName;
+        targetChildren.push(targetChildName);
+        cloneDescendants(childName, sourceFolder, targetChildName, targetFolder, childDepth);
+      }
+      sectionNested[`${targetParent}::${targetFolder}`] = targetChildren;
+      if (Array.isArray(sectionOrder[sourceOrderKey])) {
+        sectionOrder[targetOrderKey] = [...targetChildren];
+      }
     };
-    collect(sourceFolderName, sourceParentName, targetRootName, targetParentName);
-    // د اصلي فولډر لومړۍ کچه په root.children کې ساتل کېږي؛ د هر ماشوم ژور پوړ له nestedFolderChildren څخه راځي.
-    if (level === 'root') {
-      const sourceRoot = rows.find(row => row.name === name);
-      const clonedRoot = rows.find(row => row.name === copiedRootName);
-      const firstLevel = (sourceRoot?.children || []).map(getFolderNameValue).filter(Boolean);
-      if (clonedRoot) clonedRoot.children = [...firstLevel];
-      for (const child of firstLevel) collect(child, name, child, copiedRootName);
-    } else {
-      const sourceKey = `${sourceParentName}::${name}`;
-      const targetKey = `${targetParentName}::${targetRootName}`;
-      const children = (sectionNested[sourceKey] || []).map(getFolderNameValue).filter(Boolean);
-      if (children.length) sectionNested[targetKey] = [...children];
-      for (const child of children) collect(child, name, child, targetRootName);
-    }
 
-    // لومړی د ټولو کاپي کېدونکو درسونو نوي ID ګانې جوړوو، بیا د کتاب/Track اړیکې تازه کوو.
-    const sourceRows = [];
-    for (const pair of pairs) {
-      const matches = globalItems.filter(item => {
-        if (!item || canonicalSection(item.section) !== section) return false;
-        if (getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name) !== pair.sourceFolder) return false;
-        const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-        // د درس د کاپي کولو لپاره باید والد په دقیق ډول برابر وي.
-        // پخوانی شرط (!itemParent && !!pair.sourceParent) د والد-نه-لرونکو
-        // اصلي فولډر درسونه هم د هر فرعي فولډر له درسونو سره ګډول.
-        return itemParent === pair.sourceParent;
-      });
-      for (const item of matches) {
-        if (!idMap[item.id]) idMap[item.id] = `copy-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-        sourceRows.push({ item, pair });
+    if (level === 'root') {
+      // د نوي root مستقیم ماشومان د root row په children کې ساتل کېږي؛
+      // د هغوی له لاندې پوړونو څخه د nested map خپلواک نقل جوړېږي.
+      for (const childName of sourceRootChildren) {
+        cloneDescendants(childName, sourceFolderName, childName, copiedRootName, 1);
       }
-    }
-    for (const { item, pair } of sourceRows) {
-      const copied = JSON.parse(JSON.stringify(item));
-      copied.id = idMap[item.id];
-      copied.folder = pair.targetFolder;
-      const originalParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-      copied.folderParent = originalParent === pair.sourceFolder ? pair.targetFolder : pair.targetParent;
-      if (Object.prototype.hasOwnProperty.call(item, 'generalParentFolder')) {
-        const originalGeneralParent = getFolderNameValue(item.generalParentFolder);
-        if (originalGeneralParent === pair.sourceFolder) copied.generalParentFolder = pair.targetFolder;
-        else if (originalGeneralParent === pair.sourceParent) copied.generalParentFolder = pair.targetParent;
-      }
-      if (Object.prototype.hasOwnProperty.call(item, 'folderName')) copied.folderName = pair.targetFolder;
-      if (Object.prototype.hasOwnProperty.call(item, 'folder_name')) copied.folder_name = pair.targetFolder;
-      if (item.bookId && idMap[item.bookId]) copied.bookId = idMap[item.bookId];
-      if (Array.isArray(copied.audioTracks)) copied.audioTracks = copied.audioTracks.map(track => ({ ...track, id: `copy-track-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }));
-      copiedItems.push(copied);
+      const sourceRootOrder = sectionOrder[section];
+      if (Array.isArray(sourceRootOrder)) sectionOrder[section] = [...sourceRootOrder, copiedRootName];
+    } else {
+      cloneDescendants(sourceFolderName, sourceParentName, copiedRootName, targetParentName, 0);
     }
 
     nestedMap[section] = sectionNested;
-    const assignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
-    const sectionOrder = { ...(folderAdmin.sectionOrder || {}) };
-    for (const pair of pairs) {
-      const sourceOrderKey = pair.sourceParent ? `${section}::${pair.sourceParent}::${pair.sourceFolder}` : `${section}::${pair.sourceFolder}`;
-      const targetOrderKey = pair.targetParent ? `${section}::${pair.targetParent}::${pair.targetFolder}` : `${section}::${pair.targetFolder}`;
-      if (Array.isArray(sectionOrder[sourceOrderKey])) sectionOrder[targetOrderKey] = [...sectionOrder[sourceOrderKey]];
-      const sourceAssignmentKey = `${section}::${pair.sourceParent}::${pair.sourceFolder}`;
-      const targetAssignmentKey = `${section}::${pair.targetParent}::${pair.targetFolder}`;
-      if (Array.isArray(assignments[sourceAssignmentKey])) {
-        assignments[targetAssignmentKey] = assignments[sourceAssignmentKey].map(row => {
-          const normalized = typeof row === 'string' ? { itemId: row } : row;
-          return idMap[normalized?.itemId] ? { ...normalized, itemId: idMap[normalized.itemId] } : normalized;
-        });
-      }
-    }
-    const nextAdmin = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows }, nestedFolderChildren: nestedMap, generalMaterialAssignments: assignments, sectionOrder };
-    if (!(await saveFolderAdmin(nextAdmin, 'manageFolders'))) return;
-    if (copiedItems.length && !(await saveGlobalItems([...copiedItems, ...globalItems]))) {
-      Alert.alert('نیمګړې کاپي', 'د فولډر جوړښت خوندي شو، خو د درسونو کاپي خوندي نه شوه. مهرباني وکړئ د سرور همغږي وګورئ.');
-      return;
-    }
-    Alert.alert('کاپي جوړه شوه', `«${targetRootName}» فولډر او د هغه تر ټولو ژور موجود فرعي جوړښت په همدې علمي برخه کې کاپي شو.`);
+    const nextAdmin = {
+      ...folderAdmin,
+      sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows },
+      nestedFolderChildren: nestedMap,
+      sectionOrder
+    };
+    const saved = await saveFolderAdmin(nextAdmin, 'manageFolders');
+    if (!saved) return;
+    Alert.alert(
+      'کاپي جوړه شوه',
+      `«${copiedRootName}» فولډر او د هغه فرعي فولډرونه په مستقل ډول کاپي شول. د درسونو هېڅ ریکارډ نه دی کاپي شوی.`
+    );
   }
-
 
   const [audioPickerSelectedDay, setAudioPickerSelectedDay] = useState(new Date().getDate());
   function openAudioSchedulePicker() {
