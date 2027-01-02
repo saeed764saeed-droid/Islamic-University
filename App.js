@@ -2826,16 +2826,6 @@ export default function App() {
       folderAdminRef.current = migratedFolderAdmin;
       setFolderAdmin(migratedFolderAdmin);
       await saveData(STORAGE.folderAdmin, migratedFolderAdmin);
-      const lessonFolderMigration = migrateLegacyLessonFolderIds(migratedFolderAdmin, values.global || []);
-      if (lessonFolderMigration.migrated > 0) {
-        // د فولډر ونې له ثبت وروسته درسونه محلي ذخیرې ته لیکو؛ دا عملیات هېڅ ریکارډ نه حذفوي.
-        const savedMigratedLessons = await saveData(STORAGE.global, lessonFolderMigration.items);
-        if (savedMigratedLessons) setGlobalItems(lessonFolderMigration.items);
-        else console.error('Legacy lesson folderId backfill could not be persisted; original lesson data remains intact.');
-      }
-      if (lessonFolderMigration.unresolved > 0) {
-        console.warn(`Folder ID migration left ${lessonFolderMigration.unresolved} legacy lesson records unresolved because their folder path was ambiguous or missing.`);
-      }
       setSharedResources(values.sharedResources || []);
       setCustomSittaBooks(values.customSittaBooks || []);
       setScholarTaxonomy(values.scholarTaxonomy || {});
@@ -8732,40 +8722,15 @@ async function deleteGlobalItem(id) {
   }
 
 
-  // د پخوانیو درسونو/کتابونو لپاره یو ځل، خوندي او تکرار-منونکی backfill:
-  // یوازې هغه legacy اړیکه ID ته اړوو چې د برخې + فولډر نوم + مستقیم والد له مخې یوازینۍ وي.
-  // د مبهمو نومونو او پخوانیو copy- ریکارډونو لپاره اټکل نه کوو؛ اصلي ریکارډونه نه حذفېږي.
-  function migrateLegacyLessonFolderIds(admin, sourceItems) {
-    const items = Array.isArray(sourceItems) ? sourceItems : [];
-    const trees = admin?.folderTreeById || {};
-    let migrated = 0;
-    let unresolved = 0;
-    const nextItems = items.map(item => {
-      if (!item || typeof item !== 'object' || item.isGeneralMaterial || item.deletedFolderId) return item;
-      if (item.folderId || String(item.id || '').startsWith('copy-')) return item;
-      const section = canonicalSection(item.section);
-      const nodes = Array.isArray(trees[section]?.nodes) ? trees[section].nodes : [];
-      const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
-      const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-      if (!folderName) return item;
-      const candidates = nodes.filter(node => {
-        if (getFolderNameValue(node.name) !== folderName) return false;
-        const parent = node.parentId ? nodes.find(candidate => String(candidate.id) === String(node.parentId)) : null;
-        return parentName ? !!parent && getFolderNameValue(parent.name) === parentName : !parent;
-      });
-      if (candidates.length === 1) {
-        migrated += 1;
-        return { ...item, folderId: String(candidates[0].id) };
-      }
-      unresolved += 1;
-      return item;
-    });
-    return { items: nextItems, migrated, unresolved };
-  }
-
   function getFolderIdentityNodes(section) {
     const tree = folderAdmin.folderTreeById?.[canonicalSection(section)];
     return Array.isArray(tree?.nodes) ? tree.nodes : [];
+  }
+
+  // د ID له مخې د فولډر نوډ خوندي موندل؛ د nested فولډرونو فلټر او شمېرنه پرې تکیه کوي.
+  function getFolderNodeById(section, folderId) {
+    if (!folderId) return null;
+    return getFolderIdentityNodes(section).find(node => String(node.id) === String(folderId)) || null;
   }
 
   function getFolderNodeIdByName(section, name, parentId = null) {
@@ -9230,8 +9195,7 @@ async function deleteGlobalItem(id) {
             parentId: parentId || null,
             legacyPath: path,
             identityManaged: true,
-            // د کاپي شوې ونې ټول اولادونه هم copyOnly دي؛ دا د سرچینې له ونې سره هېڅکله نه ګډېږي.
-            copyOnly: true,
+            copyOnly: !parentId,
             sortOrder: Number(sourceNode.sortOrder) || 0
           };
           newNodes.push(clone);
@@ -9708,11 +9672,19 @@ async function deleteGlobalItem(id) {
         const parentNode = node.parentId ? byId.get(String(node.parentId)) : null;
         const own = globalItems.filter(item => {
           if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
-          if (item.folderId) return String(item.folderId) === key;
+          const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
+          if (item.folderId) {
+            const linkedNode = byId.get(String(item.folderId));
+            const linkedParent = linkedNode?.parentId ? byId.get(String(linkedNode.parentId)) : null;
+            const idMatchesLegacyPath = !!linkedNode &&
+              getFolderNameValue(linkedNode.name) === itemFolder &&
+              (!itemParent || getFolderNameValue(linkedParent?.name) === itemParent);
+            if (idMatchesLegacyPath) return String(item.folderId) === key;
+            // که ID له زوړ نومي مسیر سره نه سمون خوري، د legacy اړیکې له مخې شمېرنه وکړه.
+          }
           // پخواني copy- ریکارډونه ساتل کېږي، خو د اصلي ونې په شمېر کې نه ګډېږي.
           if (String(item.id || '').startsWith('copy-')) return false;
-          const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
-          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
           const legacyMatches = identityNodes.filter(candidate => {
             if (getFolderNameValue(candidate.name) !== itemFolder) return false;
             const candidateParent = candidate.parentId ? byId.get(String(candidate.parentId)) : null;
@@ -10529,10 +10501,18 @@ async function deleteGlobalItem(id) {
     }[selectedName] || []) : [];
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
-      if (item.folderId) return !!selectedId && String(item.folderId) === String(selectedId);
+      const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const itemParentForIdentity = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
+      if (item.folderId) {
+        const linkedNode = getFolderNodeById(selectedSection, item.folderId);
+        const linkedParent = linkedNode?.parentId ? getFolderNodeById(selectedSection, linkedNode.parentId) : null;
+        const idMatchesLegacyPath = !!linkedNode &&
+          (!itemFolder || getFolderNameValue(linkedNode.name) === itemFolder) &&
+          (!itemParentForIdentity || getFolderNameValue(linkedParent?.name) === itemParentForIdentity);
+        if (idMatchesLegacyPath) return !!selectedId && String(item.folderId) === String(selectedId);
+        // ناسمه/زوړ folderId باید درس پټ نه کړي؛ لاندې د پخواني نومي مسیر له مخې خوندي fallback شته.
+      }
       if (String(item.id || '').startsWith('copy-')) return false;
-      const itemFolder = getFolderNameValue(item.folder);
-      const itemParentForIdentity = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const identityMatches = getFolderIdentityNodes(selectedSection).filter(node => {
         if (getFolderNameValue(node.name) !== itemFolder) return false;
         const parentNode = node.parentId ? getFolderNodeById(selectedSection, node.parentId) : null;

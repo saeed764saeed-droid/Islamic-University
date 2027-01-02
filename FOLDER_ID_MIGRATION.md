@@ -30,10 +30,10 @@ The app migrates folder metadata in memory and persists it through the existing 
 On app load, the identity migration now includes every configured academic section, default section folders, saved root/child folders, nested-folder metadata, special hadith-book child folders, and legacy lesson/book folder references. Existing lesson records are read only to discover missing folder nodes; lesson records are not rewritten, duplicated, or deleted. The migrated folder metadata is persisted locally. Cloud-provided folder metadata is normalized before local persistence. Legacy records that contain only an ambiguous parent name are not force-attached to an arbitrary same-named folder.
 
 
-## Lesson ID backfill (schema v4)
+## Recovery corrections (schema v5)
 
-On local data load, after the folder identity tree is normalized and saved, legacy lesson/material records are backfilled with `folderId` only when their section, folder name, and immediate parent name resolve to exactly one node. Existing `folderId` values are left unchanged. General materials, deleted-folder records, and historical records whose IDs start with `copy-` are not reassigned. Ambiguous or incomplete paths remain untouched and are reported to the application log; the migration never guesses between same-named folders. The backfill is idempotent and preserves every record and all legacy fields.
+The automatic local rewrite of legacy lesson `folderId` values has been removed. Legacy lesson records are no longer rewritten during app startup. When a stored `folderId` does not resolve to a folder whose name and available parent name agree with the lesson's legacy folder fields, folder listing and counting fall back to the legacy folder path rather than hiding the lesson.
 
-Copied root branches assign fresh IDs to every descendant and mark every node in the cloned branch as `copyOnly`; lesson records are not cloned or reassigned to the copied branch.
+Copied-tree membership is determined by walking the parent chain from each node. Only the copied root needs the `copyOnly` marker; descendants inherit copied-tree membership through their ancestors. This keeps copied branches independent without requiring every descendant to carry a separate marker.
 
-The migration runs against the app's local `global` library data on device load. This source change does not claim to have migrated a deployed Cloudflare account or verified production data; that requires a separately authorized deployment/data migration and a backup of the live database.
+The folder-node lookup helper is defined explicitly and is used by nested-folder matching. This correction does not delete or duplicate lessons, books, or attachments. It does not migrate or alter a deployed Cloudflare database; the app must still be tested against a backup of the live data.
