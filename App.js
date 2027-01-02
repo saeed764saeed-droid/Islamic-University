@@ -8727,12 +8727,6 @@ async function deleteGlobalItem(id) {
     return Array.isArray(tree?.nodes) ? tree.nodes : [];
   }
 
-  // د ID له مخې د فولډر نوډ خوندي موندل؛ د nested فولډرونو فلټر او شمېرنه پرې تکیه کوي.
-  function getFolderNodeById(section, folderId) {
-    if (!folderId) return null;
-    return getFolderIdentityNodes(section).find(node => String(node.id) === String(folderId)) || null;
-  }
-
   function getFolderNodeIdByName(section, name, parentId = null) {
     const cleanName = getFolderNameValue(name);
     if (!cleanName) return '';
@@ -9672,19 +9666,11 @@ async function deleteGlobalItem(id) {
         const parentNode = node.parentId ? byId.get(String(node.parentId)) : null;
         const own = globalItems.filter(item => {
           if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
-          const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
-          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-          if (item.folderId) {
-            const linkedNode = byId.get(String(item.folderId));
-            const linkedParent = linkedNode?.parentId ? byId.get(String(linkedNode.parentId)) : null;
-            const idMatchesLegacyPath = !!linkedNode &&
-              getFolderNameValue(linkedNode.name) === itemFolder &&
-              (!itemParent || getFolderNameValue(linkedParent?.name) === itemParent);
-            if (idMatchesLegacyPath) return String(item.folderId) === key;
-            // که ID له زوړ نومي مسیر سره نه سمون خوري، د legacy اړیکې له مخې شمېرنه وکړه.
-          }
+          if (item.folderId) return String(item.folderId) === key;
           // پخواني copy- ریکارډونه ساتل کېږي، خو د اصلي ونې په شمېر کې نه ګډېږي.
           if (String(item.id || '').startsWith('copy-')) return false;
+          const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
           const legacyMatches = identityNodes.filter(candidate => {
             if (getFolderNameValue(candidate.name) !== itemFolder) return false;
             const candidateParent = candidate.parentId ? byId.get(String(candidate.parentId)) : null;
@@ -10501,18 +10487,10 @@ async function deleteGlobalItem(id) {
     }[selectedName] || []) : [];
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
-      const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
-      const itemParentForIdentity = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-      if (item.folderId) {
-        const linkedNode = getFolderNodeById(selectedSection, item.folderId);
-        const linkedParent = linkedNode?.parentId ? getFolderNodeById(selectedSection, linkedNode.parentId) : null;
-        const idMatchesLegacyPath = !!linkedNode &&
-          (!itemFolder || getFolderNameValue(linkedNode.name) === itemFolder) &&
-          (!itemParentForIdentity || getFolderNameValue(linkedParent?.name) === itemParentForIdentity);
-        if (idMatchesLegacyPath) return !!selectedId && String(item.folderId) === String(selectedId);
-        // ناسمه/زوړ folderId باید درس پټ نه کړي؛ لاندې د پخواني نومي مسیر له مخې خوندي fallback شته.
-      }
+      if (item.folderId) return !!selectedId && String(item.folderId) === String(selectedId);
       if (String(item.id || '').startsWith('copy-')) return false;
+      const itemFolder = getFolderNameValue(item.folder);
+      const itemParentForIdentity = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const identityMatches = getFolderIdentityNodes(selectedSection).filter(node => {
         if (getFolderNameValue(node.name) !== itemFolder) return false;
         const parentNode = node.parentId ? getFolderNodeById(selectedSection, node.parentId) : null;
