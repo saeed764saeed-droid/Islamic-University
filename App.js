@@ -1093,6 +1093,7 @@ export default function App() {
   const [selectedSection, setSelectedSection] = useState('');
   const [selectedFolder, setSelectedFolder] = useState('');
   const [selectedFolderParent, setSelectedFolderParent] = useState('');
+  const [selectedFolderId, setSelectedFolderId] = useState('');
   const [folderLessonVisibleLimit, setFolderLessonVisibleLimit] = useState(50);
   const [subfolderVisibleLimit, setSubfolderVisibleLimit] = useState(24);
   const [selectedItem, setSelectedItem] = useState(null);
@@ -2821,7 +2822,20 @@ export default function App() {
       setSittaData(values.sitta || {});
       setAdhkarReminders(values.adhkarReminders || []);
       setScholarNames(values.scholarNames || []);
-      setFolderAdmin(old => ensureFolderIdentityModel({ ...old, ...(values.folderAdmin || {}) }));
+      const migratedFolderAdmin = ensureFolderIdentityModel({ ...folderAdminRef.current, ...(values.folderAdmin || {}) }, values.global || []);
+      folderAdminRef.current = migratedFolderAdmin;
+      setFolderAdmin(migratedFolderAdmin);
+      await saveData(STORAGE.folderAdmin, migratedFolderAdmin);
+      const lessonFolderMigration = migrateLegacyLessonFolderIds(migratedFolderAdmin, values.global || []);
+      if (lessonFolderMigration.migrated > 0) {
+        // د فولډر ونې له ثبت وروسته درسونه محلي ذخیرې ته لیکو؛ دا عملیات هېڅ ریکارډ نه حذفوي.
+        const savedMigratedLessons = await saveData(STORAGE.global, lessonFolderMigration.items);
+        if (savedMigratedLessons) setGlobalItems(lessonFolderMigration.items);
+        else console.error('Legacy lesson folderId backfill could not be persisted; original lesson data remains intact.');
+      }
+      if (lessonFolderMigration.unresolved > 0) {
+        console.warn(`Folder ID migration left ${lessonFolderMigration.unresolved} legacy lesson records unresolved because their folder path was ambiguous or missing.`);
+      }
       setSharedResources(values.sharedResources || []);
       setCustomSittaBooks(values.customSittaBooks || []);
       setScholarTaxonomy(values.scholarTaxonomy || {});
@@ -3064,8 +3078,9 @@ export default function App() {
           setFolderAdmin(localPending);
         } else {
           folderAdminPendingSyncRef.current = null;
-          setFolderAdmin(ensureFolderIdentityModel(config.folderAdmin));
-          await saveData(STORAGE.folderAdmin, config.folderAdmin);
+          const migrated = ensureFolderIdentityModel(config.folderAdmin, globalItems);
+          setFolderAdmin(migrated);
+          await saveData(STORAGE.folderAdmin, migrated);
         }
       }
       if (Array.isArray(config.scholarNames)) { setScholarNames(config.scholarNames); await saveData(STORAGE.scholarNames, config.scholarNames); }
@@ -3100,13 +3115,11 @@ export default function App() {
             setFolderAdmin(pendingValue);
             saveData(STORAGE.folderAdmin, pendingValue);
           } else {
-            setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : ensureFolderIdentityModel(config.folderAdmin));
-            saveData(STORAGE.folderAdmin, config.folderAdmin);
+            setFolderAdmin(old => { const migrated = ensureFolderIdentityModel(config.folderAdmin, globalItems); saveData(STORAGE.folderAdmin, migrated); return JSON.stringify(old) === JSON.stringify(migrated) ? old : migrated; });
           }
         } else {
           folderAdminPendingSyncRef.current = null;
-          setFolderAdmin(old => JSON.stringify(old) === JSON.stringify(config.folderAdmin) ? old : ensureFolderIdentityModel(config.folderAdmin));
-          saveData(STORAGE.folderAdmin, config.folderAdmin);
+          setFolderAdmin(old => { const migrated = ensureFolderIdentityModel(config.folderAdmin, globalItems); saveData(STORAGE.folderAdmin, migrated); return JSON.stringify(old) === JSON.stringify(migrated) ? old : migrated; });
         }
       }
       if (Array.isArray(config.scholarNames)) {
@@ -4687,7 +4700,7 @@ export default function App() {
     }
     const inferredFileTitle = formAudioTracks[0]?.name || ((formPDF || formVideo) ? String(formDescription || '').trim() : '') || formAttachments[0]?.name || '';
     const existingForTitle = editingGlobalItemId ? globalItems.find(item => item.id === editingGlobalItemId) : null;
-    const sameFolderItems = globalItems.filter(item => item.id !== editingGlobalItemId && item.section === selectedSection && item.folder === selectedFolder && (item.folderParent || '') === (formFolderParentChoice || '') && (item.scholar || '') === (formScholar || existingForTitle?.scholar || ''));
+    const sameFolderItems = globalItems.filter(item => item.id !== editingGlobalItemId && item.section === selectedSection && (item.folderId && selectedFolderId ? String(item.folderId) === String(selectedFolderId) : item.folder === selectedFolder && (item.folderParent || '') === (formFolderParentChoice || '')) && (item.scholar || '') === (formScholar || existingForTitle?.scholar || ''));
     const automaticTitle = `بیان ${String(sameFolderItems.length + 1).padStart(3, '0')}`;
     // د اصلاح پر مهال تش نوم پخوانی نوم ساتي؛ د نوي درس لپاره تش نوم اتومات شمېره اخلي.
     const effectiveFormTitle = String(formTitle || '').trim() || inferredFileTitle || existingForTitle?.title || automaticTitle;
@@ -4775,6 +4788,7 @@ export default function App() {
         pdfPage: parsedOptionalPdfPage,
         section: selectedSection,
         folder: selectedFolder,
+        folderId: existingBook?.folderId || selectedFolderId || getFolderNodeIdByName(selectedSection, selectedFolder, null),
         folderParent: formFolderParentChoice || '',
         resourceType: 'arabicAcademicBook',
         createdAt: existingBook?.createdAt || new Date().toISOString()
@@ -4844,6 +4858,7 @@ export default function App() {
       permission: formPermission.trim(),
       section: quranMode ? 'قرآن کریم او علوم القرآن' : selectedSection,
       folder: quranMode ? 'قرآن کریم' : selectedFolder,
+      folderId: quranMode ? '' : (existingItem?.folderId || selectedFolderId || getFolderNodeIdByName(selectedSection, selectedFolder, null)),
       folderParent: quranMode ? '' : (formFolderParentChoice || ''),
       isGeneralMaterial: !!generalMaterialsScope || !!existingItem?.isGeneralMaterial,
       generalScope: generalMaterialsScope || existingItem?.generalScope || '',
@@ -4866,7 +4881,7 @@ export default function App() {
     const isPublicNumbered = row => row && !row.isPrivate && !row.isPremium && !row.premiumOnly && !row.premiumCourseId && !row.premiumLessonId && row.accessType !== 'private' && row.visibility !== 'private' && !row.isGeneralMaterial && row.resourceType !== 'arabicAcademicBook';
     const maxOrder = (rows, field) => rows.reduce((max, row, index) => Math.max(max, Number(row[field] ?? row.sortOrder ?? index)), -1);
     const sameSectionScope = !!existingItem && canonicalSection(existingItem.section) === canonicalSection(newItem.section);
-    const sameFolderScope = sameSectionScope && String(existingItem.folder || '') === String(newItem.folder || '') && String(existingItem.folderParent || '') === String(newItem.folderParent || '');
+    const sameFolderScope = sameSectionScope && (existingItem.folderId && newItem.folderId ? String(existingItem.folderId) === String(newItem.folderId) : String(existingItem.folder || '') === String(newItem.folder || '') && String(existingItem.folderParent || '') === String(newItem.folderParent || ''));
     const sameScholarScope = sameFolderScope && String(existingItem.scholar || '') === String(newItem.scholar || '');
     const targetSectionRows = globalItems.filter(row => isPublicNumbered(row) && String(row.id) !== String(newItem.id) && canonicalSection(row.section) === canonicalSection(newItem.section));
     const targetFolderRows = targetSectionRows.filter(row => String(row.folder || '') === String(newItem.folder || '') && String(row.folderParent || '') === String(newItem.folderParent || ''));
@@ -8537,74 +8552,251 @@ async function deleteGlobalItem(id) {
 
   // د ټولو علمي فولډرونو لپاره د ID-محور ونې مهاجرت. زاړه name-based fields د backward compatibility لپاره ساتل کېږي؛
   // نوی folderTreeById د هر فولډر یوازینی هویت او parentId ثبتوي. درسونه/مواد په دې مهاجرت کې نه لمس کېږي.
-  function ensureFolderIdentityModel(input = {}) {
+  function ensureFolderIdentityModel(input = {}, legacyItems = globalItems) {
     const admin = input && typeof input === 'object' ? input : {};
-    const sectionFolders = { ...(admin.sectionFolders || {}) };
+    const savedSectionFolders = { ...(admin.sectionFolders || {}) };
     const nested = admin.nestedFolderChildren || {};
+    const items = Array.isArray(legacyItems) ? legacyItems : [];
+    const makeId = () => `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
+    const quranExtraFolderIds = { ...(admin.quranExtraFolderIds || {}) };
+    Object.entries(admin.quranExtra || {}).forEach(([typeKey, names]) => {
+      const currentIds = { ...(quranExtraFolderIds[typeKey] || {}) };
+      (Array.isArray(names) ? names : []).map(getFolderNameValue).filter(Boolean).forEach(name => {
+        if (!currentIds[name]) currentIds[name] = makeId();
+      });
+      quranExtraFolderIds[typeKey] = currentIds;
+    });
+
     const previousTrees = admin.folderTreeById || {};
     const nextTrees = { ...previousTrees };
-    const makeId = () => `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
     const clean = value => getFolderNameValue(value);
+    const allSections = new Set([
+      ...SECTIONS.map(canonicalSection),
+      ...Object.keys(SECTION_FOLDER_TREE || {}).map(canonicalSection),
+      ...Object.keys(savedSectionFolders).map(canonicalSection),
+      ...Object.keys(nested).map(canonicalSection),
+      ...items.map(item => canonicalSection(item?.section)).filter(Boolean)
+    ]);
 
-    for (const section of new Set([...Object.keys(sectionFolders), ...Object.keys(nested)])) {
-      const rows = normalizeFolderRows(sectionFolders[section] || []);
+    for (const section of allSections) {
+      const deleted = admin.deletedDefaultFolders?.[section] || {};
+      const deletedRoots = new Set(Array.isArray(deleted.roots) ? deleted.roots.map(clean) : []);
+      const defaults = normalizeFolderRows(SECTION_FOLDER_TREE[section] || [])
+        .filter(row => !deletedRoots.has(clean(row.name)));
+      const savedRows = normalizeFolderRows(savedSectionFolders[section] || []);
+      const rows = normalizeFolderRows([...defaults, ...savedRows]);
       const oldTree = previousTrees[section] || {};
       const oldNodes = Array.isArray(oldTree.nodes) ? oldTree.nodes : Object.values(oldTree.nodes || {});
       const oldByPath = new Map(oldNodes.filter(node => node?.legacyPath).map(node => [node.legacyPath, node]));
       const nodes = [];
       const byParentAndName = new Map();
-      const addNode = (name, parentId, legacyPath, sortOrder, existingId = '') => {
+      const addNode = (name, parentId, legacyPath, sortOrder, existingId = '', copyOnly = false) => {
         const normalizedName = clean(name);
         if (!normalizedName) return null;
-        const dedupeKey = `${parentId || 'ROOT'}\\u0000${normalizedName}`;
-        if (byParentAndName.has(dedupeKey)) return byParentAndName.get(dedupeKey);
+        const dedupeKey = `${parentId || 'ROOT'}\u0000${normalizedName}`;
+        if (byParentAndName.has(dedupeKey)) {
+          const found = byParentAndName.get(dedupeKey);
+          if (!found.id && existingId) found.id = String(existingId);
+          return found;
+        }
         const previous = oldByPath.get(legacyPath);
         const id = String(existingId || previous?.id || makeId());
-        const node = { id, section, name: normalizedName, parentId: parentId || null, legacyPath, sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : nodes.length };
+        const node = {
+          id, section, name: normalizedName, parentId: parentId || null, legacyPath,
+          sortOrder: Number.isFinite(Number(sortOrder)) ? Number(sortOrder) : nodes.length,
+          copyOnly: !!(copyOnly || previous?.copyOnly), identityManaged: true
+        };
         nodes.push(node);
         byParentAndName.set(dedupeKey, node);
         return node;
       };
 
-      const roots = rows.map((row, index) => addNode(row.name, null, `${section}::${row.name}`, index, row.id));
-      // لومړی د root.children ټول مستقیم ماشومان ثبت کړه.
+      const roots = rows.map((row, index) => addNode(row.name, null, `${section}::${clean(row.name)}`, index, row.id, row.folderCopyOnly === true));
+      const findByName = (name, parentId) => nodes.filter(node => node.name === clean(name) && (parentId === undefined || String(node.parentId || '') === String(parentId || '')));
+      // ثبت مستقیم ماشومان له root.children.
       rows.forEach((row, rootIndex) => {
         const root = roots[rootIndex];
-        (row.children || []).forEach((child, childIndex) => addNode(child, root?.id, `${section}::${row.name}::${clean(child)}`, childIndex));
+        (row.children || []).forEach((child, childIndex) => {
+          const childName = clean(child?.name ?? child);
+          const childId = child && typeof child === 'object' ? child.id : '';
+          addNode(childName, root?.id, `${root?.legacyPath || section}::${childName}`, childIndex, childId, child?.folderCopyOnly === true);
+        });
       });
 
-      // د nestedFolderChildren زړې لارې د parent name + grandparent name له مخې resolve کېږي.
-      // که والد مبهم وي، د معلوماتو د غلط تړلو پر ځای legacy ریکارډ ساتل کېږي.
-      let pendingNested = Object.entries(nested[section] || {});
-      // ژورې لارې په څو پړاوونو کې resolve کړه؛ د object د key ترتیب د پوړونو د ترتیب تضمین نه کوي.
-      for (let pass = 0; pass <= pendingNested.length && pendingNested.length; pass += 1) {
-        const unresolved = [];
-        let resolvedCount = 0;
-        for (const [pathKey, childValues] of pendingNested) {
-          const parts = String(pathKey).split('::').map(clean);
-          const parentName = parts.pop();
-          const grandparentName = parts.pop() || '';
-          const candidates = nodes.filter(node => node.name === parentName && (grandparentName
-            ? nodes.find(parent => parent.id === node.parentId)?.name === grandparentName
-            : node.parentId == null));
-          if (candidates.length !== 1) { unresolved.push([pathKey, childValues]); continue; }
-          const parent = candidates[0];
-          (Array.isArray(childValues) ? childValues : []).forEach((child, index) => {
-            const childName = clean(child);
-            if (!childName) return;
-            addNode(childName, parent.id, `${parent.legacyPath}::${childName}`, index, child && typeof child === 'object' ? child.id : '');
-          });
-          resolvedCount += 1;
+      // د nestedFolderChildren هره پخوانۍ لاره د والد-ماشوم په تسلسل حل کړه.
+      for (const [pathKey, childValues] of Object.entries(nested[section] || {})) {
+        const pathParts = String(pathKey).split('::').map(clean).filter(Boolean);
+        let parent = null;
+        for (const part of pathParts) {
+          const candidates = parent
+            ? findByName(part, parent.id)
+            : findByName(part, null);
+          if (candidates.length !== 1) { parent = null; break; }
+          parent = candidates[0];
         }
-        pendingNested = unresolved;
-        if (!resolvedCount) break;
+        if (!parent) {
+          // که د زاړه نومي path والد مبهم وي، هره برخه بیا هم ID اخلي؛ خو د اټکل له مخې root ته نه پورته کېږي.
+          let hiddenParent = null;
+          let hiddenPath = section;
+          for (const part of pathParts) {
+            hiddenPath = `${hiddenPath}::${part}`;
+            let candidate = hiddenParent ? findByName(part, hiddenParent.id) : [];
+            if (candidate.length !== 1) {
+              const previous = oldByPath.get(hiddenPath);
+              const hiddenNode = {
+                id: String(previous?.id || makeId()), section, name: part,
+                parentId: hiddenParent?.id || null, legacyPath: hiddenPath,
+                sortOrder: nodes.length, identityManaged: true,
+                hiddenFromRoot: true, needsParentResolution: true
+              };
+              nodes.push(hiddenNode);
+              candidate = [hiddenNode];
+            }
+            hiddenParent = candidate[0];
+          }
+          parent = hiddenParent;
+        }
+        (Array.isArray(childValues) ? childValues : []).forEach((child, index) => {
+          const childName = clean(child?.name ?? child);
+          const childId = child && typeof child === 'object' ? child.id : '';
+          const childNode = addNode(childName, parent.id, `${parent.legacyPath}::${childName}`, index, childId, child?.folderCopyOnly === true);
+          if (childNode && parent.hiddenFromRoot) { childNode.hiddenFromRoot = true; childNode.needsParentResolution = true; }
+        });
       }
 
-      nextTrees[section] = { version: 1, nodes, rootIds: nodes.filter(node => !node.parentId).map(node => node.id), migratedAt: oldTree.migratedAt || new Date().toISOString() };
-      // د root row ID د نوې ونې له ID سره برابر ساتل کېږي؛ children legacy names پاتې کېږي.
-      sectionFolders[section] = rows.map((row, index) => ({ ...row, id: roots[index]?.id || row.id }));
+      // د حدیثو ځانګړي کتابونو او نورو ثبت شوو ځانګړو والدینو ماشومان هم ID اخلي.
+      for (const [parentName, childValues] of Object.entries(admin.hadithLessonBookFolders || {})) {
+        const parents = findByName(parentName);
+        if (parents.length === 1) {
+          (Array.isArray(childValues) ? childValues : []).forEach((child, index) => {
+            const childName = clean(child?.name ?? child);
+            addNode(childName, parents[0].id, `${parents[0].legacyPath}::${childName}`, index, child?.id || '');
+          });
+        }
+      }
+
+      // زاړه درسونه/کتابونه د فولډرونو د ورک ID د موندلو لپاره یوازې لوستل کېږي؛ هېڅ درس نه بدلېږي.
+      const sectionItems = items.filter(item => canonicalSection(item?.section) === section && !item?.deletedFolderId);
+      for (const item of sectionItems) {
+        const folderName = clean(item.folder ?? item.folderName ?? item.folder_name);
+        const parentName = clean(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.generalParentFolder);
+        if (!folderName) continue;
+        if (item.folderId && nodes.some(node => String(node.id) === String(item.folderId))) continue;
+        if (parentName) {
+          let parents = findByName(parentName);
+          if (parents.length === 0) {
+            const parent = addNode(parentName, null, `${section}::${parentName}`, nodes.length, '', false);
+            parents = parent ? [parent] : [];
+          }
+          // د زړو parent-name فیلډونو له مخې یوازې یو مبهم نه‌والی نه لرونکی والد کاروو.
+          if (parents.length === 1) {
+            const parent = parents[0];
+            addNode(folderName, parent.id, `${parent.legacyPath}::${folderName}`, nodes.filter(node => String(node.parentId || '') === String(parent.id)).length, item.folderId || '');
+          } else if (parents.length > 1) {
+            // د ورته نوم لرونکو والدینو ترمنځ اټکل نه کوو؛ پخوانی فولډر پټ unresolved node کې ID اخلي.
+            const unresolvedParentId = `unresolved_${section}_${encodeURIComponent(parentName)}`;
+            let unresolvedParent = nodes.find(node => String(node.id) === unresolvedParentId);
+            if (!unresolvedParent) {
+              unresolvedParent = { id: unresolvedParentId, section, name: parentName, parentId: null, legacyPath: `${section}::unresolved::${parentName}`, sortOrder: nodes.length, identityManaged: true, hiddenFromRoot: true, needsParentResolution: true };
+              nodes.push(unresolvedParent);
+            }
+            const unresolvedChild = addNode(folderName, unresolvedParent.id, `${unresolvedParent.legacyPath}::${folderName}`, 0, item.folderId || '');
+            if (unresolvedChild) { unresolvedChild.hiddenFromRoot = true; unresolvedChild.needsParentResolution = true; }
+          }
+        } else if (!findByName(folderName).some(node => node.parentId)) {
+          // که نوم د بل ثبت شوي ماشوم په توګه پېژندل شوی وي، root ته یې مه پورته کوه.
+          const isKnownChild = nodes.some(node => node.name === folderName && !!node.parentId);
+          if (!isKnownChild) addNode(folderName, null, `${section}::${folderName}`, nodes.filter(node => !node.parentId).length, item.folderId || '');
+        }
+      }
+
+      // پخواني explicit ID nodes چې د legacy name map کې نه راګرځي، خوندي ساتو.
+      const generatedIds = new Set(nodes.map(node => String(node.id)));
+      const preservedExplicit = oldNodes.filter(node => node?.identityManaged === true && !generatedIds.has(String(node.id)));
+      const allNodes = [...nodes, ...preservedExplicit];
+      nextTrees[section] = {
+        version: 3,
+        nodes: allNodes,
+        rootIds: allNodes.filter(node => !node.parentId && !node.hiddenFromRoot).map(node => node.id),
+        migratedAt: oldTree.migratedAt || new Date().toISOString()
+      };
+      savedSectionFolders[section] = rows.map((row, index) => ({ ...row, id: roots[index]?.id || row.id }));
     }
-    return { ...admin, sectionFolders, folderTreeById: nextTrees, folderTreeSchemaVersion: 1 };
+    return {
+      ...admin,
+      sectionFolders: savedSectionFolders,
+      folderTreeById: nextTrees,
+      quranExtraFolderIds,
+      folderTreeSchemaVersion: 3
+    };
+  }
+
+
+  // د پخوانیو درسونو/کتابونو لپاره یو ځل، خوندي او تکرار-منونکی backfill:
+  // یوازې هغه legacy اړیکه ID ته اړوو چې د برخې + فولډر نوم + مستقیم والد له مخې یوازینۍ وي.
+  // د مبهمو نومونو او پخوانیو copy- ریکارډونو لپاره اټکل نه کوو؛ اصلي ریکارډونه نه حذفېږي.
+  function migrateLegacyLessonFolderIds(admin, sourceItems) {
+    const items = Array.isArray(sourceItems) ? sourceItems : [];
+    const trees = admin?.folderTreeById || {};
+    let migrated = 0;
+    let unresolved = 0;
+    const nextItems = items.map(item => {
+      if (!item || typeof item !== 'object' || item.isGeneralMaterial || item.deletedFolderId) return item;
+      if (item.folderId || String(item.id || '').startsWith('copy-')) return item;
+      const section = canonicalSection(item.section);
+      const nodes = Array.isArray(trees[section]?.nodes) ? trees[section].nodes : [];
+      const folderName = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+      const parentName = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
+      if (!folderName) return item;
+      const candidates = nodes.filter(node => {
+        if (getFolderNameValue(node.name) !== folderName) return false;
+        const parent = node.parentId ? nodes.find(candidate => String(candidate.id) === String(node.parentId)) : null;
+        return parentName ? !!parent && getFolderNameValue(parent.name) === parentName : !parent;
+      });
+      if (candidates.length === 1) {
+        migrated += 1;
+        return { ...item, folderId: String(candidates[0].id) };
+      }
+      unresolved += 1;
+      return item;
+    });
+    return { items: nextItems, migrated, unresolved };
+  }
+
+  function getFolderIdentityNodes(section) {
+    const tree = folderAdmin.folderTreeById?.[canonicalSection(section)];
+    return Array.isArray(tree?.nodes) ? tree.nodes : [];
+  }
+
+  function getFolderNodeIdByName(section, name, parentId = null) {
+    const cleanName = getFolderNameValue(name);
+    if (!cleanName) return '';
+    const nodes = getFolderIdentityNodes(section);
+    const matches = nodes.filter(node =>
+      getFolderNameValue(node.name) === cleanName &&
+      (parentId ? String(node.parentId || '') === String(parentId) : !node.parentId)
+    );
+    if (matches.length === 1) return String(matches[0].id);
+    if (!parentId) {
+      const root = normalizeFolderRows(folderAdmin.sectionFolders?.[canonicalSection(section)] || [])
+        .find(row => getFolderNameValue(row.name) === cleanName);
+      if (root?.id) return String(root.id);
+    }
+    return '';
+  }
+
+  function isFolderInsideCopiedTree(section, folderId) {
+    if (!folderId) return false;
+    const nodes = getFolderIdentityNodes(section);
+    const byId = new Map(nodes.map(node => [String(node.id), node]));
+    let current = byId.get(String(folderId));
+    const visited = new Set();
+    while (current && !visited.has(String(current.id))) {
+      visited.add(String(current.id));
+      if (current.copyOnly === true) return true;
+      current = current.parentId ? byId.get(String(current.parentId)) : null;
+    }
+    return false;
   }
 
   // د پخوانیو/نویو ذخیره شویو دواړو جوړښتونو ملاتړ: child کېدای شي متن وي یا {name: ...} object.
@@ -8936,13 +9128,14 @@ async function deleteGlobalItem(id) {
   async function copyManagedFolder(level, name) {
     if (!requireCloudflarePermission('manageFolders')) return;
     const section = canonicalSection(selectedSection);
-    const rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
-    const nestedMap = { ...(folderAdmin.nestedFolderChildren || {}) };
+    let rows = getSectionFolders(selectedSection).map(row => ({ ...row, children: Array.isArray(row.children) ? [...row.children] : undefined }));
+    const identityBase = ensureFolderIdentityModel({ ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows } });
+    rows = normalizeFolderRows(identityBase.sectionFolders?.[section] || rows);
+    const nestedMap = { ...(identityBase.nestedFolderChildren || {}) };
     const sectionNested = { ...(nestedMap[section] || {}) };
-    const copiedItems = [];
-    const idMap = {};
     let copiedFolderName = '';
     let copiedRootName = '';
+    let copiedRootId = '';
     let sourceFolderName = name;
     let sourceParentName = '';
     let targetParentName = '';
@@ -8951,12 +9144,18 @@ async function deleteGlobalItem(id) {
       const sourceRoot = rows.find(row => row.name === name);
       if (!sourceRoot) return;
       copiedRootName = makeCopyName(name, rows.map(row => row.name));
+      copiedRootId = `folder-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
       sourceFolderName = name;
       sourceParentName = '';
       targetParentName = '';
-      rows.push({ ...sourceRoot, id: `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, name: copiedRootName, children: [...(sourceRoot.children || [])] });
+      rows.push({
+        ...sourceRoot,
+        id: copiedRootId,
+        name: copiedRootName,
+        folderCopyOnly: true,
+        children: [...(sourceRoot.children || [])]
+      });
     } else if (screen === 'sectionFolder' && selectedFolderParent) {
-      // په درېیم او نورو پوړونو کې د اوسني فولډر تر ټولو نږدې والد کاروو.
       sourceParentName = getFolderNameValue(selectedFolder);
       targetParentName = sourceParentName;
       const parentParent = getFolderNameValue(selectedFolderParent);
@@ -8988,8 +9187,7 @@ async function deleteGlobalItem(id) {
       if (children.length) sectionNested[targetKey] = [...children];
       for (const child of children) collect(child, sourceFolder, child, targetFolder, depth + 1);
     };
-    collect(sourceFolderName, sourceParentName, targetRootName, targetParentName);
-    // د اصلي فولډر لومړۍ کچه په root.children کې ساتل کېږي؛ د هر ماشوم ژور پوړ له nestedFolderChildren څخه راځي.
+
     if (level === 'root') {
       const sourceRoot = rows.find(row => row.name === name);
       const clonedRoot = rows.find(row => row.name === copiedRootName);
@@ -8997,6 +9195,7 @@ async function deleteGlobalItem(id) {
       if (clonedRoot) clonedRoot.children = [...firstLevel];
       for (const child of firstLevel) collect(child, name, child, copiedRootName);
     } else {
+      collect(sourceFolderName, sourceParentName, targetRootName, targetParentName);
       const sourceKey = `${sourceParentName}::${name}`;
       const targetKey = `${targetParentName}::${targetRootName}`;
       const children = (sectionNested[sourceKey] || []).map(getFolderNameValue).filter(Boolean);
@@ -9004,63 +9203,63 @@ async function deleteGlobalItem(id) {
       for (const child of children) collect(child, name, child, targetRootName);
     }
 
-    // لومړی د ټولو کاپي کېدونکو درسونو نوي ID ګانې جوړوو، بیا د کتاب/Track اړیکې تازه کوو.
-    const sourceRows = [];
-    for (const pair of pairs) {
-      const matches = globalItems.filter(item => {
-        if (!item || canonicalSection(item.section) !== section) return false;
-        if (getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name) !== pair.sourceFolder) return false;
-        const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName ?? item.generalParentFolder);
-        return itemParent === pair.sourceParent || (!itemParent && !!pair.sourceParent);
-      });
-      for (const item of matches) {
-        if (!idMap[item.id]) idMap[item.id] = `copy-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-        sourceRows.push({ item, pair });
-      }
-    }
-    for (const { item, pair } of sourceRows) {
-      const copied = JSON.parse(JSON.stringify(item));
-      copied.id = idMap[item.id];
-      copied.folder = pair.targetFolder;
-      const originalParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
-      copied.folderParent = originalParent === pair.sourceFolder ? pair.targetFolder : pair.targetParent;
-      if (Object.prototype.hasOwnProperty.call(item, 'generalParentFolder')) {
-        const originalGeneralParent = getFolderNameValue(item.generalParentFolder);
-        if (originalGeneralParent === pair.sourceFolder) copied.generalParentFolder = pair.targetFolder;
-        else if (originalGeneralParent === pair.sourceParent) copied.generalParentFolder = pair.targetParent;
-      }
-      if (Object.prototype.hasOwnProperty.call(item, 'folderName')) copied.folderName = pair.targetFolder;
-      if (Object.prototype.hasOwnProperty.call(item, 'folder_name')) copied.folder_name = pair.targetFolder;
-      if (item.bookId && idMap[item.bookId]) copied.bookId = idMap[item.bookId];
-      if (Array.isArray(copied.audioTracks)) copied.audioTracks = copied.audioTracks.map(track => ({ ...track, id: `copy-track-${Date.now()}-${Math.random().toString(36).slice(2, 7)}` }));
-      copiedItems.push(copied);
-    }
-
     nestedMap[section] = sectionNested;
-    const assignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
     const sectionOrder = { ...(folderAdmin.sectionOrder || {}) };
     for (const pair of pairs) {
       const sourceOrderKey = pair.sourceParent ? `${section}::${pair.sourceParent}::${pair.sourceFolder}` : `${section}::${pair.sourceFolder}`;
       const targetOrderKey = pair.targetParent ? `${section}::${pair.targetParent}::${pair.targetFolder}` : `${section}::${pair.targetFolder}`;
       if (Array.isArray(sectionOrder[sourceOrderKey])) sectionOrder[targetOrderKey] = [...sectionOrder[sourceOrderKey]];
-      const sourceAssignmentKey = `${section}::${pair.sourceParent}::${pair.sourceFolder}`;
-      const targetAssignmentKey = `${section}::${pair.targetParent}::${pair.targetFolder}`;
-      if (Array.isArray(assignments[sourceAssignmentKey])) {
-        assignments[targetAssignmentKey] = assignments[sourceAssignmentKey].map(row => {
-          const normalized = typeof row === 'string' ? { itemId: row } : row;
-          return idMap[normalized?.itemId] ? { ...normalized, itemId: idMap[normalized.itemId] } : normalized;
-        });
+    }
+
+    let nextFolderTreeById = { ...(identityBase.folderTreeById || {}) };
+    if (level === 'root' && copiedRootId) {
+      const currentTree = identityBase.folderTreeById?.[section] || {};
+      const currentNodes = Array.isArray(currentTree.nodes) ? currentTree.nodes : [];
+      const sourceRootRow = rows.find(row => row.name === name);
+      const sourceRootId = sourceRootRow?.id;
+      const sourceRootNode = currentNodes.find(node => String(node.id) === String(sourceRootId));
+      if (sourceRootNode) {
+        const newNodes = [];
+        const makeFolderId = () => `fld_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 11)}`;
+        const cloneBranch = (sourceNode, parentId, path, forcedId = '') => {
+          const id = forcedId || makeFolderId();
+          const clone = {
+            ...sourceNode,
+            id,
+            section,
+            parentId: parentId || null,
+            legacyPath: path,
+            identityManaged: true,
+            // د کاپي شوې ونې ټول اولادونه هم copyOnly دي؛ دا د سرچینې له ونې سره هېڅکله نه ګډېږي.
+            copyOnly: true,
+            sortOrder: Number(sourceNode.sortOrder) || 0
+          };
+          newNodes.push(clone);
+          const children = currentNodes
+            .filter(node => String(node.parentId || '') === String(sourceNode.id))
+            .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0));
+          children.forEach(child => cloneBranch(child, id, `${path}::${getFolderNameValue(child.name)}`));
+        };
+        cloneBranch(sourceRootNode, null, `${section}::${copiedRootName}`, copiedRootId);
+        nextFolderTreeById[section] = {
+          ...currentTree,
+          version: 2,
+          nodes: [...currentNodes, ...newNodes],
+          rootIds: [...(currentTree.rootIds || currentNodes.filter(node => !node.parentId).map(node => node.id)), copiedRootId]
+        };
       }
     }
-    const nextAdmin = { ...folderAdmin, sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows }, nestedFolderChildren: nestedMap, generalMaterialAssignments: assignments, sectionOrder };
-    if (!(await saveFolderAdmin(nextAdmin, 'manageFolders'))) return;
-    if (copiedItems.length && !(await saveGlobalItems([...copiedItems, ...globalItems]))) {
-      Alert.alert('نیمګړې کاپي', 'د فولډر جوړښت خوندي شو، خو د درسونو کاپي خوندي نه شوه. مهرباني وکړئ د سرور همغږي وګورئ.');
-      return;
-    }
-    Alert.alert('کاپي جوړه شوه', `«${targetRootName}» فولډر او د هغه تر ټولو ژور موجود فرعي جوړښت په همدې علمي برخه کې کاپي شو.`);
-  }
 
+    const nextAdmin = {
+      ...folderAdmin,
+      sectionFolders: { ...(folderAdmin.sectionFolders || {}), [section]: rows },
+      nestedFolderChildren: nestedMap,
+      sectionOrder,
+      folderTreeById: nextFolderTreeById
+    };
+    if (!(await saveFolderAdmin(nextAdmin, 'manageFolders'))) return;
+    Alert.alert('کاپي جوړه شوه', `«${targetRootName}» فولډر او د هغه ټول فرعي فولډرونه کاپي شول. درسونه او مواد نه دي کاپي شوي.`);
+  }
 
   const [audioPickerSelectedDay, setAudioPickerSelectedDay] = useState(new Date().getDate());
   function openAudioSchedulePicker() {
@@ -9315,7 +9514,7 @@ async function deleteGlobalItem(id) {
           if (!rows.some(row => row.name === 'نور پخواني مواد')) rows.push({ name: 'نور پخواني مواد' });
           const sectionFolders = { ...(folderAdmin.sectionFolders || {}), [canonicalSection(selectedSection)]: rows };
           if (!(await saveFolderAdmin({ ...folderAdmin, allahNames: current.filter(x => x !== name), deletedDefaultAllahNames, sectionFolders }, 'deleteFolders'))) return;
-          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name ? { ...item, folder: 'نور پخواني مواد' } : item);
+          const moved = globalItems.map(item => canonicalSection(item.section) === selectedSection && item.folder === name ? { ...item, folder: 'نور پخواني مواد', folderId: '' } : item);
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
           return;
         }
@@ -9340,7 +9539,7 @@ async function deleteGlobalItem(id) {
             if (canonicalSection(item.section) !== selectedSection) return item;
             const belongsToRoot = (item.folder === name && !item.folderParent) || item.folderParent === name || item.generalParentFolder === name;
             return belongsToRoot && (item.folder === name || childNames.includes(item.folder) || item.folderParent === name)
-              ? { ...item, folder: 'نور پخواني مواد', folderParent: '', generalParentFolder: '', deletedFolderId, deletedFolderOriginalName: item.folder || '', deletedFolderOriginalParent: item.folderParent || '' }
+              ? { ...item, folder: 'نور پخواني مواد', folderId: '', folderParent: '', generalParentFolder: '', deletedFolderId, deletedFolderOriginalName: item.folder || '', deletedFolderOriginalParent: item.folderParent || '' }
               : item;
           });
           if (moved.some((item, i) => item !== globalItems[i])) await saveGlobalItems(moved);
@@ -9490,7 +9689,44 @@ async function deleteGlobalItem(id) {
   }
 
   function getFolderItemCount(folder) {
-    // د فولډر کارت باید د خپل مستقیمو موادو ترڅنګ د ټولو اولادونو مواد هم وشمېري.
+    const rootId = folder?.id || getFolderNodeIdByName(selectedSection, folder?.name, null);
+    const identityNodes = getFolderIdentityNodes(selectedSection);
+    if (rootId && identityNodes.length) {
+      const byId = new Map(identityNodes.map(node => [String(node.id), node]));
+      const childrenByParent = new Map();
+      identityNodes.forEach(node => {
+        const parentKey = String(node.parentId || '');
+        if (!childrenByParent.has(parentKey)) childrenByParent.set(parentKey, []);
+        childrenByParent.get(parentKey).push(node);
+      });
+      const countById = (id, visited = new Set()) => {
+        const key = String(id);
+        const node = byId.get(key);
+        if (!node || visited.has(key)) return 0;
+        const nextVisited = new Set(visited);
+        nextVisited.add(key);
+        const parentNode = node.parentId ? byId.get(String(node.parentId)) : null;
+        const own = globalItems.filter(item => {
+          if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== canonicalSection(selectedSection)) return false;
+          if (item.folderId) return String(item.folderId) === key;
+          // پخواني copy- ریکارډونه ساتل کېږي، خو د اصلي ونې په شمېر کې نه ګډېږي.
+          if (String(item.id || '').startsWith('copy-')) return false;
+          const itemFolder = getFolderNameValue(item.folder ?? item.folderName ?? item.folder_name);
+          const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+          const legacyMatches = identityNodes.filter(candidate => {
+            if (getFolderNameValue(candidate.name) !== itemFolder) return false;
+            const candidateParent = candidate.parentId ? byId.get(String(candidate.parentId)) : null;
+            return candidateParent ? getFolderNameValue(candidateParent.name) === itemParent : (!itemParent || itemParent === itemFolder);
+          });
+          return legacyMatches.length === 1 && String(legacyMatches[0].id) === key && itemFolder === getFolderNameValue(node.name) &&
+            (parentNode ? itemParent === getFolderNameValue(parentNode.name) : (!itemParent || itemParent === getFolderNameValue(node.name)));
+        }).length;
+        const descendants = (childrenByParent.get(key) || []).reduce((sum, child) => sum + countById(child.id, nextVisited), 0);
+        return own + descendants;
+      };
+      return countById(rootId);
+    }
+    // د فولډر کارت باید د خپل مستقیمو موادو ترڅنګ د ټولو اولادونو مواد هم وشمېړي.
     // د visited مسیر د احتمالي دوراني/تکراري فولډر اړیکو له امله د لامتناهي recursion مخه نیسي.
     const countFolderTree = (currentFolder, parentPath = '', visited = new Set()) => {
       const folderName = getFolderNameValue(currentFolder?.name);
@@ -9554,7 +9790,7 @@ async function deleteGlobalItem(id) {
     const perform = async () => {
       const latest = folderAdminRef.current || base;
       const merged = { ...latest };
-      const mapKeys = new Set(['sectionFolders','nestedFolderChildren','folderTreeById','quranExtra','sectionOrder','generalMaterialAssignments','hadithLessonBookFolders']);
+      const mapKeys = new Set(['sectionFolders','nestedFolderChildren','folderTreeById','quranExtra','quranExtraFolderIds','sectionOrder','generalMaterialAssignments','hadithLessonBookFolders']);
       for (const key of Object.keys(next || {})) {
         if (JSON.stringify(next[key]) === JSON.stringify(base?.[key])) continue;
         if (key === 'sectionFolders' && next[key] && typeof next[key] === 'object' && !Array.isArray(next[key])) {
@@ -9621,7 +9857,7 @@ async function deleteGlobalItem(id) {
         }
       }
       // هر اداري ثبت د فولډرونو ID-محور ونې هم تازه کوي؛ د globalItems/درسونو هېڅ ریکارډ نه حذفېږي یا کاپي کېږي.
-      const identityReady = ensureFolderIdentityModel(merged);
+      const identityReady = ensureFolderIdentityModel(merged, globalItems);
       Object.assign(merged, identityReady);
       if (!requireCloudflarePermission(permission, 'ستاسو حساب د دې فولډر بدلون لپاره ځانګړې اجازه نه لري.')) return false;
       if (cloudflareUser && hasPermission(permission)) {
@@ -9663,7 +9899,8 @@ async function deleteGlobalItem(id) {
     const key = selectedAcademicType || 'تفسیر';
     const current = folderAdmin.quranExtra?.[key] || [];
     if (current.includes(name)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
-    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [key]: [...current, name] } });
+    const currentIds = { ...(folderAdmin.quranExtraFolderIds?.[key] || {}) };
+    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [key]: [...current, name] }, quranExtraFolderIds: { ...(folderAdmin.quranExtraFolderIds || {}), [key]: { ...currentIds, [name]: `qextra_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}` } } });
     if (saved) setNewAdminFolderName('');
   }
 
@@ -9673,33 +9910,17 @@ async function deleteGlobalItem(id) {
     const current = folderAdmin.quranExtra?.[typeKey] || [];
     const newName = makeCopyName(oldName, current);
     const nextList = [...current, newName];
-    const section = canonicalSection(selectedSection || 'قرآن کریم او علوم القرآن');
-    const sourceTopItems = globalItems.filter(item => canonicalSection(item.section) === section && item.folder === oldName && (item.folderParent || '') === '');
-    const sourceBookIds = sourceTopItems.filter(item => item.resourceType === 'arabicAcademicBook').map(item => item.id);
-    const sourceItems = globalItems.filter(item => sourceTopItems.some(source => source.id === item.id) || (item.bookId && sourceBookIds.includes(item.bookId)));
-    const idMap = {};
-    sourceItems.forEach(item => { idMap[item.id] = `copy-qextra-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`; });
-    const copiedItems = sourceItems.map(item => {
-      const copied = JSON.parse(JSON.stringify(item));
-      copied.id = idMap[item.id];
-      copied.folder = newName;
-      if (copied.bookId && idMap[copied.bookId]) copied.bookId = idMap[copied.bookId];
-      if (Array.isArray(copied.audioTracks)) copied.audioTracks = copied.audioTracks.map(track => ({ ...track, id: `copy-track-${Date.now()}-${Math.random().toString(36).slice(2, 8)}` }));
-      return copied;
+    const currentIds = { ...(folderAdmin.quranExtraFolderIds?.[typeKey] || {}) };
+    const nextIds = {
+      ...currentIds,
+      [newName]: `qextra_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`
+    };
+    const saved = await saveFolderAdmin({
+      ...folderAdmin,
+      quranExtra: { ...(folderAdmin.quranExtra || {}), [typeKey]: nextList },
+      quranExtraFolderIds: { ...(folderAdmin.quranExtraFolderIds || {}), [typeKey]: nextIds }
     });
-    const assignments = { ...(folderAdmin.generalMaterialAssignments || {}) };
-    const prefix = `${section}::${oldName}::`;
-    Object.keys(assignments).forEach(key => {
-      if (!key.startsWith(prefix)) return;
-      const targetKey = `${section}::${newName}::${key.slice(prefix.length)}`;
-      assignments[targetKey] = (assignments[key] || []).map(row => {
-        const normalized = typeof row === 'string' ? { itemId: row } : row;
-        return idMap[normalized.itemId] ? { ...normalized, itemId: idMap[normalized.itemId] } : { ...normalized };
-      });
-    });
-    await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [typeKey]: nextList }, generalMaterialAssignments: assignments });
-    if (copiedItems.length) await saveGlobalItems([...copiedItems, ...globalItems]);
-    Alert.alert('کاپي جوړه شوه', `«${oldName}» په «${newName}» نوم کاپي شو. اړوند کتابونه او درسونه هم کاپي شول؛ اصلي فولډر نه دی بدل شوی.`);
+    if (saved) Alert.alert('کاپي جوړه شوه', `«${oldName}» فولډر په «${newName}» نوم مستقل جوړ شو. هېڅ درس یا کتاب نه دی کاپي شوی.`);
   }
 
   async function copyAcademicBook(book) {
@@ -9740,7 +9961,10 @@ async function deleteGlobalItem(id) {
     const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
     if (current.some(x => x === name && x !== oldName)) { Alert.alert('خبرتیا', 'دا فولډر له مخکې شته.'); return; }
     const nextList = current.map(x => x === oldName ? name : x);
-    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList } }, 'renameFolders');
+    const currentIds = { ...(folderAdmin.quranExtraFolderIds?.[selectedAcademicType] || {}) };
+    const stableId = currentIds[oldName] || `qextra_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 9)}`;
+    delete currentIds[oldName]; currentIds[name] = stableId;
+    const saved = await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: nextList }, quranExtraFolderIds: { ...(folderAdmin.quranExtraFolderIds || {}), [selectedAcademicType]: currentIds } }, 'renameFolders');
     if (!saved) return;
     const sectionKey = canonicalSection(selectedSection || 'قرآن کریم او علوم القرآن');
     const updated = globalItems.map(item => item.folder === oldName && canonicalSection(item.section) === sectionKey ? { ...item, folder: name } : item);
@@ -9756,8 +9980,10 @@ async function deleteGlobalItem(id) {
         const current = folderAdmin.quranExtra?.[selectedAcademicType] || [];
         const deletedFolderId = `deleted-folder-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
         const deletedFolders = [...(folderAdmin.deletedFolders || []), { id: deletedFolderId, section: canonicalSection(selectedSection), name, parent: '', children: [], level: 'quranExtra', academicType: selectedAcademicType, deletedAt: new Date().toISOString(), deletedBy: cloudflareUser?.uid || '' }];
-        if (!(await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) }, deletedFolders }, 'deleteFolders'))) return;
-        const updated = globalItems.map(item => item.folder === name && canonicalSection(item.section) === selectedSection ? { ...item, folder: 'نور پخواني مواد', folderParent: '', deletedFolderId } : item);
+        const currentIds = { ...(folderAdmin.quranExtraFolderIds?.[selectedAcademicType] || {}) };
+        delete currentIds[name];
+        if (!(await saveFolderAdmin({ ...folderAdmin, quranExtra: { ...(folderAdmin.quranExtra || {}), [selectedAcademicType]: current.filter(x => x !== name) }, quranExtraFolderIds: { ...(folderAdmin.quranExtraFolderIds || {}), [selectedAcademicType]: currentIds }, deletedFolders }, 'deleteFolders'))) return;
+        const updated = globalItems.map(item => item.folder === name && canonicalSection(item.section) === selectedSection ? { ...item, folder: 'نور پخواني مواد', folderId: '', folderParent: '', deletedFolderId } : item);
         if (updated.some((item, i) => item !== globalItems[i])) await saveGlobalItems(updated);
       }}
     ]);
@@ -9879,18 +10105,19 @@ async function deleteGlobalItem(id) {
     // د نوې ID-محور ونې له مخې مستقیم ماشومان پیدا کړه؛ د نوم پر بنسټ legacy لاره یوازې fallback ده.
     const identityNodes = folderAdmin.folderTreeById?.[sectionKeyForNested]?.nodes || [];
     if (identityNodes.length) {
-      const parentCandidates = identityNodes.filter(node => node.name === parentName && (parentParent
+      const activeParent = selectedFolderId ? identityNodes.find(node => String(node.id) === String(selectedFolderId) && getFolderNameValue(node.name) === parentName) : null;
+      if (selectedFolderId && isFolderInsideCopiedTree(sectionKeyForNested, selectedFolderId) && !activeParent) return [];
+      const parentCandidates = activeParent ? [activeParent] : identityNodes.filter(node => node.name === parentName && (parentParent
         ? identityNodes.find(candidate => candidate.id === node.parentId)?.name === getFolderNameValue(parentParent)
         : !node.parentId));
+      if (parentCandidates.length > 1) return [];
       if (parentCandidates.length === 1) {
         const parentId = parentCandidates[0].id;
-        const idChildren = identityNodes.filter(node => node.parentId === parentId)
+        const idChildren = identityNodes.filter(node => String(node.parentId || '') === String(parentId))
           .sort((a, b) => (Number(a.sortOrder) || 0) - (Number(b.sortOrder) || 0))
           .map(node => node.name);
-        if (idChildren.length) {
-          const key = parentParent ? `${sectionKeyForNested}::${getFolderNameValue(parentParent)}::${parentName}` : `${sectionKeyForNested}::${parentName}`;
-          return normalizeFolderOrder(idChildren, folderAdmin.sectionOrder?.[key]);
-        }
+        const key = parentParent ? `${sectionKeyForNested}::${getFolderNameValue(parentParent)}::${parentName}` : `${sectionKeyForNested}::${parentName}`;
+        return normalizeFolderOrder(idChildren, folderAdmin.sectionOrder?.[key]);
       }
     }
     const nestedKey = `${getFolderNameValue(parentParent)}::${parentName}`;
@@ -10058,7 +10285,9 @@ async function deleteGlobalItem(id) {
     return true;
   }
 
-  async function openFolder(folder, parent = '') {
+  async function openFolder(folder, parent = '', folderId = '') {
+    const resolvedFolderId = folderId || getFolderNodeIdByName(selectedSection, folder, parent ? (selectedFolderId || null) : null);
+    setSelectedFolderId(resolvedFolderId);
     setBulkMoveLessonIds([]);
     setShowBulkActionModal(false);
     setFolderLessonVisibleLimit(50);
@@ -10276,6 +10505,8 @@ async function deleteGlobalItem(id) {
     const aliases = Object.keys(LEGACY_SECTION_MAP).filter(oldName => canonicalSection(LEGACY_SECTION_MAP[oldName]) === sectionKey);
     const selectedName = getFolderNameValue(selectedFolder);
     const selectedParent = getFolderNameValue(selectedFolderParent);
+    const selectedId = selectedFolderId || getFolderNodeIdByName(selectedSection, selectedName, null);
+    const copiedTreeSelection = isFolderInsideCopiedTree(selectedSection, selectedId);
     const acceptedFolderNames = selectedName === 'نور پخواني مواد'
       ? [selectedName, ...LEGACY_COMMON_FOLDERS]
       : (canonicalFolderName(selectedName) === 'تزکیه نفس' ? [selectedName, 'تزکیه نفس', 'تزکیة النفس'] : [selectedName]);
@@ -10298,7 +10529,18 @@ async function deleteGlobalItem(id) {
     }[selectedName] || []) : [];
     return globalItems.map((item, originalIndex) => ({ item, originalIndex })).filter(({ item }) => {
       if (!item || item.isGeneralMaterial || canonicalSection(item.section) !== sectionKey) return false;
+      if (item.folderId) return !!selectedId && String(item.folderId) === String(selectedId);
+      if (String(item.id || '').startsWith('copy-')) return false;
       const itemFolder = getFolderNameValue(item.folder);
+      const itemParentForIdentity = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
+      const identityMatches = getFolderIdentityNodes(selectedSection).filter(node => {
+        if (getFolderNameValue(node.name) !== itemFolder) return false;
+        const parentNode = node.parentId ? getFolderNodeById(selectedSection, node.parentId) : null;
+        return parentNode ? getFolderNameValue(parentNode.name) === itemParentForIdentity : (!itemParentForIdentity || itemParentForIdentity === itemFolder);
+      });
+      if (identityMatches.length > 1) return false;
+      if (identityMatches.length === 1 && selectedId && String(identityMatches[0].id) !== String(selectedId)) return false;
+      if (copiedTreeSelection && identityMatches.length === 0) return false;
       const sameFolder = canonicalFolderName(itemFolder) === canonicalFolderName(selectedName);
       const itemParent = getFolderNameValue(item.folderParent ?? item.folder_parent ?? item.parentFolder ?? item.parent_folder ?? item.folderParentName);
       const matchingParents = configuredRows.filter(row => (row.children || []).some(child => getFolderNameValue(child) === selectedName)).map(row => getFolderNameValue(row.name));
@@ -11569,8 +11811,8 @@ async function deleteGlobalItem(id) {
                   <TouchableOpacity style={{ width: '100%', alignItems: 'center', justifyContent: 'center', paddingBottom: 3, minHeight: 30 }} onPress={() => {
                     setBulkMoveLessonIds([]);
                     if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
-                    else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
-                    else openFolder(folder.name);
+                    else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSelectedFolderId(folder.id || getFolderNodeIdByName(selectedSection, folder.name, null)); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                    else openFolder(folder.name, '', folder.id || getFolderNodeIdByName(selectedSection, folder.name, null));
                   }}>
                     <Text style={[styles.listCardTitle, { color: getAcademicFolderDesign(selectedSection, folder.name).folderTextColor, fontFamily:getAcademicFolderDesign(selectedSection, folder.name).fontFamily, fontSize:getAcademicFolderDesign(selectedSection, folder.name).titleSize, textAlign: 'center', width: '100%', fontWeight: '800' }]} numberOfLines={2}>{localizeAcademicName(folder.name, settings.language)}</Text>
                     <Text style={styles.smallMuted}>{hasChildren ? `${folder.children.length} فرعي فولډرونه · ${count} مواد` : `${count} مواد`}</Text>
@@ -11578,8 +11820,8 @@ async function deleteGlobalItem(id) {
                   <View style={{ width: '100%', flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, minHeight: 32 }}>
                     <TouchableOpacity onPress={() => {
                       if (selectedSection === 'حدیث او علوم الحدیث' && folder.name === 'کتب الحدیث') { setSittaCollection('all'); setScreen('sittaBooks'); }
-                      else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
-                      else openFolder(folder.name);
+                      else if (hasChildren) { setSelectedFolder(''); setSelectedFolderParent(folder.name); setSelectedFolderId(folder.id || getFolderNodeIdByName(selectedSection, folder.name, null)); setSubfolderVisibleLimit(24); setScreen('sectionSubFolders'); }
+                      else openFolder(folder.name, '', folder.id || getFolderNodeIdByName(selectedSection, folder.name, null));
                     }} style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 6 }}>
                       <Ionicons name="folder-open-outline" size={19} color={COLORS.gold} />
                       <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, folder.name, '', getFolderSequenceNumber(selectedSection, folder.name, ''))} style={{ minWidth: 27, height: 23, paddingHorizontal: 4, borderRadius: 7, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}>
@@ -11655,10 +11897,11 @@ async function deleteGlobalItem(id) {
                   if ((canonicalSection(selectedSection) === canonicalSection('حدیث او علوم الحدیث') && selectedFolderParent === 'کتب الحدیث درسونه' && [...SIHAH_SITTA, MISHKAT_BOOK].some(row => row.name === child)) || QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
                     setSelectedFolder(selectedFolderParent);
                     setSelectedFolderParent(child);
+                    setSelectedFolderId(getFolderNodeIdByName(selectedSection, child, selectedFolderId || null));
                     setSubfolderVisibleLimit(30);
                     setScreen('sectionSubFolders');
                   } else {
-                    openFolder(child, selectedFolderParent);
+                    openFolder(child, selectedFolderParent, getFolderNodeIdByName(selectedSection, child, selectedFolderId || null));
                   }
                 }} accessibilityRole="button" style={{ width: '100%', minHeight: 30, justifyContent: 'center', paddingBottom: 5 }}>
                   <Text numberOfLines={1} style={[styles.listCardTitle, { color: getAcademicFolderDesign(selectedSection, child, selectedScholar).folderTextColor || homeDesign.subFolderTextColor || '#FFF4D0', fontFamily:getAcademicFolderDesign(selectedSection, child, selectedScholar).fontFamily, fontSize: getAcademicFolderDesign(selectedSection, child, selectedScholar).titleSize || Math.min(18, Math.max(15, homeDesign.subFolderTitleSize || 18)), fontWeight: '900', textAlign: 'center', width: '100%', lineHeight: 22 }]}>{selectedFolderParent === 'اسماء او صفات' ? cleanAllahFolderName(child) : localizeAcademicName(child, settings.language)}</Text>
@@ -11666,8 +11909,8 @@ async function deleteGlobalItem(id) {
                 <View style={{ width: '100%', minHeight: 34, flexDirection: 'row-reverse', flexWrap: 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 11, borderTopWidth: 1, borderTopColor: COLORS.border + '88', paddingTop: 5 }}>
                   <TouchableOpacity onPress={() => {
                     if (QURAN_SURAH_CATEGORIES.includes(child) || QURAN_JUZ_CATEGORIES.includes(child)) {
-                      setSelectedFolder(selectedFolderParent); setSelectedFolderParent(child); setSubfolderVisibleLimit(30); setScreen('sectionSubFolders');
-                    } else openFolder(child, selectedFolderParent);
+                      setSelectedFolder(selectedFolderParent); setSelectedFolderParent(child); setSelectedFolderId(getFolderNodeIdByName(selectedSection, child, selectedFolderId || null)); setSubfolderVisibleLimit(30); setScreen('sectionSubFolders');
+                    } else openFolder(child, selectedFolderParent, getFolderNodeIdByName(selectedSection, child, selectedFolderId || null));
                   }} accessibilityRole="button" style={{ flexDirection: 'row-reverse', alignItems: 'center', gap: 5, paddingHorizontal: 3 }}>
                     <View style={{ width: 27, height: 27, borderRadius: 8, backgroundColor: '#D6B65C', alignItems: 'center', justifyContent: 'center' }}><Ionicons name="folder-open" size={16} color="#14251B" /></View>
                     <TouchableOpacity disabled={!hasPermission('reorderFolders')} onPress={() => openFolderSequenceEditor(selectedSection, child, selectedFolderParent, getFolderSequenceNumber(selectedSection, child, selectedFolderParent))} style={{ minWidth: 27, height: 25, paddingHorizontal: 5, borderRadius: 8, backgroundColor: COLORS.green, borderWidth: 1, borderColor: COLORS.gold, alignItems: 'center', justifyContent: 'center' }}><Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(getFolderSequenceNumber(selectedSection, child, selectedFolderParent)).padStart(2, '0')}</Text></TouchableOpacity>
@@ -11716,13 +11959,13 @@ async function deleteGlobalItem(id) {
             {(folderAdmin.quranExtra?.[selectedAcademicType] || []).map(getFolderNameValue).filter(Boolean).map((name, index) => (
               <View key={name}>
                 <View style={[styles.listCard, { backgroundColor: homeDesign.subFolderBackground, flexDirection: 'column', alignItems: 'stretch', paddingVertical: 8, paddingHorizontal: 10 }]}>
-                  <TouchableOpacity style={{ width: '100%', minHeight: 30, alignItems: 'center', justifyContent: 'center', flexDirection: 'row-reverse', gap: 7, paddingBottom: 6 }} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }}>
+                  <TouchableOpacity style={{ width: '100%', minHeight: 30, alignItems: 'center', justifyContent: 'center', flexDirection: 'row-reverse', gap: 7, paddingBottom: 6 }} onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setSelectedFolderId(folderAdmin.quranExtraFolderIds?.[selectedAcademicType]?.[name] || ''); setScreen('sectionFolder'); }}>
                     <Ionicons name="folder-open-outline" size={20} color={COLORS.gold} />
                     <Text style={[styles.listCardTitle, { color: homeDesign.subFolderTextColor || COLORS.goldLight, textAlign: 'center' }]}>{name}</Text>
                     <Text style={{ color: COLORS.goldLight, fontSize: 10, fontWeight: '900' }}>{String(index + 1).padStart(2, '0')}</Text>
                   </TouchableOpacity>
                   <View style={{ width: '100%', borderTopWidth: 1, borderTopColor: COLORS.border, paddingTop: 5, flexDirection: 'row-reverse', justifyContent: 'center', alignItems: 'center', gap: 14 }}>
-                    <TouchableOpacity onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setScreen('sectionFolder'); }} style={{ padding: 3 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
+                    <TouchableOpacity onPress={() => { setSelectedFolder(name); setSelectedFolderParent(''); setSelectedFolderId(folderAdmin.quranExtraFolderIds?.[selectedAcademicType]?.[name] || ''); setScreen('sectionFolder'); }} style={{ padding: 3 }}><Ionicons name="folder-open-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
                     {hasPermission('reorderFolders') && <>
                       <TouchableOpacity onPress={() => moveQuranExtraFolder(name, -1)} style={{ padding: 3 }}><Ionicons name="arrow-up-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
                       <TouchableOpacity onPress={() => moveQuranExtraFolder(name, 1)} style={{ padding: 3 }}><Ionicons name="arrow-down-outline" size={19} color={COLORS.gold} /></TouchableOpacity>
